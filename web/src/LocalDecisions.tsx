@@ -1,14 +1,15 @@
-/** 同一次本机阅读或撤销决定，查询后重试仍用原命令。 */
+/** 同一次阅读、撤销或归档管理决定，查询后重试仍用原命令。 */
 import { createContext, useContext, useState, type ReactNode } from "react";
 import { decision, type Decision, type Head } from "./permissions.ts";
 
 function createLookup() {
-  // 阅读和撤销的目标都只有一个。来源、动作或修订变了就不能重放。
+  // 归类和设限只记参数指纹。来源、动作或修订变了就不能重放。
   const choices = new Map<string, Decision>();
   let version = "";
   return (
     head: Head,
-    action: "read" | "revoke" | "directory",
+    action:
+      "read" | "revoke" | "directory" | "category" | "restrict" | "remove",
     target: string,
   ) => {
     const now = head.identity + "-" + head.revision;

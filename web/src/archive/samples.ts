@@ -255,6 +255,38 @@ function rule(v: unknown, rows: Map<string, SampleRow>) {
       (by === "project" && !sample.sourceId))
   )
     return invalid();
+  // 示例只允许展示命中名称。对照所有可读行，不能接受同一限制下还有可选版本的清单。
+  let direct = 0;
+  const conversations = new Set<string>();
+  for (const r of rows.values()) {
+    if (
+      (source && r.ref.source !== source) ||
+      (collection && r.ref.collection !== collection)
+    )
+      continue;
+    const missing =
+      (by === "domain" && !r.category.domain) ||
+      (by === "project" && !r.sourceId);
+    if (missing && r.state !== "only" && r.state !== "unknown")
+      return invalid();
+    const hit =
+      by === "source" ||
+      by === "collection" ||
+      (sample &&
+        ((by === "conversation" && sameConversation(r.ref, sample.ref)) ||
+          (by === "project" && r.sourceId === sample.sourceId) ||
+          (by === "manual" && r.category.project === sample.category.project) ||
+          (by === "domain" && r.category.domain === sample.category.domain)));
+    if (hit) {
+      if (r.state !== "only") return invalid();
+      direct++;
+      if (by === "project") conversations.add(r.ref.id);
+    }
+  }
+  if (direct !== matches) return invalid();
+  for (const r of rows.values()) {
+    if (conversations.has(r.ref.id) && r.state !== "only") return invalid();
+  }
   return { id, by, source, collection, matches, example, sample };
 }
 
@@ -379,4 +411,29 @@ export function excludeConversation(
     ? q.excluded.filter((x) => x !== id)
     : [...q.excluded, id];
   return { ...q, mode: "manual", selected, excluded, check: "" };
+}
+
+/** 本机会话归属及长期限制各自决定。缓存重交键时仅保留参数摘要。 */
+export type Edit =
+  | {
+      /** 明确交齐两个字段，空串撤去对应手动归属。 */ kind: "category";
+      /** 版本选择号。 */ id: string;
+      /** 本机项目名。 */ project: string;
+      /** 手动领域。 */ domain: string;
+    }
+  | {
+      /** 按版本的实际归属设限。 */ kind: "restrict";
+      /** 版本选择号。 */ id: string;
+      /** 拒绝范围。 */ by: keyof typeof ruleNames;
+    }
+  | {
+      /** 移除某次拒绝。 */
+      kind: "remove";
+      /** 原决定号。 */
+      grant: string;
+    };
+
+/** 归档操作只有在修订、类别和全部参数相同的情况下才复用原键。 */
+export function editTarget(edit: Edit) {
+  return hash(JSON.stringify(edit));
 }

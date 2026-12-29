@@ -7,6 +7,7 @@ import {
   withLevel,
   excludeConversation,
   categoryName,
+  editTarget,
 } from "../src/archive/samples.ts";
 
 const sha = (input) => createHash("sha256").update(input).digest("hex");
@@ -162,4 +163,69 @@ test("分类只接受显式清空或可辨认名称", () => {
     assert.equal(categoryName(bad), false);
   for (const text of ["", "工程讨论", "项目 A", "🎲".repeat(128)])
     assert.equal(categoryName(text), true);
+});
+
+test("六种持久范围都要核对实际匹配数和命中行，直接受限和同会话其他版均不能入批", async () => {
+  for (const by of [
+    "source",
+    "collection",
+    "conversation",
+    "project",
+    "manual",
+    "domain",
+  ]) {
+    const { value, query } = fixture();
+    const sample = value.rows[1];
+    sample.state = "only";
+    sample.characters = 0;
+    const limit = {
+      id: "G" + "3".repeat(64),
+      by,
+      source: by === "domain" ? "" : "chatgpt",
+      collection: ["domain", "source"].includes(by) ? "" : "set-3",
+      matches: by === "conversation" ? 2 : 3,
+      example: sample.id,
+    };
+    value.rules = [limit];
+    await assert.rejects(sampleView(value, query), undefined, by);
+    value.items = [];
+    value.digest = "";
+    for (const row of value.rows.slice(0, limit.matches)) {
+      row.level = 1;
+      row.state = "only";
+      row.characters = 0;
+    }
+    await sampleView(value, { ...query, mode: "manual" });
+    limit.matches--;
+    await assert.rejects(sampleView(value, query));
+  }
+  const { value, query } = fixture();
+  value.rows[1].sourceId = "5".repeat(64);
+  value.rows[1].state = "only";
+  value.rows[1].characters = 0;
+  value.rules = [
+    {
+      id: "G" + "3".repeat(64),
+      by: "project",
+      source: "chatgpt",
+      collection: "set-3",
+      matches: 1,
+      example: value.rows[1].id,
+    },
+  ];
+  await assert.rejects(sampleView(value, query));
+});
+
+test("设限、解除和不同归属使用独立重交键，不保留名称原文", async () => {
+  const id = "b".repeat(64);
+  const cmd = { kind: "category", id, project: "本地", domain: "工程" };
+  const key = await editTarget(cmd);
+  assert.match(key, /^[\da-f]{64}$/u);
+  assert.equal(key, await editTarget({ ...cmd }));
+  for (const x of [
+    { ...cmd, domain: "设计" },
+    { kind: "restrict", id, by: "source" },
+    { kind: "remove", grant: "G" + id },
+  ])
+    assert.notEqual(await editTarget(x), key);
 });
