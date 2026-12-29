@@ -66,6 +66,9 @@ func (a *App) Stop() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.stopped = true
+	if a.scan != nil {
+		a.scan()
+	}
 	if a.upload.cancel != nil {
 		a.upload.cancel()
 	}

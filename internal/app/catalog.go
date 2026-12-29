@@ -59,6 +59,11 @@ type archiveEntry struct {
 	reused bool
 }
 
+// 归档列表和获准的阅读版共用一个选择号。不能把未授权的原文摘要直接交给页面。
+func catalogID(namespace, scope string) string {
+	return checksum([]byte("catalog\x00" + namespace + scope))
+}
+
 // archiveIndex 仅按已签收任务的完成事实定位，不能通过枚举磁盘或猜测版本得到新读权。
 // 重导优先保留原任务引用。单个坏任务不影响其他会话。
 func (a *App) archiveIndex(ctx context.Context) (map[string]archiveEntry, int, error) {
@@ -96,7 +101,7 @@ func (a *App) archiveIndex(ctx context.Context) (map[string]archiveEntry, int, e
 			ref := b.Records[i].Ref
 			// 原任务有可能晚于重导任务补记。编号必须独立于展示时选取的任务，
 			// 也不能把临时输入指纹直接交给未获阅读许可的页面。
-			key := checksum([]byte("catalog\x00" + head.Identity + ref.Scope()))
+			key := catalogID(head.Identity, ref.Scope())
 			reused := item.Outcome == "reused"
 			if old, ok := entries[key]; ok {
 				if !old.reused && reused || old.reused == reused && !r.Created.Before(old.row.Submitted) {

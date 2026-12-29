@@ -24,3 +24,6 @@ func (d *Data) OpenVault(path string) (*Vault, error) {
 	d.vault = &Vault{root}
 	return d.vault, nil
 }
+
+// Name 只用已选目录末级名供用户在授权前辨认主库，不返回完整路径。
+func (v *Vault) Name() string { return v.dir.Name() }

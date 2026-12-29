@@ -44,6 +44,7 @@ type App struct {
 	upload   activeUpload
 	mu       sync.Mutex
 	worker   context.CancelFunc
+	scan     context.CancelFunc
 	stopped  bool
 	active   activeItem
 	wake     chan struct{}

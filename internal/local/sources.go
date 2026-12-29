@@ -235,3 +235,6 @@ func (s *libraryRoot) verifyLocked() error {
 	}
 	return nil
 }
+
+// Name 返回本次固定的实际目录末级名，不作为打开文件的参数。
+func (s *libraryRoot) Name() string { return filepath.Base(s.path) }
