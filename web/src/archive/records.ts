@@ -12,7 +12,8 @@ import { digest, sourceScope } from "../permissions.ts";
 import type { Citation } from "./citations.ts";
 import { jobID } from "../tasks/jobs.ts";
 
-function reference(value: unknown) {
+/** 核对一次真实的会话版本，供归档阅读与本地选样共用。 */
+export function reference(value: unknown) {
   if (!record(value) || Object.keys(value).length !== 4) return invalid();
   const { source, collection, id, version } = value;
   const scope = sourceScope(source, collection);
