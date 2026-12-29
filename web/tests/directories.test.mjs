@@ -240,3 +240,22 @@ test("链接须出自选中文本且只定位到当前清单唯一目标", () =>
   };
   assert.deepEqual(checkedView({ ...value, page: limit }, cmd).page, limit);
 });
+
+test("用同库链接打开时必须仍能找到来源且目标没有歧义", () => {
+  const origin = { ...row, path: "入口.md", id };
+  const query = { ...cmd, via: { from: id, number: 2 } };
+  const ready = { ...raw, notes: [origin, row] };
+  assert.deepEqual(checkedView(ready, query).page, page);
+  assert.throws(() => checkedView(raw, query), /格式/);
+  const changed = { ...raw, notes: [origin, { ...row, issue: "duplicate" }] };
+  assert.throws(() => checkedView(changed, query), /格式/);
+  assert.deepEqual(checkedView(changed, cmd).page, page);
+  assert.throws(
+    () =>
+      checkedView(
+        { ...raw, page: undefined },
+        { ...query, selected: undefined },
+      ),
+    /格式/,
+  );
+});

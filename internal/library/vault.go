@@ -70,9 +70,9 @@ type Page struct {
 }
 
 // Scan 在用户授予的主库阅读范围内重建清单并更新私有保护记录，不更改原文。
-// selected 留空只返回导航信息。所选版本失效时仍记录外改，再返回 ErrChanged。
+// selected 留空只返回导航信息。via 非空还需复核来源。版本或跳转失效仍先记录外改。
 // 无法核实许可、文件或保护记录时不交付部分结果。
-func (l *Library) Scan(ctx context.Context, grant, selected string) (View, error) {
+func (l *Library) Scan(ctx context.Context, grant, selected string, via *LinkOrigin) (View, error) {
 	if !l.policy.BoundTo(l.data) {
 		return View{}, policy.ErrDenied
 	}
@@ -103,6 +103,7 @@ func (l *Library) Scan(ctx context.Context, grant, selected string) (View, error
 	if err := view.resolveLinks(scan, set, next); err != nil {
 		return View{}, err
 	}
+	originErr := view.checkOrigin(scan, set, next, via)
 	var body []byte
 	if !slices.Equal(b.Files, next) {
 		b.Files = next
@@ -131,6 +132,9 @@ func (l *Library) Scan(ctx context.Context, grant, selected string) (View, error
 	}
 	if err := scan.Err(); err != nil {
 		return View{}, err
+	}
+	if originErr != nil {
+		return View{}, originErr
 	}
 	return view, nil
 }

@@ -174,9 +174,10 @@ function Files({ token, kind, id, name, grant, expire, original }: FilesProps) {
     else input.current?.focus();
   }, [view, action.pending]);
 
-  function scan(chosen?: string, history: string[] = []) {
+  function scan(chosen?: string, history: string[] = [], via?: Query["via"]) {
     const cmd: Query = { kind, id, grant };
     if (chosen) cmd.selected = chosen;
+    if (via) cmd.via = via;
     setError("");
     action.submit(
       async (signal) =>
@@ -391,8 +392,11 @@ function Files({ token, kind, id, name, grant, expire, original }: FilesProps) {
                     )}
                     <FileLinks
                       view={view}
-                      open={(id) =>
-                        scan(id, [...trail, selected.id].slice(-20))
+                      open={(id, number) =>
+                        scan(id, [...trail, selected.id].slice(-20), {
+                          from: selected.id,
+                          number,
+                        })
                       }
                     />
                     {view.page.text ? (

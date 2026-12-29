@@ -13,7 +13,7 @@ func TestStaleUnchangedScan(t *testing.T) {
 	putNote(t, dir, "A.md", "---\nzn_id: N4\n---\n原件")
 	l, id := openNotes(t, t.TempDir(), dir)
 	g := allowNotes(t, l, id, "1")
-	if _, err := l.Scan(t.Context(), g, ""); err != nil {
+	if _, err := l.Scan(t.Context(), g, "", nil); err != nil {
 		t.Fatal(err)
 	}
 	seedAssistant(t, l, id)
@@ -23,7 +23,7 @@ func TestStaleUnchangedScan(t *testing.T) {
 		t.Fatal(err)
 	}
 	putNote(t, dir, "A.md", "---\nzn_id: N4\n---\n新批注")
-	report, err := l.Scan(t.Context(), g, "")
+	report, err := l.Scan(t.Context(), g, "", nil)
 	if err != nil || report.Notes[0].Protection != "edited" {
 		t.Fatal(err)
 	}

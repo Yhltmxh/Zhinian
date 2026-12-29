@@ -26,7 +26,45 @@ type Link struct {
 	Moved bool `json:"moved,omitzero"`
 }
 
-const maxLinks = 128
+// MaxLinks 是单页可用于导航的链接条数上限，超过时保留原文。
+const MaxLinks = 128
+
+// LinkOrigin 标明从哪份原文的哪一处链接跳转。仅手动直接选择文件时省略。
+type LinkOrigin struct {
+	// From 绑定开始跳转时的来源文件、位置、内容与许可。
+	From string `json:"from"`
+	// Number 从 1 开始计数，包括没有可用目标的条目。
+	Number int `json:"number"`
+}
+
+// checkOrigin 使用本次同一份清单重算来源页，不能因为目标字节没变就继续跳转。
+// 在视图副本上重建来源链接，交付时仍只带选中的目标正文。
+func (v View) checkOrigin(ctx context.Context, set local.MarkdownSet, records []binding, via *LinkOrigin) error {
+	if via == nil {
+		return nil
+	}
+	if v.Page == nil || via.Number < 1 || via.Number > MaxLinks {
+		return ErrChanged
+	}
+	selected := v.Page.ID
+	for i, n := range v.Notes {
+		if n.ID != via.From {
+			continue
+		}
+		v.Page = &Page{ID: n.ID, Text: set.Files[i].Text}
+		if err := v.resolveLinks(ctx, set, records); err != nil {
+			return err
+		}
+		if via.Number <= len(v.Page.Links) {
+			link := v.Page.Links[via.Number-1]
+			if link.State == "note" && link.ID == selected {
+				return nil
+			}
+		}
+		break
+	}
+	return ErrChanged
+}
 
 // 简单名称或单行相对路径。复杂嵌套、标题锚点和代码片段保留在原文中。
 // 一次取一处，避免一篇重复链接过多的笔记产生无界匹配表。
@@ -114,8 +152,8 @@ func (index linkIndex) note(name string, item Link) {
 	index.offer(true, strings.TrimSuffix(base, path.Ext(base)), item)
 }
 
-// resolveLinks 只在已选择的文件上解析，完全不按正文访问磁盘。每一处点击仍用目标
-// 的版本选择号重扫。旧位置被占用、编号异常或多份同名时不猜测该打开哪一份。
+// resolveLinks 仅解析选中的原文或其来源，完全不按正文访问磁盘。
+// 旧位置被占用、编号异常或多份同名时不猜测该打开哪一份。
 func (v *View) resolveLinks(ctx context.Context, set local.MarkdownSet, records []binding) error {
 	if v.Page == nil {
 		return nil
@@ -216,7 +254,7 @@ func (p *Page) findLinks(ctx context.Context, file string, index linkIndex) ([]*
 					continue
 				}
 			}
-			if len(matches) == maxLinks {
+			if len(matches) == MaxLinks {
 				p.LinksLimited = true
 				return matches, nil
 			}

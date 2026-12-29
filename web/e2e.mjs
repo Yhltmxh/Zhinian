@@ -672,6 +672,27 @@ try {
       () => document.documentElement.scrollWidth <= innerWidth,
     ),
   );
+  stage = "外改来源后不从历史恢复旧正文";
+  await links.getByRole("button", { name: /已移动.*新标题.md/ }).click();
+  await button(observer, "返回上一份").waitFor();
+  await appendFile(join(libraryDir, "索引.md"), "\n外部追加");
+  await button(observer, "返回上一份").click();
+  await observer.getByText(/文件、位置或权限已变化/).waitFor();
+  assert.equal(await diskPage.count(), 0);
+  await button(observer, "检查主库").click();
+  await diskList.getByRole("button", { name: /TCP 笔记/ }).click();
+  stage = "旧位置被占用后不继续跳转";
+  const moved = links.getByRole("button", { name: /已移动.*新标题.md/ });
+  await moved.waitFor();
+  await writeFile(pathBefore, "# 新文件占用旧位置");
+  await moved.click();
+  await observer.getByText(/文件、位置或权限已变化/).waitFor();
+  assert.equal(await diskPage.count(), 0);
+  await button(observer, "检查主库").click();
+  await diskList.getByRole("button", { name: /TCP 笔记/ }).click();
+  await links.waitFor();
+  assert.equal(await links.getByRole("button").count(), 0);
+  assert.equal(await links.getByText("同名或归属待核对").count(), 2);
   stage = "跨页面撤销主库，旧磁盘显示撤下";
   await restart.bringToFront();
   await goTo(restart, "归档");

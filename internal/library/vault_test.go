@@ -72,12 +72,12 @@ func TestScanAndOpenWithoutRewriting(t *testing.T) {
 	}
 	l, id := openNotes(t, t.TempDir(), dir)
 	for _, grant := range []string{"", "G" + strings.Repeat("3", 64)} {
-		if view, err := l.Scan(t.Context(), grant, ""); !errors.Is(err, policy.ErrDenied) || len(view.Notes) != 0 {
+		if view, err := l.Scan(t.Context(), grant, "", nil); !errors.Is(err, policy.ErrDenied) || len(view.Notes) != 0 {
 			t.Fatal("未授权便读取主库", err)
 		}
 	}
 	grant := allowNotes(t, l, id, "1")
-	view, err := l.Scan(t.Context(), grant, "")
+	view, err := l.Scan(t.Context(), grant, "", nil)
 	if err != nil || len(view.Notes) != 2 || view.Page != nil || view.Skipped != 2 || view.Attachments != 1 {
 		t.Fatal("未能按范围查看", err)
 	}
@@ -89,7 +89,7 @@ func TestScanAndOpenWithoutRewriting(t *testing.T) {
 	if err != nil || bytes.Contains(record.Body, []byte("整份只读原件")) {
 		t.Fatal("身份映射丢失或保留了正文", err)
 	}
-	page, err := l.Scan(t.Context(), grant, n.ID)
+	page, err := l.Scan(t.Context(), grant, n.ID, nil)
 	if err != nil || page.Page == nil || page.Page.Text != raw || page.Page.ID != n.ID {
 		t.Fatal("不能按原样阅读", err)
 	}
@@ -101,16 +101,16 @@ func TestScanAndOpenWithoutRewriting(t *testing.T) {
 	if err != nil || !os.SameFile(end, before) || !before.ModTime().Equal(end.ModTime()) || end.Mode() != before.Mode() {
 		t.Fatal("读取修改原始文件")
 	}
-	if _, err := l.Scan(t.Context(), grant, "../../private"); !errors.Is(err, ErrChanged) {
+	if _, err := l.Scan(t.Context(), grant, "../../private", nil); !errors.Is(err, ErrChanged) {
 		t.Fatal("接受了自选路径", err)
 	}
 	if err := os.Rename(name, filepath.Join(dir, "改名.md")); err != nil {
 		t.Fatal(err)
 	}
-	if result, err := l.Scan(t.Context(), grant, n.ID); !errors.Is(err, ErrChanged) || result.Page != nil {
+	if result, err := l.Scan(t.Context(), grant, n.ID, nil); !errors.Is(err, ErrChanged) || result.Page != nil {
 		t.Fatal("按过期位置返回原话")
 	}
-	ready, err := l.Scan(t.Context(), grant, "")
+	ready, err := l.Scan(t.Context(), grant, "", nil)
 	if err != nil || len(ready.Notes) != 2 || ready.Notes[0].Previous != n.Path || ready.Notes[0].Path != "改名.md" || ready.Missing != 0 {
 		t.Fatal("改名丢失历史", err)
 	}
@@ -127,13 +127,13 @@ func TestExternalChangeSurvivesRestartAndRevert(t *testing.T) {
 				l, id := openNotes(t, data, dir)
 				root = id
 				grant = allowNotes(t, l, id, "1")
-				report, err := l.Scan(t.Context(), grant, "")
+				report, err := l.Scan(t.Context(), grant, "", nil)
 				if err != nil || len(report.Notes) != 1 {
 					t.Fatal("初次扫描失败", err)
 				}
 				// A-06 没有主库写入入口。仅在隔离测试里模拟确有助手回执的初始记录。
 				seedAssistant(t, l, id)
-				report, err = l.Scan(t.Context(), grant, "")
+				report, err = l.Scan(t.Context(), grant, "", nil)
 				if err != nil || report.Notes[0].Protection != "" {
 					t.Fatal("基线不连续", err)
 				}
@@ -159,7 +159,7 @@ func TestExternalChangeSurvivesRestartAndRevert(t *testing.T) {
 				if content != original {
 					putNote(t, dir, "笔记.md", content)
 				}
-				changed, err := l.Scan(t.Context(), grant, "")
+				changed, err := l.Scan(t.Context(), grant, "", nil)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -186,7 +186,7 @@ func TestExternalChangeSurvivesRestartAndRevert(t *testing.T) {
 			}
 			t.Run("改回原件再重启", func(t *testing.T) {
 				l, id := openNotes(t, data, dir)
-				report, err := l.Scan(t.Context(), grant, "")
+				report, err := l.Scan(t.Context(), grant, "", nil)
 				if err != nil || root != id || len(report.Notes) != 1 || report.Notes[0].Protection == "" {
 					t.Fatal("重启后自动解除了保护", err)
 				}
@@ -219,7 +219,7 @@ func TestMissingAndDamagedBook(t *testing.T) {
 		t.Run([]string{"原私有区", "只挂载库"}[i], func(t *testing.T) {
 			l, id := openNotes(t, t.TempDir(), dir)
 			grant := allowNotes(t, l, id, "1")
-			report, err := l.Scan(t.Context(), grant, "")
+			report, err := l.Scan(t.Context(), grant, "", nil)
 			if err != nil || len(report.Notes) != 1 || report.Notes[0].Protection != "unknown" {
 				t.Fatal("新数据根无法安全重建导航", err)
 			}
@@ -253,7 +253,7 @@ func TestMissingAndDamagedBook(t *testing.T) {
 					t.Fatal(err)
 				}
 				rev++
-				if view, err := l.Scan(t.Context(), grant, report.Notes[0].ID); !errors.Is(err, ErrUnavailable) || view.Page != nil || len(view.Notes) > 0 {
+				if view, err := l.Scan(t.Context(), grant, report.Notes[0].ID, nil); !errors.Is(err, ErrUnavailable) || view.Page != nil || len(view.Notes) > 0 {
 					t.Fatal("依据损坏保护表交付原文", err)
 				}
 			}
@@ -267,15 +267,15 @@ func TestRevokeAndReselect(t *testing.T) {
 	l, id := openNotes(t, t.TempDir(), dir)
 	grant := allowNotes(t, l, id, "1")
 	bad := New(l.data, nil)
-	if _, err := bad.Scan(t.Context(), grant, ""); !errors.Is(err, policy.ErrDenied) {
+	if _, err := bad.Scan(t.Context(), grant, "", nil); !errors.Is(err, policy.ErrDenied) {
 		t.Fatal(err)
 	}
 	cancelled, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := l.Scan(cancelled, grant, ""); !errors.Is(err, context.Canceled) {
+	if _, err := l.Scan(cancelled, grant, "", nil); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
-	report, err := l.Scan(t.Context(), grant, "")
+	report, err := l.Scan(t.Context(), grant, "", nil)
 	if err != nil || len(report.Notes) != 1 {
 		t.Fatal(err)
 	}
@@ -288,11 +288,11 @@ func TestRevokeAndReselect(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if view, err := l.Scan(t.Context(), grant, token); !errors.Is(err, policy.ErrDenied) || view.Page != nil {
+	if view, err := l.Scan(t.Context(), grant, token, nil); !errors.Is(err, policy.ErrDenied) || view.Page != nil {
 		t.Fatal("已撤权仍可打开正文", err)
 	}
 	newGrant := allowNotes(t, l, id, "3")
-	if view, err := l.Scan(t.Context(), newGrant, token); !errors.Is(err, ErrChanged) || view.Page != nil {
+	if view, err := l.Scan(t.Context(), newGrant, token, nil); !errors.Is(err, ErrChanged) || view.Page != nil {
 		t.Fatal("重授后可沿用旧选择", err)
 	}
 }
@@ -305,7 +305,7 @@ func TestUnreadableOriginalRetainsHistory(t *testing.T) {
 			path := putNote(t, dir, "原件.md", text)
 			l, id := openNotes(t, t.TempDir(), dir)
 			grant := allowNotes(t, l, id, "1")
-			if _, err := l.Scan(t.Context(), grant, ""); err != nil {
+			if _, err := l.Scan(t.Context(), grant, "", nil); err != nil {
 				t.Fatal(err)
 			}
 			seedAssistant(t, l, id)
@@ -328,7 +328,7 @@ func TestUnreadableOriginalRetainsHistory(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			report, err := l.Scan(t.Context(), grant, "")
+			report, err := l.Scan(t.Context(), grant, "", nil)
 			if err != nil || report.Missing != 1 || len(report.Notes) != 1 || report.Notes[0].Issue != "uncertain" || report.Notes[0].Previous != "" {
 				t.Fatal("原件仍在，副本借用了历史映射", err)
 			}

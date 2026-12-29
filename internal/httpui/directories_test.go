@@ -88,3 +88,70 @@ func TestBrowseMountedDirectory(t *testing.T) {
 	s.now = time.Now
 	archiveAPI(t, s, token, "directories/scan", query, 403, nil)
 }
+
+func TestFollowLinkRequiresSameOriginAndUniqueTarget(t *testing.T) {
+	t.Setenv("LOCALAPPDATA", t.TempDir())
+	root := t.TempDir()
+	dir := filepath.Join(root, "vault")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(name, body string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name+".md"), []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("入口", "[[其他]] [[笔记]]")
+	write("笔记", "---\nzn_id: N8\n---\n原目标")
+	s, token := taskServer(t, root)
+	defer s.App.Stop()
+	var places app.Locations
+	archiveAPI(t, s, token, "directories", nil, 200, &places)
+	cmd := app.DirectoryCommand{Decision: basis(t, s, token, "1"), Kind: "vault", ID: places.Vault.ID}
+	var grant struct {
+		ID string `json:"id"`
+	}
+	archiveAPI(t, s, token, "permissions/directory", cmd, 200, &grant)
+	query := map[string]any{"id": cmd.ID, "kind": cmd.Kind, "grant": grant.ID}
+	var listed app.DirectoryView
+	archiveAPI(t, s, token, "directories/scan", query, 200, &listed)
+	if len(listed.Notes) != 2 || listed.Notes[0].Path != "入口.md" {
+		t.Fatal("未获得入口与笔记")
+	}
+	from, target := listed.Notes[0].ID, listed.Notes[1].ID
+	via := map[string]any{"from": from, "number": 2}
+	query["via"] = via
+	check := func(code int) {
+		t.Helper()
+		response := archiveAPI(t, s, token, "directories/scan", query, code, nil)
+		if strings.Contains(response, "原目标") != (code == 200) {
+			t.Fatal("没有按链接状态决定是否交付")
+		}
+	}
+	check(400)
+	query["selected"] = target
+	check(200)
+	via["from"] = "入口.md"
+	check(400)
+	via["from"] = from
+	for _, n := range []int{0, 129} {
+		via["number"] = n
+		check(400)
+	}
+	for _, n := range []int{1, 3} {
+		via["number"] = n
+		check(409)
+	}
+	via["number"] = 2
+	write("入口", "修改过 [[其他]] [[笔记]]")
+	check(409)
+	write("入口", "[[其他]] [[笔记]]")
+	check(200)
+	write("另一份", "---\naliases: [笔记]\n---")
+	check(409)
+	write("另一份", "---\nzn_id: N8\n---")
+	check(409)
+	delete(query, "via")
+	check(200)
+}

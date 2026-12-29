@@ -5,8 +5,8 @@ import type { DirectoryView, FileLink } from "./directories.ts";
 interface FileLinksProps {
   /** 仅使用本轮获准的正文、可读笔记和已检查的同库目标。 */
   view: DirectoryView;
-  /** 按所显示的文件版本重新检查，不传入路径。 */
-  open: (id: string) => void;
+  /** 按所显示的版本和从 1 开始的链接序号重新检查，不传入路径。 */
+  open: (id: string, number: number) => void;
 }
 
 /** 按原文顺序列出线索。重复引用和同名文件不合并，不生成 URL。 */
@@ -26,7 +26,10 @@ export function FileLinks({ view, open }: FileLinksProps) {
             <li key={i}>
               <bdi>{item.text}</bdi>
               {target && target.id !== page.id ? (
-                <button className="quiet" onClick={() => open(target.id)}>
+                <button
+                  className="quiet"
+                  onClick={() => open(target.id, i + 1)}
+                >
                   {item.moved ? "已移动，打开 " : "打开 "}
                   <bdi>{target.path}</bdi>
                 </button>

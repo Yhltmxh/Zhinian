@@ -61,6 +61,8 @@ type ScanCommand struct {
 	Grant string `json:"grant"`
 	// Selected 为空时仅列导航，非空则只取选定版本的正文。
 	Selected string `json:"selected,omitzero"`
+	// Via 仅在按链接选择时指定，防止显示后新增的同名项令跳转失去依据。
+	Via *library.LinkOrigin `json:"via,omitzero"`
 }
 
 // DirectoryView 限定本次查询的作用域，不提供内部版本摘要或路径访问入口。
@@ -179,6 +181,9 @@ func (a *App) ScanDirectory(ctx context.Context, c ScanCommand) (DirectoryView, 
 	if !validDirectory(c.Kind, c.ID) || !grantName.MatchString(c.Grant) || c.Selected != "" && !digestID.MatchString(c.Selected) {
 		return DirectoryView{}, ErrInvalid
 	}
+	if via := c.Via; via != nil && (c.Selected == "" || !digestID.MatchString(via.From) || via.Number < 1 || via.Number > library.MaxLinks) {
+		return DirectoryView{}, ErrInvalid
+	}
 	scan, done, err := a.startScan(ctx)
 	if err != nil {
 		return DirectoryView{}, err
@@ -198,13 +203,13 @@ func (a *App) ScanDirectory(ctx context.Context, c ScanCommand) (DirectoryView, 
 	var view library.View
 	var scope string
 	if c.Kind == "vault" {
-		view, err = library.New(a.data, a.policy).Scan(scan, c.Grant, c.Selected)
+		view, err = library.New(a.data, a.policy).Scan(scan, c.Grant, c.Selected, c.Via)
 	} else {
 		readings, readErr := a.archive.Readings(scan, c.Grant)
 		if readErr != nil {
 			return DirectoryView{}, directoryError(readErr)
 		}
-		view, scope, err = library.SourceView(scan, readings, c.Grant, c.Selected)
+		view, scope, err = library.SourceView(scan, readings, c.Grant, c.Selected, c.Via)
 	}
 	if err != nil {
 		return DirectoryView{}, directoryError(err)

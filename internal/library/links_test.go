@@ -38,11 +38,11 @@ func TestResolveOnlyCurrentLibraryLinks(t *testing.T) {
 	}
 	l, rootID := openNotes(t, t.TempDir(), root)
 	grant := allowNotes(t, l, rootID, "1")
-	list, err := l.Scan(t.Context(), grant, "")
+	list, err := l.Scan(t.Context(), grant, "", nil)
 	if err != nil || list.Page != nil {
 		t.Fatal("非选中页不应返回链接", err)
 	}
-	view, err := l.Scan(t.Context(), grant, linkedNote(t, list, "索引/网络.md"))
+	view, err := l.Scan(t.Context(), grant, linkedNote(t, list, "索引/网络.md"), nil)
 	if err != nil || view.Page == nil || view.Page.LinksLimited {
 		t.Fatal("取得索引失败", err)
 	}
@@ -69,7 +69,7 @@ func TestMoveAndReoccupyLink(t *testing.T) {
 	file := putNote(t, root, "原名.md", "# 文件")
 	l, id := openNotes(t, t.TempDir(), root)
 	grant := allowNotes(t, l, id, "1")
-	list, err := l.Scan(t.Context(), grant, "")
+	list, err := l.Scan(t.Context(), grant, "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +78,7 @@ func TestMoveAndReoccupyLink(t *testing.T) {
 	if err := os.Rename(file, filepath.Join(root, "新名.md")); err != nil {
 		t.Fatal(err)
 	}
-	page, err := l.Scan(t.Context(), grant, index)
+	page, err := l.Scan(t.Context(), grant, index, nil)
 	if err != nil || len(page.Page.Links) != 2 {
 		t.Fatal("移动后链接丢失", err)
 	}
@@ -88,7 +88,7 @@ func TestMoveAndReoccupyLink(t *testing.T) {
 		}
 	}
 	putNote(t, root, "原名.md", "同名的新文件")
-	page, err = l.Scan(t.Context(), grant, index)
+	page, err = l.Scan(t.Context(), grant, index, nil)
 	if err != nil || len(page.Page.Links) != 2 {
 		t.Fatal(err)
 	}
@@ -102,11 +102,11 @@ func TestMoveAndReoccupyLink(t *testing.T) {
 func TestSourceLinksLimitAndIssues(t *testing.T) {
 	files := []local.MarkdownFile{{Path: "文件.md", Text: strings.Repeat("[[重号]] ", 129)}, {Path: "重号.md", Text: "同库阅读版"}}
 	r := archive.Readings{Set: local.MarkdownSet{Files: files}, Marks: []archive.ReadingMark{{}, {Protection: "unknown", Issue: "duplicate"}}}
-	list, _, err := SourceView(t.Context(), r, "当前许可", "")
+	list, _, err := SourceView(t.Context(), r, "当前许可", "", nil)
 	if err != nil || list.Page != nil {
 		t.Fatal(err)
 	}
-	v, _, err := SourceView(t.Context(), r, "当前许可", list.Notes[0].ID)
+	v, _, err := SourceView(t.Context(), r, "当前许可", list.Notes[0].ID, nil)
 	if err != nil || !v.Page.LinksLimited || len(v.Page.Links) != 128 {
 		t.Fatal("未限制单页导航数", err)
 	}
@@ -124,11 +124,11 @@ func TestUnreadTwinAndPathBoundaries(t *testing.T) {
 	putNote(t, root, "乙/同名.md", "\xff")
 	l, id := openNotes(t, t.TempDir(), root)
 	grant := allowNotes(t, l, id, "1")
-	list, err := l.Scan(t.Context(), grant, "")
+	list, err := l.Scan(t.Context(), grant, "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	v, err := l.Scan(t.Context(), grant, linkedNote(t, list, "索引.md"))
+	v, err := l.Scan(t.Context(), grant, linkedNote(t, list, "索引.md"), nil)
 	if err != nil || v.Page == nil || len(v.Page.Links) != 3 || v.Page.Links[0].State != "ambiguous" ||
 		v.Page.Links[1].State != "note" || v.Page.Links[2].State != "missing" {
 		t.Error("不可读的同名项不应泄露或让另一项成为唯一候选")
@@ -148,7 +148,7 @@ func TestUnverifiedPositionCannotResolveHistory(t *testing.T) {
 			old := putNote(t, root, "原位置/旧名.md", "原件")
 			l, id := openNotes(t, t.TempDir(), root)
 			grant := allowNotes(t, l, id, "1")
-			list, err := l.Scan(t.Context(), grant, "")
+			list, err := l.Scan(t.Context(), grant, "", nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -168,7 +168,7 @@ func TestUnverifiedPositionCannotResolveHistory(t *testing.T) {
 			case "blocked-parent":
 				putNote(t, root, "原位置/.zhinian.lock", "合成运行目录标志")
 			}
-			v, err := l.Scan(t.Context(), grant, index)
+			v, err := l.Scan(t.Context(), grant, index, nil)
 			if err != nil || v.Page == nil || len(v.Page.Links) != 2 {
 				t.Fatal("未保留原链接", err)
 			}
@@ -217,11 +217,11 @@ func TestComparisonIsNotMarkup(t *testing.T) {
 func TestInvisibleAttachmentStaysUnresolved(t *testing.T) {
 	files := []local.MarkdownFile{{Path: "索引.md", Text: "![图](%C2%A0) [附件](文件夹/%EF%BB%BF)"}}
 	r := archive.Readings{Set: local.MarkdownSet{Files: files, Attachments: []string{"\u00a0", "文件夹/\ufeff"}}, Marks: []archive.ReadingMark{{}}}
-	list, _, err := SourceView(t.Context(), r, "当前许可", "")
+	list, _, err := SourceView(t.Context(), r, "当前许可", "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, _, err := SourceView(t.Context(), r, "当前许可", list.Notes[0].ID)
+	got, _, err := SourceView(t.Context(), r, "当前许可", list.Notes[0].ID, nil)
 	if err != nil || len(got.Page.Links) != 2 {
 		t.Fatal(err)
 	}
@@ -229,5 +229,25 @@ func TestInvisibleAttachmentStaysUnresolved(t *testing.T) {
 		if link.Path != "" || link.State != "missing" {
 			t.Fatal("不可辨认的附件位置交给了页面")
 		}
+	}
+}
+
+func TestSourceLinkRechecksPublication(t *testing.T) {
+	files := []local.MarkdownFile{{Path: "入口.md", Text: "[[对话]]"}, {Path: "对话.md", Text: "只读原件"}}
+	r := archive.Readings{Set: local.MarkdownSet{Files: files}, Marks: []archive.ReadingMark{{}, {Scope: "归档版本"}}}
+	list, _, err := SourceView(t.Context(), r, "当前许可", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	via := &LinkOrigin{From: list.Notes[0].ID, Number: 1}
+	selected := list.Notes[1].ID
+	v, scope, err := SourceView(t.Context(), r, "当前许可", selected, via)
+	if err != nil || scope != "归档版本" || v.Page.Text != "只读原件" || len(v.Page.Links) != 0 {
+		t.Fatal("没有按当前发布选择阅读版", err)
+	}
+	r.Set.Unavailable = []string{"失联/对话.md"}
+	v, scope, err = SourceView(t.Context(), r, "当前许可", selected, via)
+	if err != ErrChanged || scope != "" || v.Page != nil {
+		t.Fatal("失联的同名原件仍允许链接跳转")
 	}
 }

@@ -19,7 +19,7 @@ func TestReadingTitlePreservesManualProperties(t *testing.T) {
 	} {
 		f := local.MarkdownFile{Path: "文件.md", Text: tc.text}
 		r := archive.Readings{Set: local.MarkdownSet{Files: []local.MarkdownFile{f}}, Marks: []archive.ReadingMark{{Scope: "已有回执"}}}
-		v, _, err := SourceView(t.Context(), r, "授权", "")
+		v, _, err := SourceView(t.Context(), r, "授权", "", nil)
 		if err != nil || len(v.Notes) != 1 || v.Notes[0].Properties.Title != tc.want {
 			t.Errorf("未区分原有标题和属性，期望 %q", tc.want)
 		}

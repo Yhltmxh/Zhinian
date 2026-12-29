@@ -66,6 +66,13 @@ export interface Query {
   grant: string;
   /** 省略时只允许返回导航信息。 */
   selected?: string;
+  /** 点击同库链接时，后台重算来源的该处链接，防止同名目标后来出现。 */
+  via?: {
+    /** 开始跳转时的文件选择号。 */
+    from: string;
+    /** 从 1 开始且包含无法定位的条目。 */
+    number: number;
+  };
 }
 
 /** 原文中能识别的简单属性，均非授权依据。 */
@@ -277,12 +284,15 @@ export function checkedView(value: unknown, query: Query): DirectoryView {
     missing,
   };
   if (query.selected === undefined) {
-    if (page !== undefined || originalId !== undefined) return invalid();
+    if (page !== undefined || originalId !== undefined || query.via)
+      return invalid();
     return view;
   }
   const selected = notes.find((n) => n.id === query.selected);
   if (
     !selected ||
+    (query.via &&
+      (selected.issue || !notes.some((n) => n.id === query.via?.from))) ||
     !record(page) ||
     page.id !== selected.id ||
     typeof page.text !== "string" ||
