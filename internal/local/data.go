@@ -27,6 +27,7 @@ type Data struct {
 	root      *os.Root
 	private   *os.Root
 	lock      *os.File
+	tree      treeLease
 }
 
 // CommitLock 提供当前数据根的短提交锁，按同一顺序串行化授权变更和最后一步操作。
@@ -35,12 +36,18 @@ func (d *Data) CommitLock() *sync.Mutex { return &d.commit }
 
 // OpenData 独占本地数据目录，必要时创建目录。接受根目录别名，拒绝重定向私有区或含 .. 的路径。
 // 成功后由调用方 Close。失败可能保留空目录和锁文件，不能据文件存在推断实例存活。
-func OpenData(path string) (*Data, error) {
+func OpenData(path string) (result *Data, err error) {
+	var lease treeLease
+	defer func() {
+		if result == nil {
+			err = errors.Join(err, lease.close())
+		}
+	}()
 	selected, err := absoluteRoot(path)
 	if err != nil {
 		return nil, err
 	}
-	dir, err := dataPath(selected)
+	dir, err := dataPath(selected, &lease)
 	if err != nil {
 		return nil, err
 	}
@@ -48,6 +55,9 @@ func OpenData(path string) (*Data, error) {
 	parent, err := os.OpenRoot(dir)
 	if err != nil {
 		return nil, err
+	}
+	if err := lease.dataRoot(parent); err != nil {
+		return nil, errors.Join(err, parent.Close())
 	}
 	lock, err := acquire(parent)
 	if err != nil {
@@ -61,6 +71,7 @@ func OpenData(path string) (*Data, error) {
 	if err := d.verifyBoundary(); err != nil {
 		return nil, errors.Join(err, d.Close())
 	}
+	d.tree = lease
 	return d, nil
 }
 
@@ -104,19 +115,26 @@ func existingParent(dir string) (string, []string, error) {
 	return dir, missing, err
 }
 
-func dataPath(dir string) (string, error) {
+func dataPath(dir string, lease *treeLease) (string, error) {
 	dir, missing, err := existingParent(dir)
 	if err != nil {
 		return "", err
 	}
+	if err := lease.parents(dir); err != nil {
+		return "", err
+	}
 	for i := len(missing) - 1; i >= 0; i-- {
+		// 在现存祖先上声明占用后才补下一级。创建失败也不能留下库内锁或私有状态。
+		if err := lease.share(dir); err != nil {
+			return "", err
+		}
 		dir = filepath.Join(dir, missing[i])
 		if err = os.Mkdir(dir, 0700); err != nil && !errors.Is(err, os.ErrExist) {
 			return "", err
 		}
-		dir, err = resolveDir(dir)
-		if err != nil {
-			return "", err
+		actual, err := resolveDir(dir)
+		if err != nil || actual != dir {
+			return "", errors.Join(errUnsafe, err)
 		}
 	}
 	return dir, nil
@@ -169,5 +187,5 @@ func (d *Data) Close() error {
 	if d.vault != nil {
 		err = errors.Join(err, d.vault.dir.close())
 	}
-	return errors.Join(err, d.private.Close(), d.root.Close(), d.lock.Close())
+	return errors.Join(err, d.private.Close(), d.root.Close(), d.lock.Close(), d.tree.close())
 }

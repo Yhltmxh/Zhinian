@@ -23,7 +23,7 @@ type libraryRoot struct {
 	data     *Data
 	root     *os.Root
 	handle   *os.File
-	unlock   func() error
+	tree     treeLease
 	key      fileKey
 	path     string
 	selected string
@@ -111,8 +111,12 @@ func (d *Data) openLibrary(name, path string, create bool) (*libraryRoot, error)
 	if err == nil {
 		err = s.verifyLocked()
 	}
+	// 缺省子目录已由本实例的数据根排他持有。自选库仍须独立声明祖先。
+	if err == nil && path != "" {
+		err = s.tree.parents(dir)
+	}
 	if err == nil {
-		s.unlock, err = lockLibrary(handle, s.Identity())
+		err = s.lockLibrary()
 	}
 	if err != nil {
 		return nil, errors.Join(err, s.close())
@@ -122,10 +126,7 @@ func (d *Data) openLibrary(name, path string, create bool) (*libraryRoot, error)
 
 func (s *libraryRoot) close() error {
 	err := errors.Join(s.root.Close(), s.handle.Close())
-	if s.unlock != nil {
-		err = errors.Join(err, s.unlock())
-	}
-	return err
+	return errors.Join(err, s.tree.close())
 }
 
 // 指定目录只解析不创建。缺省子目录从受控根打开，不能借助同名链接悄悄改换保存位置。

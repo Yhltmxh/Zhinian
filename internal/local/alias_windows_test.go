@@ -149,3 +149,30 @@ func TestWorkspaceLockDirectoryInsideSecondLibrary(t *testing.T) {
 		t.Fatal("第一次挂载就在第二个库内创建了运行文件")
 	}
 }
+
+func TestWindowsLocksOutsideDefaultLibraries(t *testing.T) {
+	for _, lib := range []string{"vault", "sources"} {
+		t.Run(lib, func(t *testing.T) {
+			data := t.TempDir()
+			base := filepath.Join(data, lib)
+			if err := os.Mkdir(base, 0700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("LOCALAPPDATA", base)
+			d := own(t, data)
+			defer release(t, d)
+			var err error
+			if lib == "vault" {
+				_, err = d.OpenSources(t.TempDir(), false)
+			} else {
+				_, err = d.OpenVault(t.TempDir())
+			}
+			if err == nil {
+				t.Error("未检查另一默认库中的锁目录")
+			}
+			if items, err := os.ReadDir(base); err != nil || len(items) != 0 {
+				t.Fatal("默认库出现运行目录")
+			}
+		})
+	}
+}

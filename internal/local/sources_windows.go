@@ -21,32 +21,17 @@ func fileIdentity(f *os.File) (fileKey, error) {
 	return fileKey{volume: uint64(info.VolumeSerialNumber), value: fmt.Sprintf("%08x%08x", info.FileIndexHigh, info.FileIndexLow)}, nil
 }
 
-// 进程可以使用不同的应用数据目录。先利用全局命名对象的存续期互斥，再取得文件锁。
-// 不按线程获取所有权，避免 goroutine 换线程后无法释放。已有对象也会返回须关闭的句柄。
-func lockLibrary(f *os.File, id string) (func() error, error) {
-	// 两库沿用原资料库的互斥名称，与仍在运行的早期版本也须互斥。
-	name, err := windows.UTF16PtrFromString(`Global\Zhinian-Sources-` + id)
-	if err != nil {
-		return nil, err
+// 进程可以使用不同的应用数据目录。先按目录身份互斥，再在用户区取得锁文件。
+func (s *libraryRoot) lockLibrary() error {
+	id := s.Identity()
+	if err := s.tree.mark(libraryMarker, id); err != nil {
+		return err
 	}
-	marker, err := windows.CreateMutex(nil, false, name)
-	if err != nil {
-		if errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
-			err = ErrInUse
-		}
-		if marker != 0 {
-			err = errors.Join(err, windows.CloseHandle(marker))
-		}
-		return nil, err
+	lock, err := s.libraryLockFile(id)
+	if lock != nil {
+		s.tree = append(s.tree, lock.Close)
 	}
-	lock, err := libraryLockFile(f, id)
-	if err != nil {
-		if lock != nil {
-			err = errors.Join(err, lock.Close())
-		}
-		return nil, errors.Join(err, windows.CloseHandle(marker))
-	}
-	return func() error { return errors.Join(lock.Close(), windows.CloseHandle(marker)) }, nil
+	return err
 }
 
 // 第一把库锁也必须落在第二个库之外。先核对两个目录，再在锁文件创建前复查。
@@ -71,7 +56,8 @@ func lockBase(fi os.FileInfo, path string) (string, error) {
 }
 
 // 全部数据根共用当前用户的受控锁目录，避免把锁或临时内容交给 Obsidian。
-func libraryLockFile(f *os.File, id string) (lock *os.File, err error) {
+func (s *libraryRoot) libraryLockFile(id string) (lock *os.File, err error) {
+	f := s.handle
 	fi, err := f.Stat()
 	if err != nil {
 		return nil, err
@@ -79,6 +65,16 @@ func libraryLockFile(f *os.File, id string) (lock *os.File, err error) {
 	resolved, err := lockBase(fi, f.Name())
 	if err != nil {
 		return nil, err
+	}
+	// 允许测试或便携运行把应用数据区设为当前数据根，此时锁目录与默认两库并列。
+	// 其他位置须另查祖先，防止在尚未挂载的默认库或另一个实例的库内留运行文件。
+	if resolved != s.data.root.Name() {
+		if err := s.tree.parents(resolved); err != nil {
+			return nil, err
+		}
+		if err := s.tree.share(resolved); err != nil {
+			return nil, err
+		}
 	}
 	root, err := os.OpenRoot(resolved)
 	if err != nil {
@@ -90,6 +86,9 @@ func libraryLockFile(f *os.File, id string) (lock *os.File, err error) {
 		return nil, err
 	}
 	defer func() { err = errors.Join(err, area.Close()) }()
+	if err := s.tree.share(area.Name()); err != nil {
+		return nil, err
+	}
 	current, err := area.Stat(".")
 	if err != nil || os.SameFile(fi, current) || containsDir(current, f.Name()) {
 		return nil, errUnsafe

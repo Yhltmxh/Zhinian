@@ -210,7 +210,11 @@ func TestDataPathThroughAlias(t *testing.T) {
 	}
 	makeAlias(t, root, "via", "real")
 	child := filepath.Join(root, "via", "new", "home")
-	got, err := dataPath(child)
+	var lease treeLease
+	got, err := dataPath(child, &lease)
+	if closeErr := lease.close(); closeErr != nil {
+		t.Fatal(closeErr)
+	}
 	if err != nil {
 		t.Fatal("无法经目录别名创建数据目录", err)
 	}
