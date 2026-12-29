@@ -43,10 +43,13 @@ func (in Input) Selected() []Message {
 // 只接受父在子前的有序清单。额外声明必须反映分叉或缺口，防止给相同单路径制造两个身份。
 func (in Input) validPath() bool {
 	seen := make(map[string]string, len(in.Messages))
+	// 同一个长消息键可能被大量短边引用。先用字节下界限量，完整编码后再按实际长度判定。
+	budget := maxEvidence
 	linear := true
 	previous := ""
 	for _, m := range in.Messages {
-		if _, exists := seen[m.Key]; exists {
+		budget -= len(m.Parent) + len(m.Key) + len(m.Text)
+		if _, exists := seen[m.Key]; exists || budget < 0 {
 			return false
 		}
 		if _, exists := seen[m.Parent]; m.Parent != "" && !exists {
@@ -69,7 +72,8 @@ func (in Input) validPath() bool {
 	}
 	for _, gap := range b.Gaps {
 		parent, found := seen[gap.Message]
-		if !label(gap.Node) || gap.Message != "" && !found {
+		budget -= len(gap.Message) + len(gap.Node) + len(gap.Relation)
+		if budget < 0 || !label(gap.Node) || gap.Message != "" && !found {
 			return false
 		}
 		switch gap.Relation {

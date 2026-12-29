@@ -110,6 +110,8 @@ func optionalTime(s string) bool {
 	return err == nil && timestamp.MatchString(s)
 }
 
+const maxEvidence = 2 << 20
+
 // Identify 分开计算会话身份和版本。只检验输入，不读取磁盘或决定权限。
 func Identify(in Input) (Ref, error) {
 	if !policy.KnownSource(in.Source, in.Collection) || !label(in.Key) || !label(in.Location) || !label(in.Title) ||
@@ -136,7 +138,7 @@ func Identify(in Input) (Ref, error) {
 	// 包装位置变化不产生新版本。按固定结构编码，消息原文和有效元数据逐字参与。
 	in.Location = ""
 	encoded, err := json.Marshal(in)
-	if err != nil || len(encoded) > 2<<20 {
+	if err != nil || len(encoded) > maxEvidence {
 		return Ref{}, ErrInvalid
 	}
 	return Ref{Source: in.Source, Collection: in.Collection, ID: "C" + fingerprint(identity),

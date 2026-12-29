@@ -2,6 +2,7 @@ package archive
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -81,5 +82,20 @@ func TestInvalidTree(t *testing.T) {
 		if _, err := Identify(in); err == nil || in.Selected() != nil {
 			t.Error("接受未知节点、回路或无依据的路径")
 		}
+	}
+}
+
+func TestRejectOversizeEdgesBeforeEncoding(t *testing.T) {
+	// 一个正文键被许多节点引用。原导出里每条边很短，展开后可能远超单条证据上限。
+	in := fork()
+	key := strings.Repeat("k", 4096)
+	in.Messages[1].Key = key
+	in.Messages[2].Parent, in.Messages[3].Parent = key, key
+	in.Branch.Tip = ""
+	for i := range 520 {
+		in.Branch.Gaps = append(in.Branch.Gaps, Gap{Relation: "child", Message: key, Node: strconv.Itoa(i)})
+	}
+	if in.validPath() {
+		t.Fatal("直到整份 JSON 展开后才拦截过量关系")
 	}
 }
