@@ -1,5 +1,6 @@
 /** 只为浏览器回归制作内存 ZIP，使用合成数据。文件名与内容故意不对应。 */
 import { crc32, deflateRawSync } from "node:zlib";
+import addition from "../internal/chatgpt/testdata/append.json" with { type: "json" };
 import conversation from "../internal/chatgpt/testdata/linear.json" with { type: "json" };
 
 /** 第二条有独立标题及上游键，方便断言未选内容不落盘。 */
@@ -65,18 +66,7 @@ export function singleExport() {
 
 /** 沿用同一会话与消息键，传入不同文字可分别核对追加和修订。 */
 export function extendedExport(text) {
-  const data = structuredClone(conversation);
-  data.mapping.b.children = ["c"];
-  data.mapping.c = {
-    id: "c",
-    parent: "b",
-    children: [],
-    message: {
-      id: "m3",
-      author: { role: "user" },
-      content: { content_type: "text", parts: [text] },
-    },
-  };
-  data.current_node = "c";
+  const data = structuredClone(addition);
+  data.mapping.c.message.content.parts = [text];
   return Buffer.from(JSON.stringify(data));
 }

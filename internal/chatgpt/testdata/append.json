@@ -1,0 +1,78 @@
+{
+  "id": "conversation-1",
+  "conversation_id": "conversation-1",
+  "title": "合成对话 · 复查计划",
+  "create_time": 1704067200.123456,
+  "project_id": "p-1",
+  "project_name": "演练",
+  "mapping": {
+    "b": {
+      "id": "b",
+      "parent": "a",
+      "children": [
+        "c"
+      ],
+      "message": {
+        "id": "m2",
+        "author": {
+          "role": "assistant"
+        },
+        "create_time": "2024-01-01T09:00:00+08:00",
+        "content": {
+          "content_type": "code",
+          "text": "    return 1\n"
+        }
+      }
+    },
+    "root": {
+      "id": "root",
+      "parent": null,
+      "children": [
+        "a"
+      ],
+      "message": null
+    },
+    "a": {
+      "id": "a",
+      "parent": "root",
+      "children": [
+        "b"
+      ],
+      "message": {
+        "id": "m1",
+        "author": {
+          "role": "user"
+        },
+        "create_time": null,
+        "content": {
+          "content_type": "text",
+          "parts": [
+            "  保留这些空格。\n\n"
+          ]
+        },
+        "metadata": {
+          "attachments": []
+        }
+      }
+    },
+    "c": {
+      "id": "c",
+      "parent": "b",
+      "children": [],
+      "message": {
+        "id": "m3",
+        "author": {
+          "role": "user"
+        },
+        "content": {
+          "content_type": "text",
+          "parts": [
+            "先核对原文，再记录结论。"
+          ]
+        }
+      }
+    }
+  },
+  "current_node": "c",
+  "extra": "不作为原话"
+}

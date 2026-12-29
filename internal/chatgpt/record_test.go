@@ -2,7 +2,9 @@ package chatgpt
 
 import (
 	_ "embed"
+	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -160,5 +162,23 @@ func TestSnapshotOnlyWhenKeyAbsent(t *testing.T) {
 		if _, why := readRecord([]byte(bad), "set-1", "位置"); why != unmatched {
 			t.Fatal("明显损坏的键或缺消息身份被当成可用快照")
 		}
+	}
+}
+
+// README 的两份文件在同一集合内应能直接复现严格追加。
+func TestDemoExports(t *testing.T) {
+	first, why := readRecord([]byte(linear), "set-1", "位置 1")
+	if why != complete {
+		t.Fatal(why)
+	}
+	raw, err := os.ReadFile("testdata/append.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, why := readRecord(raw, "set-1", "位置 2")
+	if why != complete || second.Ref.ID != first.Ref.ID || second.Ref.Version == first.Ref.Version || second.Branch != nil ||
+		len(second.Messages) != len(first.Messages)+1 || !slices.Equal(second.Messages[:len(first.Messages)], first.Messages) ||
+		second.Messages[len(first.Messages)].Parent != "m2" || second.Messages[len(first.Messages)].Text != "先核对原文，再记录结论。" {
+		t.Fatal("仓内示例未能复现同一会话的末尾追加")
 	}
 }
