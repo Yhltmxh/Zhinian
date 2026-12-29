@@ -85,7 +85,7 @@ func absoluteRoot(path string) (string, error) {
 }
 
 // dir 已通过 absoluteRoot 的平台路径检查。
-func dataPath(dir string) (string, error) {
+func existingParent(dir string) (string, []string, error) {
 	var err error
 	// 先核最近的现存目录，防止经联接在不支持的卷上创建子目录。
 	var missing []string
@@ -95,12 +95,17 @@ func dataPath(dir string) (string, error) {
 			break
 		}
 		if !errors.Is(err, os.ErrNotExist) || filepath.Dir(dir) == dir {
-			return "", err
+			return "", nil, err
 		}
 		missing = append(missing, filepath.Base(dir))
 		dir = filepath.Dir(dir)
 	}
 	dir, err = resolveDir(dir)
+	return dir, missing, err
+}
+
+func dataPath(dir string) (string, error) {
+	dir, missing, err := existingParent(dir)
 	if err != nil {
 		return "", err
 	}

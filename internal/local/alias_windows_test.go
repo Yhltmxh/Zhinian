@@ -137,3 +137,15 @@ func TestDataDriveRelative(t *testing.T) {
 		t.Fatal("已在其他位置创建目录")
 	}
 }
+
+func TestWorkspaceLockDirectoryInsideSecondLibrary(t *testing.T) {
+	vault, sources := t.TempDir(), t.TempDir()
+	t.Setenv("LOCALAPPDATA", sources)
+	if data, err := OpenWorkspace(t.TempDir(), vault, sources); err == nil {
+		release(t, data)
+		t.Fatal("没有拒绝将运行锁放入资料库")
+	}
+	if items, err := os.ReadDir(sources); err != nil || len(items) != 0 {
+		t.Fatal("第一次挂载就在第二个库内创建了运行文件")
+	}
+}

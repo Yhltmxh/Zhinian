@@ -49,19 +49,36 @@ func lockLibrary(f *os.File, id string) (func() error, error) {
 	return func() error { return errors.Join(lock.Close(), windows.CloseHandle(marker)) }, nil
 }
 
-// 全部数据根共用当前用户的受控锁目录，避免把锁或临时内容交给 Obsidian。
-func libraryLockFile(f *os.File, id string) (lock *os.File, err error) {
+// 第一把库锁也必须落在第二个库之外。先核对两个目录，再在锁文件创建前复查。
+func lockBase(fi os.FileInfo, path string) (string, error) {
 	base, err := os.UserCacheDir()
 	if err != nil || !filepath.IsAbs(base) {
-		return nil, errUnsafe
+		return "", errUnsafe
 	}
 	resolved, err := resolveDir(base)
+	if err != nil || containsDir(fi, resolved) {
+		return "", errUnsafe
+	}
+	area, err := os.Lstat(filepath.Join(resolved, "ZhinianLibraryLocks"))
+	if err == nil {
+		if !area.IsDir() || containsDir(area, path) {
+			return "", errUnsafe
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	return resolved, nil
+}
+
+// 全部数据根共用当前用户的受控锁目录，避免把锁或临时内容交给 Obsidian。
+func libraryLockFile(f *os.File, id string) (lock *os.File, err error) {
+	fi, err := f.Stat()
 	if err != nil {
 		return nil, err
 	}
-	fi, err := f.Stat()
-	if err != nil || containsDir(fi, resolved) {
-		return nil, errUnsafe
+	resolved, err := lockBase(fi, f.Name())
+	if err != nil {
+		return nil, err
 	}
 	root, err := os.OpenRoot(resolved)
 	if err != nil {

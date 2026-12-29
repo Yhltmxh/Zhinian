@@ -414,7 +414,7 @@ A-02 在本地固定 NTFS 卷使用数据根下的 `.zhinian.lock`，创建 `pri
 
 A-03 按需锁定 `sources/`。显式指定库时只接受已存在且独立于数据根的目录。Windows 按 NTFS 卷序列号和目录文件索引的摘要创建[全局命名对象](https://learn.microsoft.com/en-us/windows/win32/termserv/kernel-object-namespaces)，再在 `%LOCALAPPDATA%/ZhinianLibraryLocks/` 下持文件锁。两者都成功才可继续。即使启动器改变环境变量也不能绕过互斥。[对象已存在](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-createmutexw)或无法取得时拒绝打开，代价是预占同名对象也会使库暂不可用。Linux 开发环境锁目录本身，要求卷能提供[原生文件句柄](https://man7.org/linux/man-pages/man2/open_by_handle_at.2.html)。在 ext4 上删除重建可立即复用 inode，需连同句柄中的代次识别。实际目录、指定别名、数据根或私有区移位时停止写入。私有暂存与资料库不能确认同卷时拒绝创建原文。
 
-A-06 的 `OpenVault` 只挂载已存在的主库，默认 `vault/`，也可显式指定数据根之外的独立目录。两库按实际目录身份共用同一套互斥，即使交换用途也不能重复挂载。两库相同或彼此嵌套时拒绝挂载，原位置被移换后停用。主库只读发现可位于其他受支持的本机卷，能读不代表可以在该卷提交文件。
+A-06 启动参数 `-vault`、`-sources` 仅选择本次运行的已有库。`OpenWorkspace` 在创建数据目录前排除与显式库的重叠，同时排除 Windows 锁文件位置与两库相交。取得数据根后先主库再资料库，任一失败即关闭本次已取得的句柄。仅数据根已占用时尝试唤醒原实例。`OpenVault` 只挂载已存在的主库，默认 `vault/`，也可显式指定数据根之外的独立目录。两库按实际目录身份共用同一套互斥，即使交换用途也不能重复挂载。两库相同或彼此嵌套时拒绝挂载，原位置被移换后停用。主库只读发现可位于其他受支持的本机卷，能读不代表可以在该卷提交文件。
 
 `private/run/contact.json` 只保存实际回环地址和一次性唤醒凭据。Windows 用当前用户 [DPAPI](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata) 保护，失败不回退为明文。Linux 开发环境仅用当前用户的目录和文件权限隔离。启动器只向该地址发送 `POST /api/activate`，用 `X-Zhinian-Activation` 提交一次性证明，禁代理和重定向。请求和回执分别核对方向及地址，先轮换再唤醒，凭据不能换取页面会话。联络文件不进入备份。
 

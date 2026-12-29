@@ -24,16 +24,24 @@ func launch(ctx context.Context, args []string, out io.Writer, browse func(strin
 	// 解析器默认会回显错误参数，启动失败统一只显示安全提示。
 	flags.SetOutput(io.Discard)
 	dir := flags.String("data", "", "数据根")
+	vault := flags.String("vault", "", "已有主库")
+	sources := flags.String("sources", "", "已有资料库")
 	manual := flags.Bool("no-browser", false, "只显示本机地址")
 	if err := flags.Parse(args); err != nil || flags.NArg() != 0 {
 		return os.ErrInvalid
 	}
-	chosen := false
+	chosen, empty := false, false
 	flags.Visit(func(f *flag.Flag) {
+		if f.Name != "no-browser" && f.Value.String() == "" {
+			empty = true
+		}
 		if f.Name == "data" {
 			chosen = true
 		}
 	})
+	if empty {
+		return os.ErrInvalid
+	}
 	if !chosen {
 		base, err := os.UserConfigDir()
 		if runtime.GOOS == "windows" {
@@ -48,8 +56,13 @@ func launch(ctx context.Context, args []string, out io.Writer, browse func(strin
 	if *manual {
 		browse = nil
 	}
-	data, err := local.OpenData(*dir)
+	data, err := local.OpenWorkspace(*dir, *vault, *sources)
 	if errors.Is(err, local.ErrInUse) {
+		if *vault != "" || *sources != "" {
+			if _, err := fmt.Fprintln(out, "原窗口沿用已选目录。需要更换时，请先停止原实例。"); err != nil {
+				return err
+			}
+		}
 		return notify(ctx, *dir, *manual, out)
 	}
 	if err != nil {

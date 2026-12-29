@@ -39,3 +39,6 @@ func lockLibrary(f *os.File, _ string) (func() error, error) {
 	// 锁依附于调用方持有的原句柄，无额外文件要关闭。
 	return nil, nil
 }
+
+// Linux 只锁打开的库目录，无需额外的锁文件位置。
+func lockBase(os.FileInfo, string) (string, error) { return "", nil }
