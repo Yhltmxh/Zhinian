@@ -671,6 +671,56 @@ try {
   await button(observer, "查看归档任务").click();
   await stateOf(observer, "已复用原文").waitFor();
   assert.deepEqual(await originals(), afterUpload);
+  stage = "另一页已撤销接收时迟到的许可响应不能触发上传";
+  await goTo(observer, "数据源");
+  await input.setInputFiles({
+    name: "revoked.json",
+    mimeType: "application/json",
+    buffer: singleExport(),
+  });
+  await collection.fill("77");
+  const release = Promise.withResolvers();
+  // 留住许可仍有效时的响应。撤销后要让新的查询先返回，再交付这份旧状态。
+  let stale = false;
+  const delay = async (route) => {
+    const res = await route.fetch();
+    if (
+      !stale &&
+      (await res.json()).grants.some((g) => g.collection === "set-77")
+    ) {
+      stale = true;
+      await release.promise;
+    }
+    await route.fulfill({ response: res });
+  };
+  await observer.route("**/api/permissions", delay);
+  try {
+    await inspectFile.click();
+    await observer.getByText("文件接收完成前，请保持当前页面打开。").waitFor();
+    await goTo(restart, "归档");
+    await button(restart, "管理本机权限").click();
+    const temporary = grants
+      .getByRole("listitem")
+      .filter({ hasText: "ChatGPT · 集合 77" });
+    await temporary.getByRole("button", { name: /撤销临时接收/ }).click();
+    assert.ok(stale);
+    const checked = observer.waitForResponse(
+      async (r) =>
+        r.url().endsWith("/api/permissions") &&
+        r.ok() &&
+        !(await r.json()).grants.some((g) => g.collection === "set-77"),
+    );
+    await button(restart, "确认撤销").click();
+    await checked;
+  } finally {
+    release.resolve();
+  }
+  await observer.getByRole("alert").first().waitFor();
+  assert.equal(uploadCount.length, 2);
+  await observer.getByText(/许可已变化/).waitFor();
+  await observer.unroute("**/api/permissions", delay);
+  await goTo(restart, "任务");
+  await idOf(restart);
   observer.off("request", captureUpload);
   console.log("合成 ZIP 一次上传、查回预检、选择、阅读和 JSON 重导通过");
   await observer.close();

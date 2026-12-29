@@ -188,6 +188,7 @@ export function ImportPanel({
         <ExportPanel
           token={token}
           status={status}
+          watch={access.watch}
           action={action}
           accept={accept}
           refresh={access.changed}

@@ -7,6 +7,24 @@ import { permissions, type Permissions } from "./permissions.ts";
 export function usePermissions(token: string, expire: () => void) {
   const [status, setStatus] = useState<Permissions | null>(null);
   const [error, setError] = useState("");
+  const last = useRef<Permissions | null>(null);
+  const invalidations = useRef(0);
+  // 在交给浏览器发送正文之前同步核对。跨页撤销、失联或离页一旦发生，
+  // 就不能再用刷新前开始的旧请求。正常轮询也可能先发现更新的修订。
+  const watch = useCallback(() => {
+    const start = invalidations.current;
+    return (checked: Permissions, grant: string) => {
+      const latest = last.current;
+      return (
+        start === invalidations.current &&
+        latest !== null &&
+        latest.head.identity === checked.head.identity &&
+        (latest.head.revision < checked.head.revision ||
+          (latest.head.revision === checked.head.revision &&
+            latest.grants.some((g) => g.id === grant)))
+      );
+    };
+  }, []);
   const channel = useRef<BroadcastChannel | null>(null);
   const reload = useRef<(() => void) | null>(null);
   useEffect(() => {
@@ -17,6 +35,14 @@ export function usePermissions(token: string, expire: () => void) {
     channel.current = bus;
     let active: AbortController | undefined;
     let timer: number | undefined;
+    function forget() {
+      last.current = null;
+      invalidations.current++;
+    }
+    function invalidate() {
+      forget();
+      setStatus(null);
+    }
     function stop() {
       window.clearTimeout(timer);
       active?.abort();
@@ -29,7 +55,7 @@ export function usePermissions(token: string, expire: () => void) {
       // 同一窗口只有一个计时器。后端响应挂起时独立撤下旧展示，迟到的结果不再生效。
       timer = window.setTimeout(() => {
         controller.abort();
-        setStatus(null);
+        invalidate();
         setError("核对权限超时。已隐藏原话，稍后会自动重查。");
         timer = window.setTimeout(read, 4000);
       }, 3000);
@@ -37,12 +63,13 @@ export function usePermissions(token: string, expire: () => void) {
         .then((value) => {
           if (controller.signal.aborted) return;
           const checked = permissions(value);
+          last.current = checked;
           setStatus(checked);
           setError("");
         })
         .catch((err: unknown) => {
           if (controller.signal.aborted) return;
-          setStatus(null);
+          invalidate();
           if (err instanceof SessionExpired) {
             stop();
             expire();
@@ -57,7 +84,7 @@ export function usePermissions(token: string, expire: () => void) {
         });
     }
     function refresh() {
-      setStatus(null);
+      invalidate();
       setError("");
       read();
     }
@@ -67,6 +94,7 @@ export function usePermissions(token: string, expire: () => void) {
     document.addEventListener("visibilitychange", refresh);
     return () => {
       stop();
+      forget();
       reload.current = null;
       channel.current = null;
       bus?.close();
@@ -78,5 +106,5 @@ export function usePermissions(token: string, expire: () => void) {
     channel.current?.postMessage("refresh");
     refresh();
   }, [refresh]);
-  return { status, error, refresh, changed };
+  return { status, error, refresh, changed, watch };
 }

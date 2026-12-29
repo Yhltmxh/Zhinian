@@ -17,6 +17,8 @@ interface ExportProps {
   token: string;
   /** 最近一次核实的权限，查询中禁用新决定。 */
   status: Permissions | null;
+  /** 从点击到传输之间，旧查询不得越过已经获知的撤权或失联。 */
+  watch: () => (checked: Permissions, grant: string) => boolean;
   /** 与同页样本共用互斥和会话过期处理。 */
   action: ReturnType<typeof useAction>;
   /** 清单交给同一选择与保存入口。 */
@@ -30,11 +32,7 @@ type Approval = Decision & {
   collection: number;
 };
 
-async function prepare(
-  token: string,
-  cmd: Approval,
-  signal: AbortSignal,
-): Promise<UploadTicket> {
+async function prepare(token: string, cmd: Approval, signal: AbortSignal) {
   const r = await receipt(
     await request("/api/imports/prepare", token, cmd, signal),
     cmd,
@@ -45,22 +43,26 @@ async function prepare(
     await request("/api/permissions", token, undefined, signal),
   );
   if (
+    status.head.identity !== cmd.expectedIdentity ||
+    status.head.revision < r.current ||
     !status.grants.some(
       (g) =>
         g.id === r.id &&
         g.action === "collect" &&
         g.source === "chatgpt" &&
-        g.collection === "set-" + cmd.collection,
+        g.collection === "set-" + cmd.collection &&
+        Date.parse(g.time) + 15 * 60_000 > Date.now(),
     )
   )
     throw new Rejected("临时接收已失效，请重新决定。");
-  return { grant: r.id, collection: cmd.collection };
+  return { status, grant: r.id };
 }
 
 /** 上传结果不明确时只查原清单。文件不写入浏览器存储，不把名称放进请求或错误。 */
 export function ExportPanel({
   token,
   status,
+  watch,
   action,
   accept,
   refresh,
@@ -110,7 +112,11 @@ export function ExportPanel({
     let ticket: UploadTicket | undefined;
     action.submit(
       async (signal) => {
-        ticket = await prepare(token, cmd, signal);
+        const current = watch();
+        const checked = await prepare(token, cmd, signal);
+        if (!current(checked.status, checked.grant))
+          throw new Rejected("许可已变化，未上传文件。请重新核对后再决定。");
+        ticket = { grant: checked.grant, collection: cmd.collection };
         const result = await request(
           "/api/imports/inspect",
           token,
