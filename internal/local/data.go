@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 )
 
 // ErrInUse 表示已有进程持有同一目录，只能请求原进程打开页面。
@@ -17,6 +18,7 @@ const leaseName = ".zhinian.lock"
 
 // Data 持有一个数据目录。目录句柄约束私有文件访问，执行者退出前不得释放。
 type Data struct {
+	mu      sync.RWMutex
 	root    *os.Root
 	private *os.Root
 	lock    *os.File
