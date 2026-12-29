@@ -20,7 +20,7 @@ import (
 // ErrDenied 表示没有对应操作、来源和内容的有效授权。
 var ErrDenied = errors.New("当前操作未获授权")
 
-// ErrConflict 表示决定键重用但参数不一致，或依据了旧修订。
+// ErrConflict 表示决定键重用但参数不一致，或策略身份、修订与当前状态不符。
 var ErrConflict = errors.New("授权记录已变化")
 
 // ErrUnverified 表示授权存储不能可靠读取或更新，不能据旧许可继续。
@@ -288,7 +288,7 @@ func (p *Policy) head(d decisions) Head {
 }
 
 // Decide 将本机决定、修订与去重回执同时持久化。布尔值只在本次新决定落盘时为真。
-// 重交原键原参返回原修订与最新撤销状态，改参或旧修订冲突。保存不明时须原键核对。
+// 保存不明时重交原键原参，返回原修订与最新撤销状态。身份缺失或变更须重新查看并决定，不能换身份重交。
 func (p *Policy) Decide(ctx context.Context, c LocalCommand) (Receipt, bool, error) {
 	c.Records = slices.Clone(c.Records)
 	if len(c.Records) == 0 {
