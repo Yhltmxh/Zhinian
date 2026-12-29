@@ -177,19 +177,30 @@ func (a *App) AllowRead(ctx context.Context, c ReadCommand) (policy.Receipt, err
 	return receipt, permissionError(err)
 }
 
+// ArchiveDetail 把获准的原始证据与请求中的选择编号一并交回，供页面核对响应归属。
+type ArchiveDetail struct {
+	// ID 对应本机清单的这一项，不能用显示标题替代。
+	ID string `json:"id"`
+	// Original 是核实当前阅读许可后取得的版本和消息。
+	archive.Original
+}
+
 // Original 在交付时核实本机读权，返回当时保存的原话。
-func (a *App) Original(ctx context.Context, id string) (archive.Original, error) {
+func (a *App) Original(ctx context.Context, id string) (ArchiveDetail, error) {
 	if !digestID.MatchString(id) {
-		return archive.Original{}, ErrNotFound
+		return ArchiveDetail{}, ErrNotFound
 	}
 	index, _, err := a.archiveIndex(ctx)
 	if err != nil {
-		return archive.Original{}, err
+		return ArchiveDetail{}, err
 	}
 	e, ok := index[id]
 	if !ok {
-		return archive.Original{}, ErrNotFound
+		return ArchiveDetail{}, ErrNotFound
 	}
 	detail, err := a.archive.Read(ctx, e.ref)
-	return detail, permissionError(err)
+	if err != nil {
+		return ArchiveDetail{}, permissionError(err)
+	}
+	return ArchiveDetail{ID: id, Original: detail}, nil
 }

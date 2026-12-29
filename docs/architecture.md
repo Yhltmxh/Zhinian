@@ -206,7 +206,7 @@ HTTP 路径统一以 `/api` 开头，下表省略此前缀和会话认证信息�
 | `GET /permissions` | 当前策略身份、修订和仍可撤销的许可。作决定须明确提交 `requestKey, expectedIdentity, expectedRevision`，首次修订为 0 |
 | `POST /imports/examples` | 只提交临时接收决定。返回 `id, expires, options, duplicates, invalid`，不返回消息正文 |
 | `POST /imports` | 永久保存决定另含 `previewId, selected`。只接受后台清单内的版本编号，签收后返回 `202` 和任务视图 |
-| `GET /archive`、`GET /archive/{id}` | 先列可选择的本机编号。按当前阅读许可展示标题和消息数、取回当时原话及阅读版相对位置 |
+| `GET /archive`、`GET /archive/{id}` | 先列可选择的本机编号。按当前阅读许可展示标题和消息数、取回当时原话及阅读版相对位置，详情返回同一清单编号供核对 |
 | `POST /permissions/read`、`POST /permissions/revoke` | 阅读决定另含 `selected` 清单编号，撤销另含 `grant`。返回原决定回执及当前修订 |
 
 本机命令只接受 JSON 对象，单条上限 4 KiB，提交归档或阅读清单为 96 KiB，最多 1000 项。无权返回 `403`，选择失效返回 `410`，决定冲突返回 `409`。错误响应只有原因码。

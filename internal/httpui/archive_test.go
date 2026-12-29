@@ -92,7 +92,7 @@ func TestPairedArchiveFlow(t *testing.T) {
 			ID string `json:"id"`
 		}
 		archiveAPI(t, s, token, "permissions/read", read, 200, &receipt)
-		if raw := archiveAPI(t, s, token, path, nil, 200, nil); !strings.Contains(raw, "预算还没定") || !strings.Contains(raw, "对话.md") {
+		if raw := archiveAPI(t, s, token, path, nil, 200, nil); !strings.Contains(raw, "预算还没定") || !strings.Contains(raw, "对话.md") || !strings.Contains(raw, `"id":"`+list.Rows[0].ID+`"`) {
 			t.Fatal("未返回原话或定位")
 		}
 		archiveAPI(t, s, token, "jobs/"+j.ID+"/resume", app.ResumeCommand{RequestKey: strings.Repeat("5", 32), ExpectedRevision: j.Revision}, 409, nil)
