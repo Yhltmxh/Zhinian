@@ -237,7 +237,21 @@ test("增量能直接定位原话，只有同会话的可读条目可用作比�
     comparedTo: opened.id,
   };
   const catalogOf = (rows) => catalog({ rows, isolated: 0 }).rows;
-  assert.deepEqual(catalogOf([later, opened]), [later, opened]);
+  const basis = { ...opened, messages: 1 };
+  assert.deepEqual(catalogOf([later, basis]), [later, basis]);
+  assert.throws(() => catalogOf([later, opened]), /格式/);
+  assert.throws(
+    () => catalogOf([later, { ...basis, title: "改过的标题" }]),
+    /格式/,
+  );
+  assert.throws(
+    () =>
+      catalogOf([
+        { ...later, relation: "parallel" },
+        { ...basis, relation: "parallel", comparedTo: later.id },
+      ]),
+    /格式/,
+  );
   const { comparedTo, ...independent } = later;
   assert.deepEqual(catalogOf([independent, locked]), [independent, locked]);
   for (const rows of [
@@ -260,7 +274,24 @@ test("增量能直接定位原话，只有同会话的可读条目可用作比�
     marks: [same, added],
     path: "example/" + ref.id + "/V" + later.ref.version + ".md",
   };
-  assert.deepEqual(original(detail, later), detail);
+  assert.deepEqual(original(detail, later, basis), detail);
+  assert.throws(() => original(detail, later), /格式/);
+  const expanded = {
+    ...detail,
+    input: {
+      ...input,
+      messages: [first, next, { ...next, key: "3", parent: "2", position: 3 }],
+    },
+    marks: [same, added, { ...added, version: "3".repeat(64) }],
+  };
+  assert.throws(
+    () => original(expanded, { ...later, messages: 3 }, opened),
+    /格式/,
+  );
+  assert.deepEqual(
+    original(expanded, { ...independent, messages: 3 }),
+    expanded,
+  );
   for (const changes of [
     { ref },
     { path: data.path },
@@ -274,7 +305,10 @@ test("增量能直接定位原话，只有同会话的可读条目可用作比�
     { relation: "parallel" },
     { marks: initial(input.messages) },
   ])
-    assert.throws(() => original({ ...detail, ...changes }, later), /格式/);
+    assert.throws(
+      () => original({ ...detail, ...changes }, later, basis),
+      /格式/,
+    );
 });
 
 test("仅允许首份手动导出的精确快照缺少会话键", () => {

@@ -140,6 +140,21 @@ function row(value: unknown): Row {
   return invalid();
 }
 
+// 比照只能指向同一会话的另一份可读版本。完整追加保留原题和全部旧消息。
+function checkBasis(selected: Readable, basis?: Row) {
+  if (!selected.comparedTo && !basis) return;
+  if (
+    basis?.state !== "available" ||
+    basis.id !== selected.comparedTo ||
+    basis.id === selected.id ||
+    basis.ref.version === selected.ref.version ||
+    !sameConversation(basis.ref, selected.ref) ||
+    (selected.relation === "append" &&
+      (basis.title !== selected.title || basis.messages >= selected.messages))
+  )
+    return invalid();
+}
+
 /** 未配对或退回无权时不能沿用旧清单。拒绝重号和不完整的可见状态。 */
 export function catalog(value: unknown): Catalog {
   if (!record(value) || !Array.isArray(value.rows) || !count(value.isolated))
@@ -148,20 +163,28 @@ export function catalog(value: unknown): Catalog {
   const index = new Map(rows.map((r) => [r.id, r]));
   if (index.size !== rows.length) return invalid();
   const versions = new Set<string>();
+  const checked = new Set<string>();
   for (const r of rows) {
     if (r.state !== "available") continue;
     const key = r.ref.id + r.ref.version;
     if (versions.has(key)) return invalid();
     versions.add(key);
-    if (r.comparedTo) {
-      const other = index.get(r.comparedTo);
-      if (
-        other?.state !== "available" ||
-        other.id === r.id ||
-        !sameConversation(other.ref, r.ref)
-      )
-        return invalid();
+    if (!r.comparedTo || checked.has(r.id)) continue;
+    // 文件先有依据再生成新清单。即使先后不明，两份记录也不能互为保存依据。
+    const path = new Set<string>();
+    let current: Row | undefined = r;
+    while (
+      current?.state === "available" &&
+      current.comparedTo &&
+      !checked.has(current.id)
+    ) {
+      if (path.has(current.id)) return invalid();
+      path.add(current.id);
+      const basis: Row | undefined = index.get(current.comparedTo);
+      checkBasis(current, basis);
+      current = basis;
     }
+    for (const id of path) checked.add(id);
   }
   return { rows, isolated: value.isolated };
 }
@@ -290,7 +313,12 @@ function mark(v: unknown) {
 }
 
 // 消息标记与消息清单一一对齐。追加必须先有完整旧段，后有新增段。
-function evidence(value: unknown, count: number, relation: string) {
+function evidence(
+  value: unknown,
+  count: number,
+  relation: string,
+  prior?: number,
+) {
   if (!Array.isArray(value) || value.length !== count) return invalid();
   const marks = value.map(mark);
   if (
@@ -302,6 +330,7 @@ function evidence(value: unknown, count: number, relation: string) {
     const start = marks.findIndex((m) => m.change === "added");
     if (
       start < 1 ||
+      (prior !== undefined && prior !== start) ||
       marks.some((m, i) => m.change !== (i < start ? "same" : "added"))
     )
       return invalid();
@@ -310,7 +339,7 @@ function evidence(value: unknown, count: number, relation: string) {
 }
 
 /** 详情必须对应已获阅读许可的选择编号，原文位置只作展示，不生成文件或外站链接。 */
-export function original(value: unknown, selected: Row) {
+export function original(value: unknown, selected: Row, basis?: Readable) {
   if (
     selected.state !== "available" ||
     !record(value) ||
@@ -319,6 +348,7 @@ export function original(value: unknown, selected: Row) {
     !record(value.input)
   )
     return invalid();
+  checkBasis(selected, basis);
   const ref = reference(value.ref);
   const { id, version, source, collection } = ref;
   const scope = sourceScope(source, collection);
@@ -353,7 +383,7 @@ export function original(value: unknown, selected: Row) {
     id: selected.id,
     ref,
     relation,
-    marks: evidence(value.marks, selected.messages, relation),
+    marks: evidence(value.marks, selected.messages, relation, basis?.messages),
     input: {
       key,
       ...scope,

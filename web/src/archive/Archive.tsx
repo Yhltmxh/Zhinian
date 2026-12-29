@@ -56,14 +56,15 @@ interface VersionProps {
   variants: Readable[];
   /** 正在查看的清单行。 */
   current: Readable;
+  /** 与当前清单和原文详情一起核对的可读比照项。 */
+  basis: Readable | undefined;
   /** 只改变选择，不授予读权。 */
   select: (id: string) => void;
 }
 
-function Versions({ variants, current, select }: VersionProps) {
+function Versions({ variants, current, basis, select }: VersionProps) {
   const picker = useRef<HTMLSelectElement>(null);
   if (variants.length < 2) return null;
-  const basis = variants.find((v) => v.id === current.comparedTo);
   return (
     <div className="version-choice row spread">
       <label>
@@ -147,6 +148,10 @@ function ArchiveList({
             r.state === "available" && sameConversation(current.ref, r.ref),
         )
       : [];
+  const basis =
+    current?.state === "available"
+      ? variants.find((v) => v.id === current.comparedTo)
+      : undefined;
   function allow(id: string) {
     const cmd = { ...decide(status.head, "read", id), selected: [id] };
     select(id);
@@ -231,12 +236,14 @@ function ArchiveList({
                   <Versions
                     current={current}
                     variants={variants}
+                    basis={basis}
                     select={select}
                   />
                   <Reader
                     key={current.id}
                     token={token}
                     selected={current}
+                    basis={basis}
                     failed={failed}
                   />
                 </>

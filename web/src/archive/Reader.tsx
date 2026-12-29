@@ -10,6 +10,8 @@ interface ReaderProps {
   token: string;
   /** 当前清单上用户选中的一项。 */
   selected: Readable;
+  /** 本次清单内获准的比照项，读权不足时不作额外查询。 */
+  basis: Readable | undefined;
   /** 读取失败时清除本页的受限内容。 */
   failed: (error: unknown) => void;
 }
@@ -34,7 +36,7 @@ function locate(position: number) {
 }
 
 /** 原话按纯文本展示，路径和来源键不转为链接。 */
-export function Reader({ token, selected, failed }: ReaderProps) {
+export function Reader({ token, selected, basis, failed }: ReaderProps) {
   const [detail, setDetail] = useState<ReturnType<typeof original> | null>(
     null,
   );
@@ -44,13 +46,13 @@ export function Reader({ token, selected, failed }: ReaderProps) {
     const active = new AbortController();
     void request("/api/archive/" + selected.id, token, undefined, active.signal)
       .then((data) => {
-        if (!active.signal.aborted) setDetail(original(data, selected));
+        if (!active.signal.aborted) setDetail(original(data, selected, basis));
       })
       .catch((error: unknown) => {
         if (!active.signal.aborted) failed(error);
       });
     return () => active.abort();
-  }, [token, selected, failed]);
+  }, [token, selected, basis, failed]);
   if (!detail) return <p role="status">正在读取原文…</p>;
   const { input, marks, relation } = detail;
   const { branch, messages } = input;
