@@ -138,6 +138,12 @@ func TestCancelPausedReconcilesPreviousWrite(t *testing.T) {
 }
 
 func TestCancelWithMissingArchiveMapping(t *testing.T) {
+	for _, mode := range []string{"整批", "仅第二项"} {
+		t.Run(mode, func(t *testing.T) { cancelWithMissingMapping(t, mode == "仅第二项") })
+	}
+}
+
+func cancelWithMissingMapping(t *testing.T, onlySecond bool) {
 	t.Setenv("LOCALAPPDATA", t.TempDir())
 	dir := t.TempDir()
 	a := openApp(t, dir)
@@ -168,13 +174,23 @@ func TestCancelWithMissingArchiveMapping(t *testing.T) {
 	if current, err := a.GetJob(j.ID); err != nil || current.Revision != 2 || current.Items[0].Outcome != "pending" {
 		t.Fatal("待办丢失", err)
 	}
+	want := "pending"
+	if onlySecond {
+		cancelSecond := CancelCommand{RequestKey: demoKey, ExpectedRevision: 2, Item: 2}
+		got, err := a.Cancel(ctx, j.ID, cancelSecond)
+		if err != nil || got.Items[0].Outcome != "pending" || got.Items[1].Outcome != "skipped" {
+			t.Fatal("未能单独取消另一项", err)
+		}
+		c.ExpectedRevision = got.Revision
+		want = "skipped"
+	}
 	if err := os.Rename(away, file); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := a.Cancel(ctx, j.ID, c); !errors.Is(err, ErrConflict) {
 		t.Fatal("恢复后没有纠正进度", err)
 	}
-	if current, err := a.GetJob(j.ID); err != nil || current.Items[0].Outcome != "done" || current.Items[1].Outcome != "pending" {
+	if current, err := a.GetJob(j.ID); err != nil || current.Items[0].Outcome != "done" || current.Items[1].Outcome != want {
 		t.Fatal("更正结果错误", err)
 	}
 }

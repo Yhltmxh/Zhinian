@@ -55,8 +55,12 @@ func (a *App) Cancel(ctx context.Context, id string, cmd CancelCommand) (Job, er
 	if cmd.Item > len(r.Items) {
 		return Job{}, ErrInvalid
 	}
-	if err := a.recoverImport(ctx, r, j); err != nil {
-		return Job{}, err
+	// 单执行循环只有首个待办可能已交接。其他独立项仍可取消，
+	// 不能因为前一项资料暂时不可核对就迫使用户继续保存本项。
+	if cmd.All || cmd.Item == nextItem(r.Items)+1 {
+		if err := a.recoverImport(ctx, r, j); err != nil {
+			return Job{}, err
+		}
 	}
 	if j.Revision != cmd.ExpectedRevision || !r.skip(cmd) {
 		return Job{}, ErrConflict
