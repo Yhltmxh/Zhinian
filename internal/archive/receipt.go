@@ -33,7 +33,14 @@ func (a *Archive) Confirmed(ctx context.Context, r SaveRequest) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	lock := a.data.CommitLock()
+	lock.Lock()
 	s, err := a.data.ReadSnapshot("archive", ref.ID)
+	// 缺映射时只能在同一提交锁下确认从未登记写入。已有意图不能按未开始处理。
+	if errors.Is(err, os.ErrNotExist) && !a.data.UnusedWrite(ref.operation()) {
+		err = ErrUnverified
+	}
+	lock.Unlock()
 	if errors.Is(err, os.ErrNotExist) {
 		return false, nil
 	}
@@ -67,6 +74,9 @@ func (a *Archive) completeReceipt(ctx context.Context, r SaveRequest, c confirma
 	}
 	body := markdown(r.Input, ref)
 	base, grant, err := a.data.Publication(c.Write, body)
+	if errors.Is(err, local.ErrMoveUnknown) {
+		return false, ErrPending
+	}
 	if err != nil {
 		return false, ErrUnverified
 	}
@@ -105,6 +115,9 @@ func (a *Archive) completeReceipt(ctx context.Context, r SaveRequest, c confirma
 // 已成功发布的文件算作本次新建。暂无回执时保持未完成，交给持有当前许可的执行者。
 func (a *Archive) recordPublished(ctx context.Context, e *evidence, body []byte) error {
 	base, grant, err := a.data.Publication(e.Write, body)
+	if errors.Is(err, local.ErrMoveUnknown) {
+		return nil
+	}
 	if err != nil {
 		return ErrUnverified
 	}

@@ -110,6 +110,10 @@ func TestNewSourceKillAndRepair(t *testing.T) {
 			if at == "move" && err != nil || at != "move" && !errors.Is(err, os.ErrNotExist) {
 				t.Fatal("中断位置与现场不符")
 			}
+			_, decision, proofErr := s.data.Publication(w, originalText)
+			if decision != "" || (proofErr != nil) != (at == "move") {
+				t.Fatal("未区分暂存尚在和暂存消失的未确认现场", proofErr)
+			}
 			if err := s.StageNew(w, originalText); err != nil {
 				t.Fatal(err)
 			}

@@ -82,16 +82,51 @@ func (s *Sources) creation(w SourceWrite, body []byte) (creation, error) {
 	return s.data.readCreation(w, body)
 }
 
-// Publication 只复核私有回执，不打开资料库。空决定表示尚无完整回执，不能据此重写目标。
+// ErrMoveUnknown 表示已有暂存身份却无法证明它仍在原处。未核对目标前不能当作未发布。
+var ErrMoveUnknown = errors.New("暂存现场改变，文件发布尚待核对")
+
+// Publication 只核对私有回执和暂存身份，不打开资料库或读取暂存正文。
+// 空决定不能据以重写目标，ErrMoveUnknown 还须持保存许可复查现场。
 func (d *Data) Publication(w SourceWrite, body []byte) (Baseline, string, error) {
 	c, err := d.readCreation(w, body)
-	if errors.Is(err, os.ErrNotExist) || err == nil && !c.Done {
+	if errors.Is(err, os.ErrNotExist) || err == nil && c.File == "" {
 		return Baseline{}, "", nil
 	}
 	if err != nil {
 		return Baseline{}, "", err
 	}
+	if !c.Done {
+		if !d.stagingPresent(c) {
+			return Baseline{}, "", ErrMoveUnknown
+		}
+		return Baseline{}, "", nil
+	}
 	return c.baseline(), c.Decision, nil
+}
+
+// 取消只需要知道已登记的暂存是否仍在。拒绝被替换的同名文件和不再私有的区域。
+func (d *Data) stagingPresent(c creation) (present bool) {
+	area, err := d.area("staging", false)
+	if err != nil {
+		return false
+	}
+	defer func() {
+		if area.Close() != nil {
+			present = false
+		}
+	}()
+	info, err := area.Lstat(c.Temp)
+	if err != nil || !info.Mode().IsRegular() || info.Size() != c.Size {
+		return false
+	}
+	f, err := area.Open(c.Temp)
+	if err != nil {
+		return false
+	}
+	opened, statErr := f.Stat()
+	key, err := fileIdentity(f)
+	valid := statErr == nil && err == nil && key.id() == c.File && os.SameFile(info, opened) && singleFile(f, opened) && privateChild(f, opened)
+	return f.Close() == nil && valid
 }
 
 // MatchesPublication 仅核对已登记的发布回执、完成决定和业务基线，不打开用户文件。

@@ -340,6 +340,9 @@ func TestMissingMappingNeverDuplicatesPublishedSource(t *testing.T) {
 	if err := os.Rename(filepath.Join(dir, "private", "archive", result.Ref.ID), filepath.Join(dir, "prior")); err != nil {
 		t.Fatal(err)
 	}
+	if ok, err := a.Confirmed(ctx, r); !errors.Is(err, ErrUnverified) || ok {
+		t.Fatal("映射丢失后允许跳过有回执的项", err)
+	}
 	for _, cmd := range []SaveRequest{r, request(t, a, exampleInput(), "2")} {
 		if _, err := a.Save(ctx, cmd); !errors.Is(err, ErrUnverified) {
 			t.Error("丢失映射后被当成首次导入", err)
@@ -601,5 +604,41 @@ func TestOrphanReceiptCannotChangeOwner(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestMissingStagingNeedsVerification(t *testing.T) {
+	dir := t.TempDir()
+	ctx := t.Context()
+	a := openArchive(t, dir)
+	r := request(t, a, exampleInput(), "1")
+	ref := mustRef(t, r.Input)
+	e, err := a.reserve(ctx, r, ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.stage(ctx, e, ref.store(r.Grant, r.Input.Location), markdown(r.Input, ref)); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := a.Confirmed(ctx, r); err != nil || ok {
+		t.Fatal("尚在暂存时未正确识别", err)
+	}
+	area := filepath.Join(dir, "private", "staging")
+	files, err := os.ReadDir(area)
+	if err != nil || len(files) != 1 {
+		t.Fatal("没有准确定位暂存", err)
+	}
+	target := filepath.Join(dir, "sources", e.Write.Path)
+	if err := os.Rename(filepath.Join(area, files[0].Name()), target); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := a.Confirmed(ctx, r); !errors.Is(err, ErrPending) || ok {
+		t.Fatal("改名后未确认不能直接取消或认领成功", err)
+	}
+	if result, err := a.Save(ctx, r); err != nil || result.Reused {
+		t.Fatal("许可仍在时未能核对现场", err)
+	}
+	if ok, err := a.Confirmed(ctx, r); err != nil || !ok {
+		t.Fatal("补记完成仍不能确认", err)
 	}
 }

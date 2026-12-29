@@ -136,3 +136,45 @@ func TestCancelPausedReconcilesPreviousWrite(t *testing.T) {
 		t.Fatal("应当只停止第二项", err)
 	}
 }
+
+func TestCancelWithMissingArchiveMapping(t *testing.T) {
+	t.Setenv("LOCALAPPDATA", t.TempDir())
+	dir := t.TempDir()
+	a := openApp(t, dir)
+	defer closeApp(t, a)
+	defer a.Stop()
+	ctx := t.Context()
+	j := admit(t, a, selectionCommand(t, a, preview(t, a, "1"), "2", 0, 1))
+	r, _, err := a.claim(ctx, j.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result, err := a.archiveItem(ctx, r, 0); err != nil || result.Outcome != "done" {
+		t.Fatal("此前没有成功发布", err)
+	}
+	b, err := r.batch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(dir, "private", "archive", b.Records[0].Ref.ID)
+	away := filepath.Join(dir, "away")
+	if err := os.Rename(file, away); err != nil {
+		t.Fatal(err)
+	}
+	c := CancelCommand{RequestKey: secondKey, ExpectedRevision: 2, All: true}
+	if _, err := a.Cancel(ctx, j.ID, c); !errors.Is(err, ErrStorage) {
+		t.Fatal("现场不全时错误取消", err)
+	}
+	if current, err := a.GetJob(j.ID); err != nil || current.Revision != 2 || current.Items[0].Outcome != "pending" {
+		t.Fatal("待办丢失", err)
+	}
+	if err := os.Rename(away, file); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Cancel(ctx, j.ID, c); !errors.Is(err, ErrConflict) {
+		t.Fatal("恢复后没有纠正进度", err)
+	}
+	if current, err := a.GetJob(j.ID); err != nil || current.Items[0].Outcome != "done" || current.Items[1].Outcome != "pending" {
+		t.Fatal("更正结果错误", err)
+	}
+}

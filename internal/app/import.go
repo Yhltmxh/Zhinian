@@ -258,7 +258,10 @@ func (a *App) archiveItem(ctx context.Context, r jobRecord, index int) (Item, er
 		return Item{}, ErrIsolated
 	}
 	request := r.saveRequest(b, index)
-	if done, err := a.archive.Confirmed(ctx, request); err != nil {
+	done, err := a.archive.Confirmed(ctx, request)
+	// 暂存已移走但没有回执时，只能通过有权的 Save 复查目标身份与字节。
+	uncertain := errors.Is(err, archive.ErrPending)
+	if err != nil && !uncertain {
 		if errors.Is(err, policy.ErrUnverified) {
 			return Item{}, errPolicyUnavailable
 		}
@@ -283,6 +286,8 @@ func (a *App) archiveItem(ctx context.Context, r jobRecord, index int) (Item, er
 		return Item{}, ctx.Err()
 	case errors.Is(err, policy.ErrUnverified):
 		return Item{}, errPolicyUnavailable
+	case uncertain && errors.Is(err, policy.ErrDenied):
+		return Item{Outcome: "failed", Reason: "storage"}, nil
 	case errors.Is(err, policy.ErrDenied):
 		return Item{Outcome: "failed", Reason: "permission"}, nil
 	case errors.Is(err, archive.ErrConflict):
