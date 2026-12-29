@@ -236,3 +236,81 @@ func TestLocalCommitAndRevocation(t *testing.T) {
 		t.Fatal("重复撤销被当成新授权")
 	}
 }
+
+func TestMissingPermissionDirectoryCannotReviveGrant(t *testing.T) {
+	dir := t.TempDir()
+	p := accessPolicy(t, dir)
+	original := decision(Store, 0, '1')
+	granted := approve(t, p, original)
+	approve(t, p, LocalCommand{RequestKey: strings.Repeat("2", 32), ExpectedRevision: 1, Action: Revoke, Grant: granted.ID})
+	if err := os.Rename(filepath.Join(dir, "private", "policy"), filepath.Join(dir, "evidence")); err != nil {
+		t.Fatal(err)
+	}
+	restarted := New(p.data)
+	if _, err := restarted.Revision(); !errors.Is(err, ErrUnverified) {
+		t.Error("把整份策略丢失当成新账户")
+	}
+	if _, applied, err := restarted.Decide(t.Context(), original); !errors.Is(err, ErrUnverified) || applied {
+		t.Error("旧签收键重新授权", err)
+	}
+	if lock, err := restarted.Acquire(t.Context(), Access{Action: Store, Source: "example", Collection: "sample", Record: sample, Grant: granted.ID}); lock != nil || !errors.Is(err, ErrUnverified) {
+		t.Fatal("原授权在策略缺失后再次有效")
+	}
+}
+
+func TestFrozenGrantBelongsToItsDataRoot(t *testing.T) {
+	c := decision(Store, 0, 'a')
+	one := accessPolicy(t, t.TempDir())
+	two := accessPolicy(t, t.TempDir())
+	first := approve(t, one, c)
+	second := approve(t, two, c)
+	if first.ID == second.ID {
+		t.Fatal("不同数据根复用授权 ID")
+	}
+	allowed(t, two, Access{Action: Store, Source: "example", Collection: "sample", Record: sample, Grant: first.ID}, false)
+}
+
+func TestPolicyNamespaceCannotBeSubstituted(t *testing.T) {
+	dir := t.TempDir()
+	first := accessPolicy(t, dir)
+	approve(t, first, decision(Store, 0, '1'))
+	other := t.TempDir()
+	second := accessPolicy(t, other)
+	approve(t, second, decision(Read, 0, '2'))
+	// 换入另一根两代都完整的授权表，不应和本机身份匹配。
+	if err := os.Rename(filepath.Join(dir, "private", "policy"), filepath.Join(dir, "before")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(other, "private", "policy"), filepath.Join(dir, "private", "policy")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := first.Revision(); !errors.Is(err, ErrUnverified) {
+		t.Fatal("接管了另一根的决定")
+	}
+}
+
+func TestPolicyInitializationRestart(t *testing.T) {
+	dir := t.TempDir()
+	p := accessPolicy(t, dir)
+	if err := p.initialize(&decisions{Schema: 1}); err != nil {
+		t.Fatal(err)
+	}
+	d, err := p.load()
+	if err != nil || len(d.Entries) != 0 {
+		t.Fatal("空白策略不可读")
+	}
+	if err := os.Rename(filepath.Join(dir, "private", "identity"), filepath.Join(dir, "before")); err != nil {
+		t.Fatal(err)
+	}
+	p = New(p.data)
+	r := approve(t, p, decision(Store, 0, '1'))
+	if r.ID != d.grantID(strings.Repeat("1", 32)) {
+		t.Fatal("未从空白阶段恢复原身份")
+	}
+	if err := os.Rename(filepath.Join(dir, "private", "identity"), filepath.Join(dir, "missing")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Revision(); !errors.Is(err, ErrUnverified) {
+		t.Fatal("有决定时私自重建了身份")
+	}
+}

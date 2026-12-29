@@ -3,6 +3,7 @@ package policy
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json/v2"
@@ -33,7 +34,7 @@ type Policy struct {
 	collect map[string]time.Time
 }
 
-// New 只绑定当前数据根，不创建默认授权。
+// New 只绑定当前数据根，不创建默认授权。实例中各业务模块共用同一个 Policy。
 func New(data *local.Data) *Policy {
 	return &Policy{data: data, now: time.Now, collect: make(map[string]time.Time)}
 }
@@ -70,7 +71,7 @@ type LocalCommand struct {
 	Grant string `json:"grant,omitzero"`
 }
 
-// Receipt 返回决定在本机的身份和当前有效性，不包含原始命令。
+// Receipt 返回决定身份、当前修订和显式撤销状态，不包含原始命令。
 type Receipt struct {
 	// ID 为原决定标识，不能用它代替权限核对。
 	ID string `json:"id"`
@@ -78,7 +79,7 @@ type Receipt struct {
 	Revision uint64 `json:"revision"`
 	// Current 是返回时的最新策略修订。
 	Current uint64 `json:"current"`
-	// Revoked 为真表示此决定已被撤销，重交不会恢复。
+	// Revoked 表示已显式撤销。未撤销不代表尚未过期、未消费或仍可使用，执行前必须重新核对。
 	Revoked bool `json:"revoked"`
 }
 
@@ -108,6 +109,8 @@ type entry struct {
 type decisions struct {
 	// Schema 未知时拒绝读取和续写。
 	Schema int `json:"schema"`
+	// Namespace 是首次初始化时生成的随机标识，须与独立保存的身份一致。
+	Namespace string `json:"namespace"`
 	// Entries 按修订顺序保存。撤销也作为独立决定保留。
 	Entries []entry `json:"entries"`
 }
@@ -120,7 +123,9 @@ func sum(b []byte) string {
 	return hex.EncodeToString(digest[:])
 }
 
-func grantID(key string) string { return "G" + sum([]byte("local\x00"+key)) }
+func (d decisions) grantID(key string) string {
+	return "G" + sum([]byte(d.Namespace+"\x00local\x00"+key))
+}
 
 func (c LocalCommand) hash() string {
 	b, err := json.Marshal(c)
@@ -168,7 +173,7 @@ func (d decisions) revoked(id string) bool {
 
 func (d decisions) canRevoke(id string) bool {
 	for _, e := range d.Entries {
-		if grantID(e.Command.RequestKey) == id {
+		if d.grantID(e.Command.RequestKey) == id {
 			return e.Command.Action != Revoke && !d.revoked(id)
 		}
 	}
@@ -178,17 +183,26 @@ func (d decisions) canRevoke(id string) bool {
 // 在短锁内从最新一代重新核对所有决定。损坏时不能回退到撤销前的一代。
 func (p *Policy) load() (decisions, error) {
 	snapshot, err := p.data.ReadSnapshot("policy", "local")
-	if errors.Is(err, os.ErrNotExist) {
+	marker, markerErr := p.data.ReadSnapshot("identity", "policy")
+	if errors.Is(err, os.ErrNotExist) && errors.Is(markerErr, os.ErrNotExist) {
 		return decisions{Schema: 1}, nil
 	}
 	var d decisions
-	if err != nil || json.Unmarshal(snapshot.Body, &d, json.RejectUnknownMembers(true)) != nil || d.Schema != 1 || uint64(len(d.Entries)) != snapshot.Revision {
+	if err != nil || json.Unmarshal(snapshot.Body, &d, json.RejectUnknownMembers(true)) != nil || d.Schema != 1 || !versionPattern.MatchString(d.Namespace) || uint64(len(d.Entries))+1 != snapshot.Revision {
+		return decisions{}, ErrUnverified
+	}
+	// 初始化时先写空表，后写身份。只有尚无决定的空表允许在重启后补完初始化。
+	if len(d.Entries) == 0 && errors.Is(markerErr, os.ErrNotExist) {
+		return d, nil
+	}
+	var namespace string
+	if markerErr != nil || marker.Revision != 1 || json.Unmarshal(marker.Body, &namespace) != nil || namespace != d.Namespace {
 		return decisions{}, ErrUnverified
 	}
 	active := make(map[string]bool, len(d.Entries))
 	for i, e := range d.Entries {
 		c := e.Command
-		id := grantID(c.RequestKey)
+		id := d.grantID(c.RequestKey)
 		if _, exists := active[id]; exists || c.ExpectedRevision != uint64(i) || e.Time.IsZero() || !c.valid() || e.Hash == "" || e.Hash != c.hash() {
 			return decisions{}, ErrUnverified
 		}
@@ -201,6 +215,37 @@ func (p *Policy) load() (decisions, error) {
 		active[id] = c.Action != Revoke
 	}
 	return d, nil
+}
+
+// 第一条授权生效前，先把独立身份与空表落稳。任一部分丢失都不能据旧请求重建权限。
+func (p *Policy) initialize(d *decisions) error {
+	if d.Namespace == "" {
+		d.Namespace = sum([]byte(rand.Text()))
+		b, err := json.Marshal(d)
+		if err != nil {
+			return ErrUnverified
+		}
+		if _, err := p.data.SaveSnapshot("policy", "local", 0, b); err != nil {
+			return ErrUnverified
+		}
+	}
+	if marker, err := p.data.ReadSnapshot("identity", "policy"); err == nil {
+		var namespace string
+		if marker.Revision != 1 || json.Unmarshal(marker.Body, &namespace) != nil || namespace != d.Namespace {
+			return ErrUnverified
+		}
+		return nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return ErrUnverified
+	}
+	b, err := json.Marshal(d.Namespace)
+	if err != nil {
+		return ErrUnverified
+	}
+	if _, err := p.data.SaveSnapshot("identity", "policy", 0, b); err != nil {
+		return ErrUnverified
+	}
+	return nil
 }
 
 // Revision 返回已核实的当前修订，初始为零。读取失败不可当作空白策略。
@@ -232,7 +277,7 @@ func (p *Policy) Decide(ctx context.Context, c LocalCommand) (Receipt, bool, err
 		return Receipt{}, false, err
 	}
 	rev := uint64(len(d.Entries))
-	id := grantID(c.RequestKey)
+	id := d.grantID(c.RequestKey)
 	for i, e := range d.Entries {
 		if e.Command.RequestKey != c.RequestKey {
 			continue
@@ -248,6 +293,12 @@ func (p *Policy) Decide(ctx context.Context, c LocalCommand) (Receipt, bool, err
 	if hash == "" || !c.valid() || (c.Action == Revoke && !d.canRevoke(c.Grant)) {
 		return Receipt{}, false, ErrDenied
 	}
+	if rev == 0 {
+		if err := p.initialize(&d); err != nil {
+			return Receipt{}, false, err
+		}
+		id = d.grantID(c.RequestKey)
+	}
 	now := p.now()
 	d.Entries = append(d.Entries, entry{Command: c, Hash: hash, Time: now.UTC()})
 	b, err := json.Marshal(d)
@@ -257,7 +308,7 @@ func (p *Policy) Decide(ctx context.Context, c LocalCommand) (Receipt, bool, err
 	if err := ctx.Err(); err != nil {
 		return Receipt{}, false, err
 	}
-	if _, err := p.data.SaveSnapshot("policy", "local", rev, b); err != nil {
+	if _, err := p.data.SaveSnapshot("policy", "local", rev+1, b); err != nil {
 		return Receipt{}, false, ErrUnverified
 	}
 	if c.Action == Collect {
@@ -299,7 +350,7 @@ func (p *Policy) authorize(ctx context.Context, want Access) error {
 		if c.Action == Revoke || c.Action != want.Action || c.Source != want.Source || c.Collection != want.Collection {
 			continue
 		}
-		id := grantID(c.RequestKey)
+		id := d.grantID(c.RequestKey)
 		if want.Action == Collect {
 			if id != want.Grant {
 				continue
