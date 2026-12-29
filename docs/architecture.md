@@ -240,7 +240,7 @@ HTTP 路径统一以 `/api` 开头，下表省略此前缀和会话认证信息�
 | `POST /imports/examples` | 只提交临时接收决定。返回 `id, expires, options, duplicates, invalid`，不返回消息正文 |
 | `POST /imports` | 永久保存决定另含 `previewId, selected`。只接受后台清单内的版本编号，签收后返回 `202` 和任务视图 |
 | `GET /archive`、`GET /archive/{id}` | 先列可选择的本机编号。获准后列标题、消息数、`ref` 和 `relation`（首份、追加或并列），比照版也可读时才列其编号 `comparedTo`。详情返回同一编号、版本、原话、阅读版相对位置及逐条 `marks`（消息版本和变化），不返回私有复用出处 |
-| `GET /backups` | 同一策略修订下的两库、树外目标选择和历次签收状态。省略路径、命令键和备份内容。活动任务含单次决定号供撤销。任务页撤销时另交 `backup` 签收号，后台复核它和原决定号、身份相符。成功后给出大小、整包摘要与缺项统计 |
+| `GET /backups` | 同一策略修订下的两库、树外目标选择和历次签收状态。省略路径、命令键和备份内容。活动任务含单次决定号供撤销。许可已失效而任务未落稳时以 `stopping` 标记，不重复撤销。任务页撤销时另交 `backup` 签收号，后台复核它和原决定号、身份相符。成功后给出大小、整包摘要与缺项统计 |
 | `POST /backups` | 带许可修订、身份和请求键，明确指定 `target`、至少一个 `vault` 或 `sources` 选择号，以及 `attachments`、`history` 两个布尔值。签收后返回 `202`。备份占用时其他暂缓的命令返回 `409 backup_busy` |
 | `GET /directories` | 当前策略修订及两库的选择号、末级目录名和可选阅读许可。未挂载的库返回空对象，不创建目录 |
 | `POST /permissions/directory` | 决定另含 `kind, id`。按当前用途和实际库根核对，仅允许 `vault` 或 `sources` 二选一 |

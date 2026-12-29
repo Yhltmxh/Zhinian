@@ -109,6 +109,8 @@ function result(
           )}
           <code>{j.id}</code>
         </>
+      ) : j.stopping ? (
+        <p>本次许可已失效，正在核对最终结果。</p>
       ) : (
         <div className="row spread">
           <p>

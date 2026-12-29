@@ -136,6 +136,13 @@ export function backupJob(value: unknown) {
   };
   if (state !== "failed" && (review || value.reason !== undefined))
     return invalid();
+  if (
+    value.stopping !== undefined &&
+    (typeof value.stopping !== "boolean" ||
+      state === "failed" ||
+      state === "verified")
+  )
+    return invalid();
   if (state === "verified") {
     if (
       revision !== 5 ||
@@ -171,7 +178,7 @@ export function backupJob(value: unknown) {
     )
   )
     return invalid();
-  return { ...base, state, grant } as const;
+  return { ...base, state, grant, stopping: value.stopping === true } as const;
 }
 
 /** 不同进度的字段按状态区分，只有执行中的任务带可撤销编号。 */

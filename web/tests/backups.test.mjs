@@ -139,6 +139,9 @@ test("区分校验完成、执行中和需人工核对，防止缺项被默认�
     );
   }
   assert.deepEqual(backupJob(verified).summary, summary);
+  assert.equal(backupJob({ ...queued, stopping: true }).stopping, true);
+  assert.throws(() => backupJob({ ...queued, stopping: 1 }));
+  assert.throws(() => backupJob({ ...verified, stopping: true }));
   for (const patch of [
     { review: true },
     { state: "failed" },

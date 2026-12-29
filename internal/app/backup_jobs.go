@@ -61,6 +61,8 @@ type BackupJob struct {
 	State string `json:"state"`
 	// Grant 仅在未结束时提供，用于停止新的复制和发布。
 	Grant string `json:"grant,omitzero"`
+	// Stopping 仅在查询未结束任务时标明单次许可已失效，最终发布情况仍以回执为准。
+	Stopping bool `json:"stopping,omitzero"`
 	// Created 是首次签收时刻。
 	Created time.Time `json:"created"`
 	// Updated 是最近状态落盘时刻，终态即处理完成时间。
@@ -243,10 +245,17 @@ func (a *App) Backups(ctx context.Context) (BackupPanel, error) {
 		if err := ctx.Err(); err != nil {
 			return BackupPanel{}, err
 		}
-		_, j, err := a.readBackup(id)
+		r, j, err := a.readBackup(id)
 		if err != nil {
 			view.Isolated++
 			continue
+		}
+		if j.Grant != "" {
+			if err := a.policy.CheckBackup(ctx, r.permit()); errors.Is(err, policy.ErrDenied) {
+				j.Stopping = true
+			} else if err != nil {
+				return BackupPanel{}, permissionError(err)
+			}
 		}
 		view.Jobs = append(view.Jobs, j)
 	}

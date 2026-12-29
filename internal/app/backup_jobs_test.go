@@ -115,6 +115,9 @@ func TestManualBackupSelectionAndDeduplication(t *testing.T) {
 	if _, err := a.Revoke(ctx, RevokeCommand{Decision: decide(t, a, "5"), Grant: j.Grant}); err != nil {
 		t.Fatal("备份挡住撤权", err)
 	}
+	if pending := panelForTest(t, a).Jobs[0]; !pending.Stopping || pending.State != "queued" {
+		t.Fatal("许可已失效仍显示可撤销")
+	}
 	if a.ConfirmDelivery(ctx, current) == nil {
 		t.Fatal("撤销后还能交付过期范围")
 	}

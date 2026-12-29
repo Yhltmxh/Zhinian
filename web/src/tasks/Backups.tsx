@@ -43,6 +43,7 @@ export function Backups({ token, expire, backup, setBackup }: BackupProps) {
   const decide = useDecision();
   const action = useAction(expire);
   const [view, setView] = useState<BackupPanel | null>(null);
+  const [revoking, setRevoking] = useState(false);
   const [ready, setReady] = useState(false);
   const [problem, setProblem] = useState("");
   const [selected, setSelected] = useState("");
@@ -133,6 +134,7 @@ export function Backups({ token, expire, backup, setBackup }: BackupProps) {
   function submit(c: BackupCommand) {
     action.submit(
       async (signal) => {
+        setRevoking(false);
         setBackup(c);
         setWarning("");
         setMessage("");
@@ -157,6 +159,7 @@ export function Backups({ token, expire, backup, setBackup }: BackupProps) {
   function revoke(grant: string, id: string) {
     if (!panel) return;
     const cmd = { ...decide(panel.head, "revoke", grant), grant, backup: id };
+    setRevoking(true);
     setMessage("");
     setWarning("");
     action.submit(
@@ -198,7 +201,7 @@ export function Backups({ token, expire, backup, setBackup }: BackupProps) {
       {action.pending ? (
         <div className="row spread">
           <p role="status">
-            {backup ? "正在提交本次选择…" : "正在撤销本次备份…"}
+            {revoking ? "正在撤销本次备份…" : "正在提交本次选择…"}
           </p>
           <button
             onClick={() => {
@@ -206,7 +209,7 @@ export function Backups({ token, expire, backup, setBackup }: BackupProps) {
               changed();
             }}
           >
-            {backup ? "停止等待并查询签收" : "停止等待并核对进度"}
+            {revoking ? "停止等待并核对进度" : "停止等待并查询签收"}
           </button>
           <small>停止网页等待不会取消已签收的任务。</small>
         </div>

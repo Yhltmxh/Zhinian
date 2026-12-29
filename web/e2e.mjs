@@ -920,6 +920,8 @@ try {
   assert.equal(postCount, 2);
   await cancelBackup.click();
   await backupPane.getByText(/已撤销本次备份许可/).waitFor();
+  await backupPane.getByText(/许可已失效[，。]/).waitFor();
+  assert.equal(await cancelBackup.count(), 0);
   await backupPane
     .getByText("本次许可已失效。", { exact: true })
     .waitFor({ timeout: 8500 });
