@@ -17,7 +17,7 @@ func (d decisions) fits(size int) bool {
 	for _, e := range d.Entries {
 		if e.Command.Action.ends() {
 			active--
-		} else {
+		} else if e.Command.Action != Classify {
 			active++
 		}
 	}

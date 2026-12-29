@@ -37,7 +37,8 @@ type Status struct {
 	// Restrictions 不属于允许执行的权限，只能通过专门的选样入口处理。
 	Restrictions []Restriction `json:"-"`
 	// 只在进程内关联清单与阅读许可，不能把版本指纹序列化给页面。
-	reads map[string]string
+	reads      map[string]string
+	categories map[string]string
 }
 
 // ReadGrant 只为清单标注同次快照中生效的阅读许可。读取仍须通过 Acquire。
@@ -58,12 +59,20 @@ func (p *Policy) Status() (Status, error) {
 
 // 当前修订内重建有效决定。单次备份由签收任务展示和撤销，不列作可继续使用的权限。
 func (p *Policy) status(d decisions) Status {
-	result := Status{Head: p.head(d), reads: make(map[string]string)}
+	result := Status{Head: p.head(d), reads: make(map[string]string), categories: make(map[string]string)}
 	revoked := map[string]bool{}
 	seen := map[string]bool{}
 	now := p.now()
 	for _, e := range slices.Backward(d.Entries) {
 		c := e.Command
+		if c.Action == Classify {
+			// 空值也是一次决定，不能退回到它之前的分类。
+			id := c.Assignment.Conversation
+			if _, seen := result.categories[id]; !seen {
+				result.categories[id] = c.Assignment.Digest
+			}
+			continue
+		}
 		if c.Action == Backup {
 			continue
 		}

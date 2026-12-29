@@ -83,6 +83,8 @@ type LocalCommand struct {
 	Intake string `json:"intake,omitzero"`
 	// Backup 只在批准本次手动备份时给出，和普通材料清单互斥。
 	Backup *BackupScope `json:"backup,omitzero"`
+	// Assignment 只在手动归类时引用由归档模块保存的不可变记录。
+	Assignment *Assignment `json:"assignment,omitzero"`
 	// Rule 仅限从已读版本设定的始终只归档范围。
 	Rule *Rule `json:"rule,omitzero"`
 	// Grant 在撤销或移除规则时给出对应的原决定号。
@@ -166,6 +168,9 @@ func (c LocalCommand) valid() bool {
 	}
 	if c.Intake != "" && c.Action != Store {
 		return false
+	}
+	if c.Action == Classify || c.Assignment != nil {
+		return c.validClassification()
 	}
 	if c.Action == ArchiveOnly || c.Rule != nil {
 		return c.Action == ArchiveOnly && c.Rule != nil && c.Rule.valid(c.Source, c.Collection) && c.Backup == nil && c.Grant == "" && len(c.Records) == 1 && versionPattern.MatchString(c.Records[0])
@@ -336,6 +341,10 @@ func (p *Policy) head(d decisions) Head {
 // Decide 将本机决定、修订与去重回执同时持久化。布尔值只在本次新决定落盘时为真。
 // 保存不明时重交原键原参，返回原修订与最新撤销状态。身份缺失或变更须重新查看并决定，不能换身份重交。
 func (p *Policy) Decide(ctx context.Context, c LocalCommand) (Receipt, bool, error) {
+	if c.Assignment != nil {
+		assignment := *c.Assignment
+		c.Assignment = &assignment
+	}
 	if c.Rule != nil {
 		rule := *c.Rule
 		c.Rule = &rule
@@ -378,13 +387,13 @@ func (p *Policy) Decide(ctx context.Context, c LocalCommand) (Receipt, bool, err
 	if hash == "" || !c.valid() || (c.Action.ends() && !d.canRevoke(c.Grant, c.Action)) {
 		return Receipt{}, false, ErrDenied
 	}
-	if c.Action == ArchiveOnly {
+	if c.Action == ArchiveOnly || c.Action == Classify {
 		status := p.status(d)
 		if status.ReadGrant(c.Source, c.Collection, c.Records[0]) == "" {
 			return Receipt{}, false, ErrDenied
 		}
 		for _, limit := range status.Restrictions {
-			if limit.Rule == *c.Rule {
+			if c.Rule != nil && limit.Rule == *c.Rule {
 				return Receipt{}, false, ErrConflict
 			}
 		}

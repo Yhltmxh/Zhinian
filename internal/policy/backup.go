@@ -103,6 +103,8 @@ type pastDecision struct {
 	Collection string `json:"collection,omitzero"`
 	// Records 保存纳入决定的指纹，不导出输入本身。
 	Records []string `json:"records,omitzero"`
+	// Assignment 是归属变更指纹，分类正文另按资料库和原文读权导出。
+	Assignment *Assignment `json:"assignment,omitzero"`
 	// Rule 是只归档决定的指纹范围，不含手动名称和原话。
 	Rule *Rule `json:"rule,omitzero"`
 	// Backup 仅对单次备份保留历史范围。
@@ -130,7 +132,7 @@ func (p *Policy) BackupHistory(ctx context.Context, permit BackupPermit) ([]byte
 			return nil, err
 		}
 		c := e.Command
-		history = append(history, pastDecision{ID: d.grantID(c.RequestKey), Time: e.Time, Action: c.Action, Source: c.Source, Collection: c.Collection, Records: c.Records, Rule: c.Rule, Backup: c.Backup, Intake: c.Intake, Grant: c.Grant})
+		history = append(history, pastDecision{ID: d.grantID(c.RequestKey), Time: e.Time, Action: c.Action, Source: c.Source, Collection: c.Collection, Records: c.Records, Assignment: c.Assignment, Rule: c.Rule, Backup: c.Backup, Intake: c.Intake, Grant: c.Grant})
 	}
 	return json.Marshal(history)
 }
