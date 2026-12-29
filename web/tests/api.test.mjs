@@ -74,3 +74,18 @@ test("显示失败时提示检查启动窗口，原错误不回显", async (t) =
     /启动窗口/,
   );
 });
+
+test("旧修订、隔离和保存不明分别提示先核对，拒绝信息不转述", async (t) => {
+  let status = 409;
+  let code = "conflict";
+  t.mock.method(globalThis, "fetch", async () =>
+    Response.json({ error: code, detail: "private_marker" }, { status }),
+  );
+  const call = () =>
+    request("/api/jobs/demo", "synthetic", {}, AbortSignal.timeout(1000));
+  await assert.rejects(call(), /已变化/);
+  code = "isolated";
+  await assert.rejects(call(), /隔离/);
+  status = 503;
+  await assert.rejects(call(), /先.*任务/);
+});

@@ -131,6 +131,16 @@ export async function request(
       throw new RequestError("刚刚申请过配对码，请等 5 秒再试。");
     if (res.status === 503 && path === "/api/ticket")
       throw new RequestError("无法显示新配对码，请检查知年启动窗口。");
+    if (res.status === 409) {
+      const detail: unknown = await res.json();
+      if (record(detail) && detail.error === "isolated")
+        throw new RequestError("这项任务的进度无法核实，已隔离并停止处理。");
+      throw new RequestError(
+        "记录已变化或请求参数不一致，请核对最新进度后再决定。",
+      );
+    }
+    if (res.status === 503)
+      throw new RequestError("暂时无法核实结果，请先刷新任务列表。");
     if (res.status === 413)
       throw new RequestError("内容超出本次限制，请缩小范围后重试。");
     throw new RequestError("后台没有接受这次操作，请核对输入。");
