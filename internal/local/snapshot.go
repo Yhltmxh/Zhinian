@@ -154,12 +154,13 @@ func current(dir *os.Root, key string) (Snapshot, string, error) {
 // SaveSnapshot 仅更新指定区域和 ID 的私有 JSON。expected 为 0 时必须是新记录。
 // 同步和关闭成功后才发布。返回错误时先重读，不能据错误推断写入一定没有发生。
 func (d *Data) SaveSnapshot(area, id string, expected uint64, body []byte) (s Snapshot, err error) {
-	if !allowedName(id) || expected == math.MaxUint64 || len(body) > maxSnapshot || jsontext.Value(body).Kind() == 'n' {
+	if !allowedName(id) || expected == math.MaxUint64 || len(body) == 0 || len(body) > maxSnapshot {
 		return s, errUnsafe
 	}
 	// 和外层记录使用相同的 JSON 编码，消去包装空白，避免经浮点数重编码上游标识。
 	body, err = json.Marshal(jsontext.Value(body))
-	if err != nil || len(body) > maxSnapshot {
+	// 空切片可能被编成 null，不能让业务修订与第 0 代的保留值重合。
+	if err != nil || len(body) > maxSnapshot || jsontext.Value(body).Kind() == 'n' {
 		return s, errUnsafe
 	}
 	d.mu.Lock()

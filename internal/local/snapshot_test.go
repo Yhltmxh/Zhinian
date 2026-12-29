@@ -240,3 +240,22 @@ func TestSnapshotNormalizedBody(t *testing.T) {
 		t.Fatal("返回的 JSON 与存储的字节不一致，或数值被改写", err)
 	}
 }
+
+func TestNilNeverPublishes(t *testing.T) {
+	d := own(t, t.TempDir())
+	defer release(t, d)
+	for _, rev := range []uint64{0, 1} {
+		if rev == 1 {
+			save(t, d, "J", 0)
+		}
+		for _, data := range [][]byte{nil, {}, []byte("null"), []byte(" null ")} {
+			if _, err := d.SaveSnapshot("tasks", "J", rev, data); err == nil {
+				t.Errorf("修订 %d 接受了空正文", rev)
+			}
+			s, err := d.ReadSnapshot("tasks", "J")
+			if rev == 0 && !errors.Is(err, os.ErrNotExist) || rev == 1 && (err != nil || s.Revision != 1 || string(s.Body) != `{"progress":1}`) {
+				t.Fatalf("修订 %d 空正文改变已有状态", rev)
+			}
+		}
+	}
+}
