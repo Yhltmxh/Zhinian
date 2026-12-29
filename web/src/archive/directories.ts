@@ -1,0 +1,235 @@
+/** 核对挂载位置、阅读许可与原文版本。相对路径只作展示和本地筛选，不能提交给后台。 */
+import { count, grantID, invalid, nonempty, record } from "../api.ts";
+import { digest, type Permissions } from "../permissions.ts";
+
+/** 两个阅读范围互不包含。 */
+export type Kind = "vault" | "sources";
+
+/** 后台为本次挂载提供的选择项，许可只在当前根生效。 */
+export interface Directory {
+  /** 作用域与实际根同时决定，不能替代授权。 */
+  id: string;
+  /** 仅供辨认的末级目录名。 */
+  name: string;
+  /** 许可不存在时仍可选择是否授权。 */
+  grant?: string;
+}
+
+function mounted(
+  value: unknown,
+  kind: Kind,
+  status: Permissions,
+): Directory | null {
+  if (!record(value)) return invalid();
+  if (!Object.keys(value).length) return null;
+  const { id, name, grant } = value;
+  if (!digest(id) || !nonempty(name) || /[\\/\p{Cc}]/u.test(name))
+    return invalid();
+  if (grant === undefined) return { id, name };
+  if (
+    !grantID(grant) ||
+    !status.grants.some(
+      (g) =>
+        g.id === grant &&
+        g.source === "markdown" &&
+        g.action === "read" &&
+        g.collection === kind &&
+        g.count === 1,
+    )
+  )
+    return invalid();
+  return { id, name, grant };
+}
+
+/** 只接受同一轮已核准权限下的挂载结果，两个用途不能指向同一选择号。 */
+export function location(value: unknown, kind: Kind, status: Permissions) {
+  if (
+    !record(value) ||
+    !record(value.head) ||
+    value.head.identity !== status.head.identity ||
+    value.head.revision !== status.head.revision
+  )
+    return invalid();
+  const vault = mounted(value.vault, "vault", status);
+  const sources = mounted(value.sources, "sources", status);
+  if (vault && vault.id === sources?.id) return invalid();
+  return kind === "vault" ? vault : sources;
+}
+
+/** 每次完整检查或打开选定文件都重新核对同一目录授权。 */
+export interface Query {
+  /** 用户切换到的库。 */
+  kind: Kind;
+  /** 此用途对应的目录选择号。 */
+  id: string;
+  /** 由当时的权限清单核实。 */
+  grant: string;
+  /** 省略时只允许返回导航信息。 */
+  selected?: string;
+}
+
+/** 原文中能识别的简单属性，均非授权依据。 */
+interface Properties {
+  /** 用户标题、一级标题或文件名。 */
+  title: string;
+  /** 属性或顶层目录。 */
+  domain?: string;
+  /** 用于本地筛选的标签。 */
+  tags: string[];
+  /** 限同库导航提示。 */
+  aliases: string[];
+  /** 文件里的编号只用来核对歧义。 */
+  znId?: string;
+  /** 属性不能可靠解析时不猜编号。 */
+  uncertain?: boolean;
+}
+
+/** 本轮磁盘上实际存在且可读取的一份笔记或阅读版。 */
+export interface Note {
+  /** 关联当前许可、路径和完整字节。 */
+  id: string;
+  /** 当前实际位置。 */
+  path: string;
+  /** 已有可靠依据的旧位置。 */
+  previous?: string;
+  /** 来自当前实际正文，未读时不预取其他文件原文。 */
+  properties: Properties;
+  /** 保护覆盖整份文件，缺省也不代表可自动写入。 */
+  protection?: "manual" | "edited" | "identity" | "unknown" | "missing";
+  /** 无法自动确定归属的原因。 */
+  issue?: "identity" | "duplicate" | "uncertain" | "possible";
+}
+
+function path(value: unknown): value is string {
+  return (
+    nonempty(value) &&
+    value.length <= 4096 &&
+    /\.md$/iu.test(value) &&
+    value
+      .split("/")
+      .every(
+        (p) =>
+          p.length > 0 &&
+          !p.startsWith(".") &&
+          !/[<>:"\\|?*\p{Cc}]|[ .]$/u.test(p),
+      )
+  );
+}
+
+function labels(value: unknown): value is string[] {
+  return (
+    Array.isArray(value) &&
+    value.length <= 64 &&
+    value.every(nonempty) &&
+    new Set(value).size === value.length
+  );
+}
+
+function validNote(value: unknown): value is Note {
+  if (!record(value) || !record(value.properties)) return false;
+  const { protection, issue, previous, properties: p } = value;
+  return (
+    digest(value.id) &&
+    path(value.path) &&
+    (previous === undefined || (path(previous) && previous !== value.path)) &&
+    (protection === undefined ||
+      protection === "edited" ||
+      protection === "manual" ||
+      protection === "unknown" ||
+      protection === "missing" ||
+      protection === "identity") &&
+    (issue === undefined ||
+      (protection !== undefined &&
+        (issue === "duplicate" ||
+          issue === "identity" ||
+          issue === "uncertain" ||
+          issue === "possible"))) &&
+    nonempty(p.title) &&
+    labels(p.tags) &&
+    labels(p.aliases) &&
+    (p.domain === undefined || nonempty(p.domain)) &&
+    (p.uncertain === undefined || typeof p.uncertain === "boolean") &&
+    (p.znId === undefined ||
+      (!p.uncertain &&
+        typeof p.znId === "string" &&
+        /^[A-Za-z][A-Za-z0-9_-]{0,95}$/u.test(p.znId)))
+  );
+}
+
+/** 已核实的目录视图。许可变化、重扫失败或离页后立即丢弃。 */
+export interface DirectoryView {
+  /** 执行时核实的目录与许可只用来确认响应归属。 */
+  id: string;
+  /** 撤权重授时失效。 */
+  grant: string;
+  /** 按实际位置排序的文件。 */
+  notes: Note[];
+  /** 附件只核对位置。 */
+  attachments: number;
+  /** 未检查的项，不展开目录。 */
+  skipped: number;
+  /** 本轮未能确认的旧映射，不推断删除。 */
+  missing: number;
+  /** 仅含本次明确选择的一份磁盘原文。 */
+  page?: {
+    /** 同一清单里的版本选择号。 */
+    id: string;
+    /** 未改写的 UTF-8 文本，可为空。 */
+    text: string;
+  };
+  /** 另有证据读权时才提供归档清单行。 */
+  originalId?: string;
+}
+
+/** 交叉核实选择号、位置、许可和正文所属项。仅列清单的请求不得返回正文。 */
+export function checkedView(value: unknown, query: Query): DirectoryView {
+  if (!record(value)) return invalid();
+  const { id, grant, notes, attachments, skipped, missing, page, originalId } =
+    value;
+  if (
+    id !== query.id ||
+    grant !== query.grant ||
+    !count(attachments) ||
+    !count(skipped) ||
+    !count(missing) ||
+    !Array.isArray(notes) ||
+    notes.length + skipped + attachments > 20000 ||
+    !notes.every(validNote) ||
+    new Set(notes.map((n) => n.id)).size !== notes.length ||
+    new Set(notes.map((n) => n.path)).size !== notes.length
+  )
+    return invalid();
+  const view: DirectoryView = {
+    id,
+    grant,
+    notes,
+    attachments,
+    skipped,
+    missing,
+  };
+  if (query.selected === undefined) {
+    if (page !== undefined || originalId !== undefined) return invalid();
+    return view;
+  }
+  const selected = notes.find((n) => n.id === query.selected);
+  if (
+    !selected ||
+    !record(page) ||
+    page.id !== selected.id ||
+    typeof page.text !== "string" ||
+    page.text.includes("\0") ||
+    page.text.length > 8 << 20
+  )
+    return invalid();
+  view.page = { id: page.id, text: page.text };
+  if (originalId !== undefined) {
+    if (
+      query.kind !== "sources" ||
+      selected.issue !== undefined ||
+      !digest(originalId)
+    )
+      return invalid();
+    view.originalId = originalId;
+  }
+  return view;
+}

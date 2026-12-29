@@ -195,8 +195,21 @@ export async function request(
     if (res.status === 410) throw new Rejected("临时选择已失效，请重新预检。");
     if (res.status === 422)
       throw new Rejected("导出不完整或格式不支持。请检查文件后重新预检。");
+    if (path === "/api/directories/scan" && res.status === 413)
+      throw new Rejected(
+        "目录或保护记录超出检查上限，请核对库大小与路径长度。",
+      );
+    if (path === "/api/directories/scan" && res.status === 503)
+      throw new RequestError(
+        "无法核实目录或保护记录。请检查挂载位置和文件占用，稍后重试。",
+      );
     if (res.status === 409) {
       const detail: unknown = await res.json();
+      if (path === "/api/directories/scan") {
+        if (record(detail) && detail.error === "scanning")
+          throw new Rejected("正在检查另一个目录，请稍后再试。");
+        throw new Rejected("文件、位置或权限已变化，请重新检查。");
+      }
       if (record(detail) && detail.error === "upload_busy") {
         if (path === "/api/imports/inspect")
           throw new Rejected(
