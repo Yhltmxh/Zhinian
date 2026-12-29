@@ -202,3 +202,79 @@ class ProductTests(unittest.TestCase):
         packages = {p["ImportPath"] for p in go_packages({})}
         self.assertTrue(any(p.endswith("/scripts/godoc") for p in packages))
         self.assertTrue(any(p.endswith("/internal/app") for p in packages))
+        self.assertFalse(any("/web/node_modules/" in p for p in packages))
+
+    def test_complete_web_project(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            for name in ("package.json", "package-lock.json", "tsconfig.json", "src/app.tsx"):
+                path = root / "web" / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+            check_product_scope(root)
+
+    def test_embedded_resources(self):
+        from product import check_assets
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            for name in ("app.js", "app.css"):
+                (root / name).write_text("local")
+            with self.assertRaisesRegex(ValueError, "index.html"):
+                check_assets(root)
+            html = '<link rel="stylesheet" href="/app.css"><script src="/app.js"></script>'
+            (root / "index.html").write_text(html)
+            check_assets(root)
+            for bad in (html.replace("app.css", "missing.css"), html + '<script src="//invalid.example"></script>'):
+                (root / "index.html").write_text(bad)
+                with self.assertRaisesRegex(ValueError, "资源"):
+                    check_assets(root)
+
+    def test_typescript_rejects_invalid_code(self):
+        from product import typecheck
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source = root / "input.ts"
+            config = root / "tsconfig.json"
+            source.write_text("const n: number = 1;")
+            config.write_text('{"compilerOptions":{"strict":false}}')
+            with self.assertRaisesRegex(ValueError, "strict"):
+                typecheck(config)
+            config.write_text('{"compilerOptions":{"strict":true}}')
+            typecheck(config)
+            for code, error in [
+                ("const n: number = null;", "TS2322"),
+                ("function run(s:'a'|'b'){if(s==='a')return;const x:never=s;}", "TS2322"),
+            ]:
+                source.write_text(code)
+                with redirect_stderr(io.StringIO()), self.assertRaisesRegex(ValueError, error):
+                    typecheck(config)
+
+    def test_web_test_counts(self):
+        from product import web_counts
+        result = "# tests 3\n# pass 3\n# skipped 0\n# todo 0\n"
+        self.assertEqual(web_counts(result), 3)
+        for bad in ("", result.replace("3", "0"), result.replace("pass 3", "pass 2"), result.replace("todo 0", "todo 1")):
+            with self.assertRaisesRegex(ValueError, "Web"):
+                web_counts(bad)
+
+    def test_go_pipeline_catches_missing_tool_events(self):
+        # 同时覆盖清单过滤与测试汇总，单测两端看不出中间漏传工具包。
+        import json
+        from product import check_go
+        module = "example.org/demo"
+        packages = [{"Module": {"Path": module}, "ImportPath": f"{module}/{name}",
+                     "Dir": str(Path.cwd() / name)} for name in ("internal/app", "scripts/godoc")]
+        app_only = json.dumps({"Action": "pass", "Test": "TestApp", "Package": packages[0]["ImportPath"]})
+
+        def commands(*cmd, **kwargs):
+            if cmd[:2] == ("go", "env"):
+                return "go" + Path("go.mod").read_text().split("\ngo ")[1].split()[0]
+            if cmd[:2] == ("go", "list"):
+                return "\n".join(map(json.dumps, packages))
+            if cmd[:2] == ("go", "test"):
+                return app_only
+            return ""
+
+        with patch("product.run", side_effect=commands), patch("builtins.print"):
+            with self.assertRaisesRegex(ValueError, "未执行.*godoc"):
+                check_go("ci", read_source(ARCHITECTURE))

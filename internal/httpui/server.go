@@ -187,6 +187,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fail(w, 403, "forbidden")
 		return
 	}
+	if !strings.HasPrefix(r.URL.Path, "/api/") {
+		serveAsset(w, r.URL.Path)
+		return
+	}
 	if r.Method == "POST" && r.URL.Path == "/api/pair" {
 		var form struct {
 			// Code 是本机窗口显示的一次性票据。

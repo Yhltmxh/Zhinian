@@ -9,14 +9,16 @@ import unittest
 from pathlib import Path
 
 from lint_docs import ARCHITECTURE, LIMITS, validate
-from product import check_go
+from product import build_program, check_go, check_web
 
 TOKEN = re.compile(
     r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----|\b(?:sk-|gh[pousr]_|github_pat_)[\w-]{24,}",
     re.ASCII,
 )
 FILES = ("*.md", "docs/**/*.md", "scripts/**/*.py", ".github/workflows/*.yml", ".github/workflows/*.yaml",
-         "go.mod", "*.go", "cmd/**/*.go", "internal/**/*.go", "scripts/**/*.go", "internal/**/testdata/*.json")
+         "go.mod", "*.go", "cmd/**/*.go", "internal/**/*.go", "scripts/**/*.go", "internal/**/testdata/*.json",
+         ".node-version", "web/*.json", "web/*.mjs", "web/*.html", "web/src/**/*.tsx", "web/src/**/*.ts",
+         "web/src/**/*.css", "web/tests/**/*.mjs")
 
 
 def read_source(path):
@@ -54,9 +56,11 @@ def check_product_scope(root):
     if any(any(root.glob(pattern)) for pattern in markers):
         if not (root / "go.mod").is_file() or not any(root.glob("internal/**/*.go")):
             raise ValueError("Go 工程不完整，请按 checks.md 接入检查")
-    for pattern in ("web/package.json", "web/tsconfig.json", "web/src/**/*.ts", "web/src/**/*.tsx"):
-        if any(root.glob(pattern)):
-            raise ValueError(f"发现 {pattern}，请按 checks.md 接入 Web 检查和构建")
+    markers = ("web/package.json", "web/tsconfig.json", "web/src/**/*.ts", "web/src/**/*.tsx")
+    if any(any(root.glob(pattern)) for pattern in markers):
+        for name in ("package.json", "package-lock.json", "tsconfig.json", "src/app.tsx"):
+            if not (root / "web" / name).is_file():
+                raise ValueError(f"Web 工程缺 {name}，请按 checks.md 接入检查")
 
 
 def run_tests(suite):
@@ -87,9 +91,11 @@ def main():
         if len(documents[path]) > target:
             print(f"警告 {path} 超出 {target} 字目标，先精简", flush=True)
     check_product_scope(Path("."))
+    check_web(mode)
     check_go(mode, documents[ARCHITECTURE])
     if mode != "quick":
         run_tests(unittest.defaultTestLoader.discover("scripts"))
+        build_program()
     if mode == "full":
         # 独立解释器才能验证 -O 移除 assert 后，违规样本仍被拒绝。
         print("以 Python 优化模式复跑 CI 检查", flush=True)

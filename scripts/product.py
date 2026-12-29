@@ -2,8 +2,11 @@
 
 import json
 import os
+import re
 import subprocess
 import sys
+import tempfile
+from html.parser import HTMLParser
 from pathlib import Path
 
 from lint_docs import architecture_graph
@@ -24,9 +27,13 @@ def run(*cmd, env=None, capture=False, **kwargs):
     except OSError as exc:
         raise ValueError(f"无法运行 {cmd[0]}，请检查工具和版本 {exc.strerror}") from None
     if result.returncode:
+        code = ""
         if capture:
             print(result.stdout, file=sys.stderr)
-        raise ValueError(f"{' '.join(map(str, cmd[:4]))} 退出码 {result.returncode}")
+            match = re.search(r"error (TS\d+)", result.stdout)
+            if match:
+                code = match[1]
+        raise ValueError(f"{' '.join(map(str, cmd[:4]))} 退出码 {result.returncode} {code}")
     return result.stdout
 
 
@@ -104,3 +111,84 @@ def check_go(mode, architecture):
             run("go", "vet", "./...", env=target)
     cases = check_tests(run("go", "test", "-count=1", "-json", "./...", capture=True), required)
     print(f"Go 测试通过 {cases} 项（含子用例）", flush=True)
+
+
+def typecheck(config):
+    """检查有效配置及实际类型，不能只让打包器擦去类型。"""
+    tsc = ["node", "web/node_modules/typescript/bin/tsc", "--project", str(config)]
+    settings = json.loads(run(*tsc, "--showConfig", capture=True))
+    options = settings["compilerOptions"]
+    parts = ("strictNullChecks", "noImplicitAny", "noImplicitThis", "strictFunctionTypes",
+             "strictBindCallApply", "strictPropertyInitialization", "useUnknownInCatchVariables",
+             "alwaysStrict", "strictBuiltinIteratorReturn")
+    if options.get("strict") is not True or any(options.get(p) is False for p in parts):
+        raise ValueError(f"{config} 必须启用完整 strict")
+    included = {(config.parent / f).resolve() for f in settings.get("files", [])}
+    for source in (config.parent / "src").rglob("*.ts*"):
+        if source.suffix in {".ts", ".tsx"} and source.resolve() not in included:
+            raise ValueError(f"{source} 未参加类型检查")
+    run(*tsc, "--noEmit", capture=True)
+
+
+class Resources(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.urls = []
+
+    def handle_starttag(self, tag, attrs):
+        for name, value in attrs:
+            if name in {"src", "href", "srcset"}:
+                self.urls.append((tag, value))
+
+
+def check_assets(root):
+    for name in ("index.html", "app.css", "app.js"):
+        path = root / name
+        if not path.is_file() or path.resolve() != path.absolute() or not path.stat().st_size:
+            raise ValueError(f"缺少构建资源 {path}")
+    index = Resources()
+    index.feed((root / "index.html").read_text(encoding="utf-8"))
+    if sorted(index.urls) != [("link", "/app.css"), ("script", "/app.js")]:
+        raise ValueError("入口资源必须与嵌入清单一致，禁止远程加载")
+
+
+def web_counts(result):
+    totals = dict(re.findall(r"^# (tests|pass|skipped|todo) (\d+)$", result, re.M))
+    if not totals.get("tests") or totals["tests"] == "0" or totals.get("pass") != totals["tests"] or any(
+            totals.get(key) != "0" for key in ("skipped", "todo")):
+        raise ValueError("Web 用例没有全部执行")
+    return int(totals["pass"])
+
+
+def check_web(mode):
+    web = Path("web")
+    engines = json.loads((web / "package.json").read_text())["engines"]
+    node = Path(".node-version").read_text().strip()
+    npm = "npm.cmd" if os.name == "nt" else "npm"
+    if engines["node"] != node or run("node", "-v", capture=True).strip() != "v" + node:
+        raise ValueError(f"请使用 Node.js {node}")
+    if run(npm, "-v", capture=True).strip() != engines["npm"]:
+        raise ValueError(f"请使用 npm {engines['npm']}")
+    print("Web 格式、严格类型和 lint", flush=True)
+    run(npm, "run", "format", cwd=web)
+    typecheck(web / "tsconfig.json")
+    run(npm, "run", "lint", cwd=web)
+    if mode != "quick":
+        files = [str(p) for p in (web / "src").rglob("*") if p.suffix in {".ts", ".tsx"}]
+        run("node", "web/check-docs.mjs", *files)
+        tests = run("node", "--test", "--test-isolation=none", "--test-reporter=tap",
+                    "tests/*.test.mjs", capture=True, cwd=web)
+        print(f"Web 测试通过 {web_counts(tests)} 项", flush=True)
+    # 每次重新生成嵌入输入，保证全新检出也能运行 go vet。
+    run(npm, "run", "build", cwd=web)
+    check_assets(Path("internal/httpui/dist"))
+
+
+def build_program():
+    with tempfile.TemporaryDirectory() as tmp:
+        local = str(Path(tmp) / ("zhinian.exe" if os.name == "nt" else "zhinian"))
+        target = str(Path(tmp) / "zhinian-windows-amd64.exe")
+        print("构建本机与 Windows amd64 内嵌程序", flush=True)
+        run("go", "build", "-trimpath", "-o", local, "./cmd/zhinian")
+        run("go", "build", "-trimpath", "-o", target, "./cmd/zhinian",
+            env={"GOOS": "windows", "GOARCH": "amd64", "CGO_ENABLED": "0"})

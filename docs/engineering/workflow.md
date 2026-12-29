@@ -53,7 +53,7 @@
 
 采用 GitHub Actions 时，[PR 创建、重开或提交更新](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request)及推送到 `main` 运行 `ci`。用[并发组](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#concurrency)取消同一 PR 的过期运行，普通开发分支推送不重复触发。手动触发运行 `full`。采用单一作业 `check`，不按路径跳过整个工作流。
 
-工作流使用 Ubuntu 24.04 镜像的 Python 3，[检出代码](https://github.com/actions/checkout)后按 go.mod 安装 Go，调用[仓库入口](../../scripts/check.py)。检出动作固定到提交，只读仓库内容，不保留 Git 凭据。常规检查仅用合成数据和离线替身，不提供个人密钥，不上传资料或调用外部模型。改工作流时核对触发事件、权限、固定版本、命令、超时和失败退出。
+工作流使用 Ubuntu 24.04 镜像的 Python 3，[检出代码](https://github.com/actions/checkout)后按 `go.mod` 和 `.node-version` 安装工具链，按锁文件安装前端依赖，调用[仓库入口](../../scripts/check.py)。各动作固定到提交，只读仓库内容，不保留 Git 凭据。常规检查仅用合成数据和离线替身，不提供个人密钥，不上传资料或调用外部模型。改工作流时核对触发事件、权限、固定版本、命令、超时和失败退出。
 
 合并前对同一版本确认本次验收项满足、无阻塞发现、独立评审完成、必要检查通过、文档与实现一致。取消、未跑或过期的结果均不能证明通过。阶段验收和发布另按[发布前检查](../phase-a-plan.md#7-首轮验证和发布前检查)执行。
 

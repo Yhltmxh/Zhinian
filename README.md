@@ -31,8 +31,10 @@
 
 开发前请阅读 [AGENTS.md](AGENTS.md) 和[工程规范](docs/engineering/standards.md)。按[开发流程](docs/engineering/workflow.md)逐项实施、独立评审。改动行为或修复缺陷时采用测试驱动开发（TDD），同步更新[注释](docs/engineering/COMMENT-STANDARD.md)和文档。
 
-本地与 [CI](.github/workflows/ci.yml) 共用[检查入口](docs/engineering/checks.md#统一检查入口)。在仓库根目录运行以下命令（Python 3.9+ 和 [指定版本的 Go](go.mod)），可检查工程并运行单元测试。
+本地与 [CI](.github/workflows/ci.yml) 共用[检查入口](docs/engineering/checks.md#统一检查入口)。准备 Python 3.9+、[指定版本的 Go](go.mod) 和 [Node.js](.node-version)，在仓库根目录安装锁定依赖、检查和构建。
 
 ```bash
+npm --prefix web ci --ignore-scripts
 python3 -B scripts/check.py ci
+go build -trimpath -o build/zhinian ./cmd/zhinian
 ```
