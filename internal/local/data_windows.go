@@ -54,7 +54,9 @@ func fixedNTFS(final, fs string) (string, error) {
 	return dir, nil
 }
 
-func openDirectory(path string) (*os.File, error) {
+func openDirectory(parent *os.Root, child string) (*os.File, error) {
+	// Windows 的父目录句柄不共享删除，持有期间限制目录改名。
+	path := filepath.Join(parent.Name(), child)
 	name, err := windows.UTF16PtrFromString(path)
 	if err != nil {
 		return nil, err
@@ -87,7 +89,8 @@ func privateACL() (*windows.SECURITY_DESCRIPTOR, error) {
 	return windows.SecurityDescriptorFromString("O:" + sid + "D:P(A;OICI;FA;;;" + sid + ")")
 }
 
-func makePrivate(path string) error {
+func makePrivate(parent *os.Root, child string) error {
+	path := filepath.Join(parent.Name(), child)
 	name, err := windows.UTF16PtrFromString(path)
 	if err != nil {
 		return err
@@ -113,8 +116,8 @@ func privateAccess(f *os.File, _ os.FileInfo) bool {
 	return sd.String() != "" && sd.String() == expected.String()
 }
 
-func acquire(dir string) (*os.File, error) {
-	path := filepath.Join(dir, leaseName)
+func acquire(parent *os.Root) (*os.File, error) {
+	path := filepath.Join(parent.Name(), leaseName)
 	name, err := windows.UTF16PtrFromString(path)
 	if err != nil {
 		return nil, err

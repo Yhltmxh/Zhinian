@@ -101,10 +101,11 @@ func checkNewPermissions(t *testing.T, path string) {
 func TestPrivateHandleExcludesRename(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "private")
-	if err := makePrivate(path); err != nil {
+	parent := testRoot(t, dir)
+	if err := makePrivate(parent, "private"); err != nil {
 		t.Fatal(err)
 	}
-	f, err := openDirectory(path)
+	f, err := openDirectory(parent, "private")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,5 +119,21 @@ func TestPrivateHandleExcludesRename(t *testing.T) {
 	}
 	if err := os.Rename(path, target); err != nil {
 		t.Fatal("释放后无法改名", err)
+	}
+}
+
+func TestDataDriveRelative(t *testing.T) {
+	dir := t.TempDir()
+	child := filepath.Join(dir, "here")
+	if err := os.Mkdir(child, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(child)
+	if d, err := OpenData(filepath.VolumeName(dir) + `..\wrong`); err == nil {
+		release(t, d)
+		t.Fatal("接受了相对当前盘的上级跳转")
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "wrong")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("已在其他位置创建目录")
 	}
 }

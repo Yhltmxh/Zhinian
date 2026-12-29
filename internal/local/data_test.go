@@ -138,7 +138,7 @@ func TestDataRejectsRedirect(t *testing.T) {
 		t.Run(component, func(t *testing.T) {
 			dir := t.TempDir()
 			if component == "private" {
-				if err := makePrivate(filepath.Join(dir, "other")); err != nil {
+				if err := makePrivate(testRoot(t, dir), "other"); err != nil {
 					t.Fatal(err)
 				}
 				makeAlias(t, dir, component, "other")
@@ -233,4 +233,18 @@ func TestDataRejectsParentStep(t *testing.T) {
 	if _, err := os.Lstat(filepath.Join(dir, "wrong")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("拒绝前误建了目录")
 	}
+}
+
+func testRoot(t *testing.T, path string) *os.Root {
+	t.Helper()
+	parent, err := os.OpenRoot(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := parent.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	return parent
 }

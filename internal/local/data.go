@@ -17,6 +17,7 @@ const leaseName = ".zhinian.lock"
 
 // Data 持有一个数据目录。目录句柄约束私有文件访问，执行者退出前不得释放。
 type Data struct {
+	root    *os.Root
 	private *os.Root
 	lock    *os.File
 }
@@ -28,19 +29,24 @@ func OpenData(path string) (*Data, error) {
 	if err != nil {
 		return nil, err
 	}
-	lock, err := acquire(dir)
+	// 从这里开始只用已打开的根。旧路径可能在锁定后被移动，不能再据它找私有区。
+	parent, err := os.OpenRoot(dir)
 	if err != nil {
 		return nil, err
 	}
-	private, err := openPrivate(dir, true)
+	lock, err := acquire(parent)
 	if err != nil {
-		return nil, errors.Join(err, lock.Close())
+		return nil, errors.Join(err, parent.Close())
 	}
-	return &Data{private: private, lock: lock}, nil
+	private, err := openPrivate(parent, true)
+	if err != nil {
+		return nil, errors.Join(err, parent.Close(), lock.Close())
+	}
+	return &Data{root: parent, private: private, lock: lock}, nil
 }
 
 func dataPath(path string) (string, error) {
-	if path == "" {
+	if path == "" || (filepath.VolumeName(path) != "" && !filepath.IsAbs(path)) {
 		return "", errUnsafe
 	}
 	// 先清理 .. 会改变别名后的实际父目录。拒绝歧义输入，不能在另一个同名目录落盘。
@@ -86,23 +92,29 @@ func dataPath(path string) (string, error) {
 	return dir, nil
 }
 
-func openPrivate(dir string, create bool) (*os.Root, error) {
-	path := filepath.Join(dir, "private")
+func openPrivate(parent *os.Root, create bool) (*os.Root, error) {
 	if create {
-		if err := makePrivate(path); err != nil && !errors.Is(err, os.ErrExist) {
+		if err := makePrivate(parent, "private"); err != nil && !errors.Is(err, os.ErrExist) {
 			return nil, err
 		}
 	}
 	// 用同一打开句柄核所有者、权限和目录身份，避免延迟取文件 ID 时同名目录已被替换。
-	f, err := openDirectory(path)
+	before, err := parent.Lstat("private")
+	if err != nil {
+		return nil, err
+	}
+	if !before.IsDir() {
+		return nil, errUnsafe
+	}
+	f, err := openDirectory(parent, "private")
 	if err != nil {
 		return nil, err
 	}
 	fi, err := f.Stat()
-	if err != nil || !fi.IsDir() || !privateAccess(f, fi) {
+	if err != nil || !fi.IsDir() || !os.SameFile(before, fi) || !privateAccess(f, fi) {
 		return nil, errors.Join(errUnsafe, err, f.Close())
 	}
-	root, err := os.OpenRoot(path)
+	root, err := parent.OpenRoot("private")
 	if err != nil {
 		return nil, errors.Join(err, f.Close())
 	}
@@ -115,4 +127,4 @@ func openPrivate(dir string, create bool) (*os.Root, error) {
 }
 
 // Close 关闭私有目录，最后释放目录锁。锁文件保留，防止竞争者各锁不同文件。
-func (d *Data) Close() error { return errors.Join(d.private.Close(), d.lock.Close()) }
+func (d *Data) Close() error { return errors.Join(d.private.Close(), d.root.Close(), d.lock.Close()) }

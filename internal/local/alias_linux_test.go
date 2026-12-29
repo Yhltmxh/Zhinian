@@ -57,3 +57,47 @@ func recordPermissions(t *testing.T, path string) func() {
 		}
 	}
 }
+
+func TestDataLeaseUsesLockedDirectory(t *testing.T) {
+	tmp := t.TempDir()
+	dir := filepath.Join(tmp, "leased")
+	next := filepath.Join(tmp, "active")
+	moved := filepath.Join(tmp, "moved")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	running := own(t, next)
+	defer release(t, running)
+	parent := testRoot(t, dir)
+	lock, err := acquire(parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	if err := os.Rename(dir, moved); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(next, dir); err != nil {
+		t.Fatal(err)
+	}
+	private, err := openPrivate(parent, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer private.Close()
+	a, err := running.private.Stat(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := private.Stat(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if os.SameFile(a, b) {
+		t.Fatal("持锁根移动后打开了另一个实例的私有区")
+	}
+	original, err := os.Stat(filepath.Join(moved, "private"))
+	if err != nil || !os.SameFile(b, original) {
+		t.Fatal("未使用实际持锁的目录")
+	}
+}
