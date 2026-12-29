@@ -1,16 +1,12 @@
 package library
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json/v2"
 	"errors"
-	"path"
 	"slices"
-	"strings"
-	"unicode/utf8"
 
 	"github.com/Yhltmxh/Zhinian/internal/local"
 	"github.com/Yhltmxh/Zhinian/internal/policy"
@@ -69,7 +65,9 @@ type Page struct {
 	Text string `json:"text"`
 }
 
-// Scan 在用户授予的主库阅读范围内重建清单。selected 留空仅返回导航信息。
+// Scan 在用户授予的主库阅读范围内重建清单并更新私有保护记录，不更改原文。
+// selected 留空只返回导航信息。所选版本失效时仍记录外改，再返回 ErrChanged。
+// 无法核实许可、文件或保护记录时不交付部分结果。
 func (l *Library) Scan(ctx context.Context, grant, selected string) (View, error) {
 	if !l.policy.BoundTo(l.data) {
 		return View{}, policy.ErrDenied
@@ -88,11 +86,15 @@ func (l *Library) Scan(ctx context.Context, grant, selected string) (View, error
 	if err != nil {
 		return View{}, err
 	}
-	view, current, err := discover(scan, vault, grant, selected)
+	set, err := vault.Markdown(scan)
+	if err != nil {
+		return View{}, scanError(scan, err)
+	}
+	view, current, err := present(scan, set, vault.Identity(), grant, selected)
 	if err != nil {
 		return View{}, err
 	}
-	next := reconcile(b.Files, current)
+	next := reconcile(b.Files, current, set.Unread...)
 	view.locate(next, current)
 	var body []byte
 	if !slices.Equal(b.Files, next) {
@@ -125,47 +127,21 @@ func (l *Library) Scan(ctx context.Context, grant, selected string) (View, error
 	return view, nil
 }
 
-// 本次可检查的 Markdown 原字节合计最多 128 MiB。单个超大文件不读，整库超限不交付部分清单。
-func discover(ctx context.Context, vault *local.Vault, grant, selected string) (View, []observation, error) {
-	files, err := vault.Inventory(ctx)
-	if err != nil {
-		return View{}, nil, scanError(ctx, err)
-	}
-	view := View{Skipped: files.Skipped}
-	var current []observation
-	remaining := int64(128 << 20)
-	for _, f := range files.Files {
+// 清单与原文共用同一批文件。选择号只能用于该目录、该次许可下的这一版本。
+func present(ctx context.Context, set local.MarkdownSet, root, grant, selected string) (View, []observation, error) {
+	view := View{Skipped: set.Skipped, Attachments: len(set.Attachments)}
+	current := make([]observation, 0, len(set.Files))
+	for _, f := range set.Files {
 		if err := ctx.Err(); err != nil {
 			return View{}, nil, err
 		}
-		if !strings.EqualFold(path.Ext(f.Path()), ".md") {
-			view.Attachments++
-			continue
-		}
-		if f.Size() > local.SnapshotLimit {
-			view.Skipped++
-			continue
-		}
-		remaining -= f.Size()
-		if remaining < 0 {
-			return View{}, nil, local.ErrScanLimit
-		}
-		raw, base, err := vault.ReadFile(ctx, f)
-		if err != nil {
-			return View{}, nil, scanError(ctx, err)
-		}
-		if !utf8.Valid(raw) || bytes.IndexByte(raw, 0) >= 0 {
-			view.Skipped++
-			continue
-		}
-		text := string(raw)
-		properties := metadata(f.Path(), text)
-		current = append(current, observation{path: f.Path(), base: base, meta: properties})
-		sum := sha256.Sum256([]byte(grant + "\x00" + vault.Identity() + "\x00" + f.Path() + "\x00" + base.Identity + base.Digest))
+		properties := metadata(f.Path, f.Text)
+		current = append(current, observation{path: f.Path, base: f.Base, meta: properties})
+		sum := sha256.Sum256([]byte(grant + "\x00" + root + "\x00" + f.Path + "\x00" + f.Base.Identity + f.Base.Digest))
 		id := hex.EncodeToString(sum[:])
-		view.Notes = append(view.Notes, Note{ID: id, Path: f.Path(), Properties: properties})
+		view.Notes = append(view.Notes, Note{ID: id, Path: f.Path, Properties: properties})
 		if id == selected {
-			view.Page = &Page{ID: id, Text: text}
+			view.Page = &Page{ID: id, Text: f.Text}
 		}
 	}
 	return view, current, nil

@@ -236,6 +236,7 @@ func TestMissingAndDamagedBook(t *testing.T) {
 				func(b *book) { b.Files[0].Protection = "other" },
 				func(b *book) { b.Files[0].Seen.Digest = "123" },
 				func(b *book) { b.Files[0].Path = "../主库/测试.md" },
+				func(b *book) { b.Files[0].Previous = ".obsidian/secret.md" },
 				func(b *book) {
 					b.Files[0].Written = b.Files[0].Seen
 					b.Files[0].Protection = ""
@@ -293,5 +294,40 @@ func TestRevokeAndReselect(t *testing.T) {
 	newGrant := allowNotes(t, l, id, "3")
 	if view, err := l.Scan(t.Context(), newGrant, token); !errors.Is(err, ErrChanged) || view.Page != nil {
 		t.Fatal("重授后可沿用旧选择", err)
+	}
+}
+
+func TestUnreadableOriginalRetainsHistory(t *testing.T) {
+	for _, change := range []string{"换后缀", "损坏编码", "零字节", "超大"} {
+		t.Run(change, func(t *testing.T) {
+			dir := t.TempDir()
+			const text = "---\nzn_id: N4\n---\n# 同号"
+			path := putNote(t, dir, "原件.md", text)
+			l, id := openNotes(t, t.TempDir(), dir)
+			grant := allowNotes(t, l, id, "1")
+			if _, err := l.Scan(t.Context(), grant, ""); err != nil {
+				t.Fatal(err)
+			}
+			seedAssistant(t, l, id)
+			putNote(t, dir, "副本.md", text)
+			switch change {
+			case "换后缀":
+				if err := os.Rename(path, filepath.Join(dir, "原件.txt")); err != nil {
+					t.Fatal(err)
+				}
+			case "损坏编码":
+				putNote(t, dir, "原件.md", text+"\xff")
+			case "零字节":
+				putNote(t, dir, "原件.md", text+"\x00")
+			case "超大":
+				if err := os.Truncate(path, local.SnapshotLimit+1); err != nil {
+					t.Fatal(err)
+				}
+			}
+			report, err := l.Scan(t.Context(), grant, "")
+			if err != nil || report.Missing != 1 || len(report.Notes) != 1 || report.Notes[0].Issue != "uncertain" || report.Notes[0].Previous != "" {
+				t.Fatal("原件仍在，副本借用了历史映射", err)
+			}
+		})
 	}
 }

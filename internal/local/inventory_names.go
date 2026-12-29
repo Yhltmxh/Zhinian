@@ -28,6 +28,20 @@ func visibleName(name string) bool {
 	return true
 }
 
+// DiscoverablePath 校验私有记录中的历史相对路径是否符合枚举的名称规则。
+// 不接触文件系统，不能用它取代实际打开时的目录与文件身份核对。
+func DiscoverablePath(rel string) bool {
+	if len(rel) > 4096 || strings.Count(rel, "/") > 32 {
+		return false
+	}
+	for name := range strings.SplitSeq(rel, "/") {
+		if !visibleName(name) || strings.EqualFold(name, "ZhinianLibraryLocks") {
+			return false
+		}
+	}
+	return true
+}
+
 // 对同一目录内的等价名字整组跳过，不能因枚举顺序不同而取其中一个。
 func foldedName(name string) string {
 	return strings.Map(func(r rune) rune {

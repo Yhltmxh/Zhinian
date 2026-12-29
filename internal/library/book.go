@@ -25,13 +25,14 @@ var fileHash = regexp.MustCompile(`^[0-9a-f]{64}$`)
 var bindingID = regexp.MustCompile(`^[A-Z2-7]{26,96}$`)
 
 func notePath(p string) bool {
-	return fs.ValidPath(p) && !strings.ContainsAny(p, "\\\x00") && strings.EqualFold(path.Ext(p), ".md")
+	return local.DiscoverablePath(p) && strings.EqualFold(path.Ext(p), ".md")
 }
 
 func validBase(b local.Baseline) bool {
 	return fileHash.MatchString(b.Identity) && fileHash.MatchString(b.Digest)
 }
 
+// 空保护只允许出现在助手回执与文件连续相符、没有失联或身份疑点的记录上。
 func (b binding) valid() bool {
 	if !bindingID.MatchString(b.Key) || !validBase(b.Seen) || b.Stable != "" && !noteID.MatchString(b.Stable) ||
 		!notePath(b.Path) || b.Previous != "" && !notePath(b.Previous) ||

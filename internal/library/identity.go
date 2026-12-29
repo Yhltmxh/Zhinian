@@ -37,7 +37,7 @@ type observation struct {
 
 // 先统计整库再决定归属。先看到的副本不能抢走原文件的连续记录。
 // 只有文件身份相同，或唯一编号另有路径或完整摘要印证时，才移动旧映射。
-func reconcile(prior []binding, current []observation) []binding {
+func reconcile(prior []binding, current []observation, unread ...string) []binding {
 	records := slices.Clone(prior)
 	byFile := make(map[string]int, len(prior))
 	byID := make(map[string][]int)
@@ -50,7 +50,10 @@ func reconcile(prior []binding, current []observation) []binding {
 		oldDigest[b.Seen.Digest] = append(oldDigest[b.Seen.Digest], i)
 		records[i].Missing = true
 	}
-	present := make(map[string]bool, len(current))
+	present := make(map[string]bool, len(current)+len(unread))
+	for _, identity := range unread {
+		present[identity] = true
+	}
 	ids := make(map[string]int)
 	digests := make(map[string]int)
 	for _, file := range current {
