@@ -141,7 +141,7 @@ func (r jobRecord) view(s local.Snapshot) Job {
 }
 
 // 文件校验不能证明任务语义有效。未知步骤、缺输入或处理顺序矛盾时禁止领取。
-func (r jobRecord) valid(id string) bool {
+func (r jobRecord) valid(id string, revision uint64) bool {
 	if r.Schema != 1 || !commandKey.MatchString(r.RequestKey) || id != jobID(r.RequestKey) ||
 		r.Created.IsZero() || r.Kind != "demo" || r.Hash != r.fingerprint() || len(r.Items) != 3 {
 		return false
@@ -150,44 +150,43 @@ func (r jobRecord) valid(id string) bool {
 	if json.Unmarshal(r.Input, &messages) != nil || len(messages) != len(r.Items) {
 		return false
 	}
-	if !r.validCancellations() {
+	// 三项演示的每一代只有领取、取消或完成一项三种来源。按回执修订在副本上核对，
+	// 纯内存分类不会执行真实 I/O，也不适用于有写入或外发的其他任务。
+	if revision == 0 || revision > uint64(2+len(r.Items)) || len(r.Cancellations) > len(r.Items) {
 		return false
 	}
-	pending, ready, skipped := 0, 0, 0
-	for _, item := range r.Items {
-		switch item {
-		case Item{Outcome: "pending"}:
-			pending++
-			continue
-		case Item{Outcome: "skipped", Reason: "cancelled"}:
-			skipped++
-			continue
-		case Item{Outcome: "done"}:
-			ready++
-		case Item{Outcome: "reused", Reason: "duplicate"}:
-			if ready == 0 {
+	check := r
+	check.State = "queued"
+	check.Items = make([]Item, len(r.Items))
+	for i := range check.Items {
+		check.Items[i].Outcome = "pending"
+	}
+	decisions := r.Cancellations
+	seen := map[string]bool{}
+	for n := uint64(1); n < revision; n++ {
+		if len(decisions) > 0 && decisions[0].ExpectedRevision == n {
+			c := decisions[0]
+			if !c.valid() || seen[c.RequestKey] || !check.skip(c) {
 				return false
 			}
-		case Item{Outcome: "failed", Reason: "invalid"}:
+			seen[c.RequestKey] = true
+			decisions = decisions[1:]
+			continue
+		}
+		switch check.State {
+		case "queued":
+			check.State = "running"
+		case "running":
+			i := nextItem(check.Items)
+			if i < 0 {
+				return false
+			}
+			check.record(i, inspectItem(check, i))
 		default:
 			return false
 		}
-		if pending > 0 {
-			return false
-		}
 	}
-	switch r.State {
-	case "queued":
-		return pending > 0 && pending+skipped == len(r.Items)
-	case "running":
-		return pending > 0
-	case "completed":
-		return pending == 0 && skipped < len(r.Items)
-	case "cancelled":
-		return pending == 0 && skipped > 0 && (skipped == len(r.Items) || r.Cancellations[len(r.Cancellations)-1].All)
-	default:
-		return false
-	}
+	return len(decisions) == 0 && r.State == check.State && slices.Equal(r.Items, check.Items)
 }
 
 // load 每次从已核对的记录重新派生对外视图。异常不得按“新任务”处理。
@@ -200,7 +199,7 @@ func (a *App) load(id string) (jobRecord, Job, error) {
 		return jobRecord{}, Job{}, ErrNotFound
 	}
 	var r jobRecord
-	if err != nil || json.Unmarshal(s.Body, &r, json.RejectUnknownMembers(true)) != nil || !r.valid(id) {
+	if err != nil || json.Unmarshal(s.Body, &r, json.RejectUnknownMembers(true)) != nil || !r.valid(id, s.Revision) {
 		return jobRecord{}, Job{}, ErrIsolated
 	}
 	return r, r.view(s), nil

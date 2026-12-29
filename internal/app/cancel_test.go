@@ -201,3 +201,52 @@ func TestCancelReceiptRequired(t *testing.T) {
 		t.Fatal("取消掩盖了进度损坏")
 	}
 }
+
+func TestImpossibleReceiptsCannotBeOverwritten(t *testing.T) {
+	for _, rev := range []uint64{2, 99} {
+		a := openApp(t, t.TempDir())
+		j := submitDemo(t, a, demoKey, false)
+		r, _, err := a.load(j.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Items[2] = Item{Outcome: "skipped", Reason: "cancelled"}
+		r.Cancellations = []CancelCommand{{RequestKey: cancelKey, Item: 3, ExpectedRevision: rev}}
+		if _, err := a.save(r, 1); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := a.GetJob(j.ID); !errors.Is(err, ErrIsolated) {
+			t.Error("接受了当前或未来修订上的取消回执")
+		}
+		if _, err := a.Cancel(t.Context(), j.ID, CancelCommand{RequestKey: stopKey, All: true, ExpectedRevision: 2}); !errors.Is(err, ErrIsolated) {
+			t.Error("错误进度仍能被修改")
+		}
+		if s, err := a.data.ReadSnapshot("tasks", j.ID); err != nil || s.Revision != 2 {
+			t.Error("覆盖了待查原件")
+		}
+		closeApp(t, a)
+	}
+}
+
+func TestImpossibleDemoResultIsolated(t *testing.T) {
+	a := openApp(t, t.TempDir())
+	defer closeApp(t, a)
+	j := submitDemo(t, a, demoKey, false)
+	r, _, err := a.load(j.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.State = "running"
+	for revision := uint64(1); revision <= 3; revision++ {
+		if revision > 1 {
+			r.Items[revision-2] = Item{Outcome: "done"}
+		}
+		if _, err := a.save(r, revision); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 前两份输入完全相同，且第一份未取消。第二份不可能也成为首次有效项。
+	if _, err := a.GetJob(j.ID); !errors.Is(err, ErrIsolated) {
+		t.Fatal("相同记录两次初次通过")
+	}
+}

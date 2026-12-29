@@ -21,8 +21,10 @@ type CancelCommand struct {
 }
 
 // Cancel 持久化用户取消决定，不撤销已确认的逐项结果。
+// 同一任务内同键同参返回当前进度，改参或新键引用旧修订时冲突。
+// 停服拒绝接收决定。保存结果不明时先重查任务，再决定是否原键重交。
 func (a *App) Cancel(ctx context.Context, id string, cmd CancelCommand) (Job, error) {
-	if !commandKey.MatchString(cmd.RequestKey) || cmd.ExpectedRevision == 0 || cmd.Item < 0 || cmd.All != (cmd.Item == 0) {
+	if !cmd.valid() {
 		return Job{}, ErrInvalid
 	}
 	a.mu.Lock()
@@ -48,24 +50,10 @@ func (a *App) Cancel(ctx context.Context, id string, cmd CancelCommand) (Job, er
 	if cmd.Item > len(r.Items) {
 		return Job{}, ErrInvalid
 	}
-	if j.Revision != cmd.ExpectedRevision || (r.State != "queued" && r.State != "running") || (!cmd.All && r.Items[cmd.Item-1].Outcome != "pending") {
+	if j.Revision != cmd.ExpectedRevision || !r.skip(cmd) {
 		return Job{}, ErrConflict
 	}
 	r.Cancellations = append(r.Cancellations, cmd)
-	skipped := 0
-	for i, item := range r.Items {
-		if item.Outcome == "pending" && (cmd.All || cmd.Item == i+1) {
-			r.Items[i] = Item{Outcome: "skipped", Reason: "cancelled"}
-		}
-		if r.Items[i].Outcome == "skipped" {
-			skipped++
-		}
-	}
-	if cmd.All || skipped == len(r.Items) {
-		r.State = "cancelled"
-	} else if nextItem(r.Items) < 0 {
-		r.State = "completed"
-	}
 	if err := ctx.Err(); err != nil {
 		return Job{}, err
 	}
@@ -81,30 +69,28 @@ func (a *App) Cancel(ctx context.Context, id string, cmd CancelCommand) (Job, er
 	return saved, nil
 }
 
-// 逐条取消必须能解释所有跳过项。整批停止必须是最后一个决定，并至少停止一项。
-func (r jobRecord) validCancellations() bool {
+func (c CancelCommand) valid() bool {
+	return commandKey.MatchString(c.RequestKey) && c.ExpectedRevision > 0 && c.Item >= 0 && c.All == (c.Item == 0)
+}
+
+// skip 只修改将要提交的副本。决定必须指向仍然待办的步骤。
+func (r *jobRecord) skip(cmd CancelCommand) bool {
+	if (r.State != "queued" && r.State != "running") || (!cmd.All && (cmd.Item > len(r.Items) || r.Items[cmd.Item-1].Outcome != "pending")) {
+		return false
+	}
 	skipped := 0
-	for _, i := range r.Items {
-		if i.Outcome == "skipped" {
+	for i, item := range r.Items {
+		if item.Outcome == "pending" && (cmd.All || cmd.Item == i+1) {
+			r.Items[i] = Item{Outcome: "skipped", Reason: "cancelled"}
+		}
+		if r.Items[i].Outcome == "skipped" {
 			skipped++
 		}
 	}
-	var prior uint64
-	keys := map[string]bool{}
-	targets := map[int]bool{}
-	for i, c := range r.Cancellations {
-		if !commandKey.MatchString(c.RequestKey) || keys[c.RequestKey] || c.ExpectedRevision <= prior {
-			return false
-		}
-		prior = c.ExpectedRevision
-		keys[c.RequestKey] = true
-		if c.All {
-			return c.Item == 0 && i == len(r.Cancellations)-1 && skipped > len(targets) && r.State == "cancelled"
-		}
-		if c.Item < 1 || c.Item > len(r.Items) || targets[c.Item] || r.Items[c.Item-1].Outcome != "skipped" {
-			return false
-		}
-		targets[c.Item] = true
+	if cmd.All || skipped == len(r.Items) {
+		r.State = "cancelled"
+	} else if nextItem(r.Items) < 0 {
+		r.State = "completed"
 	}
-	return len(targets) == skipped
+	return true
 }

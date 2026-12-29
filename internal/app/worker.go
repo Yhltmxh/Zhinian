@@ -40,7 +40,8 @@ func (a *App) Run(ctx context.Context) error {
 				continue
 			}
 			if err := a.runDemo(ctx, job.ID); err != nil {
-				if errors.Is(err, ErrIsolated) {
+				// 扫描后单个任务可能损坏或消失。不能用旧视图补建，也不能阻止无关任务。
+				if errors.Is(err, ErrIsolated) || errors.Is(err, ErrNotFound) {
 					continue
 				}
 				return err
@@ -150,12 +151,16 @@ func (a *App) complete(ctx context.Context, id, hash string, index int, item Ite
 	if r.State != "running" || nextItem(r.Items) != index {
 		return ErrIsolated
 	}
+	r.record(index, item)
+	_, err = a.save(r, j.Revision)
+	return err
+}
+
+func (r *jobRecord) record(index int, item Item) {
 	r.Items[index] = item
 	if nextItem(r.Items) < 0 {
 		r.State = "completed"
 	}
-	_, err = a.save(r, j.Revision)
-	return err
 }
 
 // 三条固定样本只携带前面已通过的项参与判重，和页面的内存预检共享同一规则。

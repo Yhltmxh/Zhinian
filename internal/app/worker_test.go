@@ -3,6 +3,8 @@ package app
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
 	"testing/synctest"
@@ -127,4 +129,40 @@ func TestImpossibleProgressIsolated(t *testing.T) {
 	if _, err := a.GetJob(receipt.ID); !errors.Is(err, ErrIsolated) {
 		t.Fatal("接受了不可能的进度")
 	}
+}
+
+func TestMissingClaimDoesNotStopHealthyJobs(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		dir := t.TempDir()
+		a := openApp(t, dir)
+		defer closeApp(t, a)
+		broken := submitDemo(t, a, demoKey, true)
+		stop := runWorker(t, a)
+		defer stop()
+		jobNow(t, a, broken.ID, "running")
+		healthy := submitDemo(t, a, secondKey, false)
+		if err := os.Rename(filepath.Join(dir, "private", "tasks", broken.ID), filepath.Join(dir, "unavailable")); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(4 * time.Second)
+		jobNow(t, a, healthy.ID, "completed")
+		if _, err := a.GetJob(broken.ID); !errors.Is(err, ErrNotFound) {
+			t.Fatal("凭内存补建了消失的签收记录")
+		}
+	})
+}
+
+// 通知只是一条唤醒线索。不唤醒仍应在下一次扫描中发现已经落盘的签收。
+func TestRecoverWithoutNotification(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := openApp(t, t.TempDir())
+		defer closeApp(t, a)
+		stop := runWorker(t, a)
+		defer stop()
+		// 合成缺失通知的边界，在同一数据根签收，但未将通知交给正在运行的循环。
+		receipt := submitDemo(t, New(a.data), demoKey, false)
+		jobNow(t, a, receipt.ID, "queued")
+		time.Sleep(21 * time.Second)
+		jobNow(t, a, receipt.ID, "completed")
+	})
 }
