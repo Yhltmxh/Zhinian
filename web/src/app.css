@@ -1008,6 +1008,42 @@ small {
 .file-source button {
   font-size: 0.88rem;
 }
+.file-links {
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+.file-links h3 {
+  font-size: 0.95rem;
+  margin-bottom: 6px;
+}
+.file-links h3 small {
+  margin-left: 4px;
+  font-weight: 400;
+}
+.file-links ul {
+  max-height: 16rem;
+  overflow-y: auto;
+}
+.file-links li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 2px 10px;
+  flex-wrap: wrap;
+  font-size: 0.9rem;
+  padding: 5px 4px;
+}
+.file-links li > * {
+  min-width: 0;
+}
+.file-links button {
+  color: var(--accent);
+  text-align: left;
+}
+.file-links li .file-warning {
+  color: var(--warn);
+}
 .file-page pre {
   white-space: pre-wrap;
   tab-size: 4;

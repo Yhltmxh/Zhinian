@@ -594,7 +594,7 @@ try {
   await writeFile(pathBefore, manual);
   await writeFile(
     join(libraryDir, "索引.md"),
-    "---\nzn_id: N4\naliases: [连接过程]\n---\n# TCP 笔记",
+    "---\nzn_id: N4\naliases: [连接过程]\n---\n# TCP 笔记\n\n[连接说明](计算机网络/连接.md) ![图](图.png) [[同名]] [[还没有]] [外站](https://example.invalid)",
   );
   await writeFile(join(libraryDir, "图.png"), "合成附件");
   await button(observer, "刷新归档").click();
@@ -635,7 +635,10 @@ try {
   stage = "相似文件位置和空白属性独立展示";
   await writeFile(join(libraryDir, " .md"), "---\ntags: ['#  ']\n---\n无标题");
   for (const name of ["A B.md", "A  B.md"]) {
-    await writeFile(join(libraryDir, name), "# 同题");
+    await writeFile(
+      join(libraryDir, name),
+      "---\naliases: [同名]\n---\n# 同题",
+    );
   }
   await button(observer, "重新检查").click();
   const double = diskList.locator('small[title="A  B.md"]');
@@ -649,6 +652,25 @@ try {
   assert.ok((await diskPage.innerText()).includes("A  B.md"));
   await network.click();
   await diskPage.getByText("检测到外改，整份保护").waitFor();
+  stage = "同库链接跳到新位置，歧义与附件只显示线索";
+  await diskList.getByRole("button", { name: /TCP 笔记/ }).click();
+  const links = diskPage.getByRole("region", { name: "同库链接" });
+  await links.getByText("同名或归属待核对").waitFor();
+  await links.getByText("未找到可读目标").waitFor();
+  await links.getByText("图.png", { exact: true }).waitFor();
+  assert.equal(await links.getByRole("button").count(), 1);
+  assert.equal(await links.locator("img,a").count(), 0);
+  assert.equal(await links.getByText(/外站/).count(), 0);
+  await links.getByRole("button", { name: /已移动.*新标题.md/ }).click();
+  await diskPage.getByText("检测到外改，整份保护").waitFor();
+  assert.equal(await diskPage.locator("pre").textContent(), edited);
+  await button(observer, "返回上一份").click();
+  await links.waitFor();
+  assert.ok(
+    await observer.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  );
   stage = "跨页面撤销主库，旧磁盘显示撤下";
   await restart.bringToFront();
   await goTo(restart, "归档");

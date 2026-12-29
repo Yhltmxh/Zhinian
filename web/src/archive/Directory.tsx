@@ -1,6 +1,7 @@
 /** 按显式阅读许可检查磁盘目录。清单、正文和跳转随挂载或策略修订一起失效。 */
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { feedback, request, SessionExpired } from "../api.ts";
+import { FileLinks } from "./FileLinks.tsx";
 import { useDecision } from "../LocalDecisions.tsx";
 import { useAction } from "../action.ts";
 import { receipt, type Permissions } from "../permissions.ts";
@@ -158,6 +159,8 @@ function Files({ token, kind, id, name, grant, expire, original }: FilesProps) {
   const [view, setView] = useState<DirectoryView | null>(null);
   const [filter, setFilter] = useState("");
   const [limit, setLimit] = useState(60);
+  // 仅在本次挂载内记住最近访问的选择号，不保留上一份原文。
+  const [trail, setTrail] = useState<string[]>([]);
   const [error, setError] = useState("");
   const panel = useRef<HTMLElement>(null);
   const list = useRef<HTMLElement>(null);
@@ -171,7 +174,7 @@ function Files({ token, kind, id, name, grant, expire, original }: FilesProps) {
     else input.current?.focus();
   }, [view, action.pending]);
 
-  function scan(chosen?: string) {
+  function scan(chosen?: string, history: string[] = []) {
     const cmd: Query = { kind, id, grant };
     if (chosen) cmd.selected = chosen;
     setError("");
@@ -183,6 +186,7 @@ function Files({ token, kind, id, name, grant, expire, original }: FilesProps) {
         ),
       (result) => {
         setView(result);
+        setTrail(history);
         if (!chosen) {
           setLimit(60);
           setFilter("");
@@ -190,6 +194,7 @@ function Files({ token, kind, id, name, grant, expire, original }: FilesProps) {
       },
       (err) => {
         setView(null);
+        setTrail([]);
         setError(feedback(err));
       },
     );
@@ -324,6 +329,14 @@ function Files({ token, kind, id, name, grant, expire, original }: FilesProps) {
                   >
                     <header className="row spread">
                       <small>磁盘原文 · 只读</small>
+                      {trail.length > 0 && (
+                        <button
+                          className="quiet"
+                          onClick={() => scan(trail.at(-1), trail.slice(0, -1))}
+                        >
+                          返回上一份
+                        </button>
+                      )}
                       <button className="quiet" onClick={back}>
                         回到文件列表
                       </button>
@@ -376,6 +389,12 @@ function Files({ token, kind, id, name, grant, expire, original }: FilesProps) {
                         )}
                       </div>
                     )}
+                    <FileLinks
+                      view={view}
+                      open={(id) =>
+                        scan(id, [...trail, selected.id].slice(-20))
+                      }
+                    />
                     {view.page.text ? (
                       <pre dir="auto">{view.page.text}</pre>
                     ) : (
