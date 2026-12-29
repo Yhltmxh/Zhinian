@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bufio"
 	"bytes"
+	"compress/flate"
 	"hash/crc32"
 	"io"
 	"io/fs"
@@ -27,7 +28,7 @@ func safeEntry(file *zip.File, names, parents map[string]bool) bool {
 	if len(name) > 1024 || file.NonUTF8 || !fs.ValidPath(name) || strings.ContainsAny(name, `\:*?"<>|`) ||
 		strings.IndexFunc(name, unicode.IsControl) != -1 || strings.HasSuffix(file.Name, "/") != dir ||
 		file.Flags&1 != 0 || file.Mode().Type()&^fs.ModeDir != 0 ||
-		dir && (file.UncompressedSize64 != 0 || file.CompressedSize64 != 0) {
+		dir && !emptyDirectory(file) {
 		return false
 	}
 	key := strings.ToUpper(name)
@@ -50,6 +51,34 @@ func safeEntry(file *zip.File, names, parents map[string]bool) bool {
 		}
 	}
 	return true
+}
+
+// 部分导出器给目录也写入空 Deflate 流。标准库按目录打开时不会检查这段数据，
+// 直接核对原始压缩段，不能让声明为目录的普通文件逃过内容检查。
+func emptyDirectory(f *zip.File) bool {
+	if f.UncompressedSize64 != 0 || f.CRC32 != 0 {
+		return false
+	}
+	if f.Method == zip.Store {
+		return f.CompressedSize64 == 0
+	}
+	if f.Method != zip.Deflate || f.CompressedSize64 > 4096 {
+		return false
+	}
+	raw, err := f.OpenRaw()
+	if err != nil {
+		return false
+	}
+	block, err := io.ReadAll(io.LimitReader(raw, 4097))
+	if err != nil || uint64(len(block)) != f.CompressedSize64 {
+		return false
+	}
+	buffer := bytes.NewReader(block)
+	r := flate.NewReader(buffer)
+	var single [1]byte
+	_, readErr := io.ReadFull(r, single[:])
+	closeErr := r.Close()
+	return readErr == io.EOF && closeErr == nil && buffer.Len() == 0
 }
 
 func isZip(b []byte) bool {

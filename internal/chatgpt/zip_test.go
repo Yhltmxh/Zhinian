@@ -104,3 +104,41 @@ func TestActualEntryReadCap(t *testing.T) {
 		t.Fatal("上限处未核对末尾", err)
 	}
 }
+
+// 有些写入器把空目录编码成有效的空 Deflate 流。Go 的 Writer 遇到斜线会强制用 Store，
+// 因此先以等长名称写入，再同时修正本地头和目录表中的名称。
+func TestCompressedDirectory(t *testing.T) {
+	for _, valid := range []bool{true, false} {
+		var buf bytes.Buffer
+		writer := zip.NewWriter(&buf)
+		name := "folder_"
+		header := zip.FileHeader{Name: name, Method: zip.Deflate, CompressedSize64: 2}
+		header.SetMode(fs.ModeDir | 0700)
+		w, err := writer.CreateRaw(&header)
+		if err != nil {
+			t.Fatal(err)
+		}
+		block := []byte{3, 0}
+		if !valid {
+			block[0] = 255
+		}
+		if _, err = w.Write(block); err != nil {
+			t.Fatal(err)
+		}
+		w, err = writer.Create("folder/linear")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = w.Write([]byte(linear)); err != nil {
+			t.Fatal(err)
+		}
+		if err = writer.Close(); err != nil {
+			t.Fatal(err)
+		}
+		raw := bytes.ReplaceAll(buf.Bytes(), []byte(name), []byte("folder/"))
+		r, err := Inspect(t.Context(), bytes.NewReader(raw), 1)
+		if valid && (err != nil || len(r.Inputs) != 1) || !valid && err != ErrFormat {
+			t.Error("空目录的压缩流未核实", valid, err)
+		}
+	}
+}
