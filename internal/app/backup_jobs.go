@@ -337,8 +337,15 @@ func (a *App) SubmitBackup(ctx context.Context, c BackupCommand) (BackupJob, err
 		return BackupJob{}, permissionError(err)
 	}
 	defer unlock()
-	j, err = a.saveBackup(r, 0)
+	return a.queueBackupLocked(r)
+}
+
+// 调用方持有任务锁和本次许可。只有第一代明确落稳才允许唤醒执行循环。
+func (a *App) queueBackupLocked(r backupRecord) (BackupJob, error) {
+	j, err := a.saveBackup(r, 0)
 	if err != nil {
+		// 发布后同步或关闭仍可能失败。此时重读能看到排队回执，却不能确定签收已落稳。
+		a.backupBlocked = true
 		return BackupJob{}, err
 	}
 	a.backup = j.ID

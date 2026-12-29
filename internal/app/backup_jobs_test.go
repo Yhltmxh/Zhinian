@@ -182,3 +182,33 @@ func TestBackupNeverRecreatesMissingOrDamagedReceipt(t *testing.T) {
 		})
 	}
 }
+
+func TestFirstBackupSaveUncertainStopsNewBackups(t *testing.T) {
+	data, vault, target := t.TempDir(), t.TempDir(), t.TempDir()
+	a := openBackupApp(t, data, vault, target)
+	defer closeApp(t, a)
+	defer a.Stop()
+	c := chooseBackup(t, a, "1", "2")
+	j := backupOnce(t, a, c)
+	r, _, err := a.readBackup(j.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 用已可见的第一代造成写入冲突，模拟发布后同步或关闭报错时的同一现场。
+	a.mu.Lock()
+	a.backup = ""
+	_, err = a.queueBackupLocked(r)
+	a.mu.Unlock()
+	if !errors.Is(err, ErrStorage) {
+		t.Fatal("没有触发首代落盘失败", err)
+	}
+	if _, err := a.SubmitBackup(t.Context(), c); !errors.Is(err, ErrStorage) {
+		t.Fatal("把无法领取的旧任务交成排队", err)
+	}
+	if _, err := a.Backups(t.Context()); !errors.Is(err, ErrStorage) {
+		t.Fatal("尚未重启就当作可用", err)
+	}
+	if entries, err := os.ReadDir(target); err != nil || len(entries) != 0 {
+		t.Fatal("触碰备份目标")
+	}
+}
