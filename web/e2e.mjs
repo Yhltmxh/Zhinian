@@ -458,6 +458,159 @@ try {
   const original = observer.locator("article");
   await original.getByText(example.title, { exact: true }).waitFor();
   checkRead();
+  stage = "本地选样只见获准版本，按键盘核对、改层级和临时排除";
+  await observer.setViewportSize({ width: 1180, height: 880 });
+  const sampleTab = button(observer, "本地选样");
+  await sampleTab.focus();
+  await observer.keyboard.press("Enter");
+  const picking = observer.getByRole("region", { name: "本地选样" });
+  const listSamples = picking.getByRole("region", { name: "候选版本" });
+  const countSample = async (n) =>
+    picking.getByText("已选 " + n + " 条", { exact: true }).waitFor();
+  await listSamples.getByText(example.title, { exact: true }).waitFor();
+  await countSample(0);
+  await picking.getByText(/1 个版本未获读权/).waitFor();
+  await button(observer, "推荐样本").click();
+  await countSample(1);
+  const batchDigest = picking.getByLabel("本批摘要", { exact: true });
+  const firstDigest = await batchDigest.textContent();
+  assert.match(firstDigest, /^[a-f0-9]{64}$/u);
+  const targetLevel = listSamples.getByRole("combobox", {
+    name: /^目标层级 · /,
+  });
+  await targetLevel.selectOption("3");
+  await picking.getByText("主题建议 1", { exact: true }).waitFor();
+  assert.notEqual(await batchDigest.textContent(), firstDigest);
+  await button(observer, "核对本批").click();
+  await picking.getByText(/本批范围已核对/).waitFor();
+  stage = "选样拒绝非法关键词，查询失败后精确找回本批";
+  const scopeToggle = picking.getByText("圈选与排序", { exact: true });
+  await scopeToggle.click();
+  const word = picking.getByLabel("优先关键词", { exact: true });
+  await word.fill("预算\t未定");
+  assert.equal(await picking.getByText(/本批范围已核对/).count(), 0);
+  assert.ok(await button(observer, "推荐样本").isDisabled());
+  await word.fill("");
+  await scopeToggle.click();
+  const lastChecked = await batchDigest.textContent();
+  await observer.route(
+    "**/api/archive/samples",
+    (route) => route.fulfill({ status: 503, json: { error: "unavailable" } }),
+    { times: 1 },
+  );
+  await targetLevel.selectOption("2");
+  await button(observer, "重新核对上次清单").click();
+  await picking.getByText(/本批范围已核对/).waitFor();
+  assert.equal(await batchDigest.textContent(), lastChecked);
+  assert.equal(await targetLevel.inputValue(), "3");
+  const exclude = button(observer, "排除本会话");
+  await exclude.click();
+  await countSample(0);
+  assert.equal(await batchDigest.count(), 0);
+  assert.equal(await picking.getByText(/本批范围已核对/).count(), 0);
+  await button(observer, "推荐样本").click();
+  await button(observer, "恢复候选").click();
+  await listSamples.locator("li").getByText("可选", { exact: true }).waitFor();
+  await countSample(0);
+  stage = "双击和长按回车不反向恢复刚排除的会话";
+  let exclusionQueries = 0;
+  await observer.route("**/api/archive/samples", async (route) => {
+    exclusionQueries++;
+    await route.continue();
+  });
+  await exclude.dblclick({ delay: 150 });
+  const restoreCandidate = button(observer, "恢复候选");
+  await restoreCandidate.waitFor();
+  assert.equal(exclusionQueries, 1);
+  await restoreCandidate.focus();
+  await observer.keyboard.down("Enter");
+  await exclude.waitFor();
+  await exclude.focus();
+  await observer.keyboard.down("Enter");
+  await observer.keyboard.up("Enter");
+  await observer.unroute("**/api/archive/samples");
+  assert.equal(exclusionQueries, 2);
+  await exclude.waitFor();
+  stage = "归类不修改原文，拒绝不可见输入，重复确认只提交一次";
+  const manualProject = picking.getByLabel("本地项目", { exact: true });
+  const manualDomain = picking.getByLabel("领域", { exact: true });
+  const saveCategory = button(observer, "保存归属");
+  await manualProject.fill("合成项目");
+  await manualDomain.fill("合成\u200B领域");
+  assert.ok(await saveCategory.isDisabled());
+  await manualDomain.fill("合成  领域");
+  let confirms = 0;
+  await observer.route("**/api/archive/category", async (route) => {
+    confirms++;
+    await route.continue();
+  });
+  await saveCategory.evaluate((b) => {
+    b.click();
+    b.click();
+  });
+  await observer.getByText(/已保存本地归属/).waitFor();
+  await listSamples.getByText(example.title, { exact: true }).waitFor();
+  assert.equal(await manualDomain.inputValue(), "合成  领域");
+  assert.equal(confirms, 1);
+  await observer.unroute("**/api/archive/category");
+  stage = "设置跨来源领域只归档，优先领域不能绕过，移除不会自动选中";
+  await picking
+    .getByRole("combobox", { name: "限制范围", exact: true })
+    .selectOption("domain");
+  await button(observer, "设为只归档").click();
+  await picking
+    .getByText(/跨来源/)
+    .first()
+    .waitFor();
+  await button(observer, "确认设限").click();
+  await observer.getByText(/已设为始终只归档/).waitFor();
+  await listSamples
+    .locator("li")
+    .getByText("只归档", { exact: true })
+    .waitFor();
+  assert.ok(await targetLevel.isDisabled());
+  await picking.getByText("圈选与排序", { exact: true }).click();
+  const priorityDomain = picking.getByRole("combobox", {
+    name: "优先领域",
+    exact: true,
+  });
+  assert.equal(
+    await priorityDomain.locator("option").nth(1).textContent(),
+    '"合成␣␣领域"',
+  );
+  await priorityDomain.selectOption("合成  领域");
+  await button(observer, "推荐样本").click();
+  await countSample(0);
+  await listSamples
+    .locator("li")
+    .getByText("只归档", { exact: true })
+    .waitFor();
+  await observer.setViewportSize({ width: 350, height: 740 });
+  await button(observer, "移除限制").click();
+  await button(observer, "确认移除").waitFor();
+  assert.ok(
+    await observer.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  );
+  await button(observer, "确认移除").click();
+  await observer.getByText(/已移除这条限制/).waitFor();
+  await countSample(0);
+  await listSamples.locator("li").getByText("可选", { exact: true }).waitFor();
+  await manualProject.fill("");
+  await manualDomain.fill("");
+  await saveCategory.click();
+  await observer.getByText(/已撤去手动归属/).waitFor();
+  await listSamples.getByText(example.title, { exact: true }).waitFor();
+  assert.equal(await manualProject.inputValue(), "");
+  assert.ok(
+    await observer.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  );
+  await button(observer, "会话版本").click();
+  await original.getByText(example.title, { exact: true }).waitFor();
+  console.log("本地选样核对、调整、排除、归类和只归档优先级通过");
   const texts = await original.locator(".message .plain").allTextContents();
   assert.deepEqual(
     texts,
@@ -1359,6 +1512,24 @@ try {
   }
   assert.equal(uploadCount.length, 6);
   console.log("跨版本定位、消息修订、旧包回导和首版人工批注保护通过");
+  stage = "临时排除使候选改序，保留原详情和手动归属草稿";
+  await button(observer, "本地选样").click();
+  const sortableRows = observer
+    .getByRole("region", { name: "候选版本" })
+    .locator("li");
+  const sampleDraft = observer.getByLabel("本地项目", { exact: true });
+  await sampleDraft.fill("未保存的合成草稿");
+  const firstSample = sortableRows.first();
+  const firstVersion = await firstSample.locator("small").first().innerText();
+  await firstSample.getByRole("button", { name: "排除本会话" }).click();
+  await sortableRows.getByText("本批排除", { exact: true }).first().waitFor();
+  assert.notEqual(
+    await firstSample.locator("small").first().innerText(),
+    firstVersion,
+  );
+  assert.equal(await sampleDraft.inputValue(), "未保存的合成草稿");
+  await button(observer, "查看原文").click();
+  await original.getByRole("heading").first().waitFor();
   stage = "缺键的同批副本全部留待匹配，单份只按完全一致的快照复用";
   const unkeyed = JSON.parse(singleExport());
   delete unkeyed.id;

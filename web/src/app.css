@@ -1,3 +1,5 @@
+@import "./archive/samples.css";
+
 /* 本机工作台使用系统中文字体，窄窗内容自然折行。 */
 :root {
   font-family:

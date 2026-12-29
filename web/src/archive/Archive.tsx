@@ -12,6 +12,7 @@ import {
   type Readable,
 } from "./records.ts";
 import { Reader } from "./Reader.tsx";
+import { Samples } from "./Samples.tsx";
 import { Grants } from "./Grants.tsx";
 import { DirectoryPane } from "./Directory.tsx";
 import type { Citation } from "./citations.ts";
@@ -305,7 +306,7 @@ function ArchiveList({
 export function Archive({ token, expire, openTask }: ArchiveProps) {
   const { status, error, refresh, changed } = usePermissions(token, expire);
   const [manage, setManage] = useState(false);
-  const [mode, setMode] = useState<"versions" | Kind>("versions");
+  const [mode, setMode] = useState<"versions" | "samples" | Kind>("versions");
   const [notice, setNotice] = useState("");
   const [selected, setSelected] = useState("");
   const [jump, setJump] = useState<{ revision: string; citation: Citation }>();
@@ -334,7 +335,9 @@ export function Archive({ token, expire, openTask }: ArchiveProps) {
           <p>
             {mode === "versions"
               ? "按签收时间排列。每份原文单独授权，可在同一会话的可读版本间切换。"
-              : "查看本机 Markdown 和整份保护状态。两库分别授权，检查不会改写原文。"}
+              : mode === "samples"
+                ? "只在本机圈选，暂不调用模型。切页、刷新或权限变更会清空本批。"
+                : "查看本机 Markdown 和整份保护状态。两库分别授权，检查不会改写原文。"}
           </p>
         </div>
         <div className="row">
@@ -359,7 +362,7 @@ export function Archive({ token, expire, openTask }: ArchiveProps) {
         </div>
       </div>
       <div className="archive-modes" role="group" aria-label="归档内容">
-        {(["versions", "vault", "sources"] as const).map((value) => (
+        {(["versions", "samples", "vault", "sources"] as const).map((value) => (
           <button
             key={value}
             aria-pressed={mode === value}
@@ -372,9 +375,11 @@ export function Archive({ token, expire, openTask }: ArchiveProps) {
           >
             {value === "versions"
               ? "会话版本"
-              : value === "vault"
-                ? "主库笔记"
-                : "资料库文件"}
+              : value === "samples"
+                ? "本地选样"
+                : value === "vault"
+                  ? "主库笔记"
+                  : "资料库文件"}
           </button>
         ))}
       </div>
@@ -394,7 +399,24 @@ export function Archive({ token, expire, openTask }: ArchiveProps) {
           refresh={update}
         />
       )}
-      {status && mode !== "versions" && (
+      {status && mode === "samples" && (
+        <Samples
+          key={"samples-" + version}
+          token={token}
+          head={status.head}
+          expire={expire}
+          changed={update}
+          original={(id) => {
+            setJump(undefined);
+            setSelected(id);
+            setMode("versions");
+            setManage(false);
+            setNotice("");
+            heading.current?.focus();
+          }}
+        />
+      )}
+      {status && mode !== "versions" && mode !== "samples" && (
         <DirectoryPane
           key={mode + "-" + version}
           token={token}
