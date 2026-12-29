@@ -298,7 +298,7 @@ func TestRevokeAndReselect(t *testing.T) {
 }
 
 func TestUnreadableOriginalRetainsHistory(t *testing.T) {
-	for _, change := range []string{"换后缀", "损坏编码", "零字节", "超大"} {
+	for _, change := range []string{"换后缀", "损坏编码", "零字节", "超大", "硬链接"} {
 		t.Run(change, func(t *testing.T) {
 			dir := t.TempDir()
 			const text = "---\nzn_id: N4\n---\n# 同号"
@@ -319,6 +319,10 @@ func TestUnreadableOriginalRetainsHistory(t *testing.T) {
 				putNote(t, dir, "原件.md", text+"\xff")
 			case "零字节":
 				putNote(t, dir, "原件.md", text+"\x00")
+			case "硬链接":
+				if err := os.Link(path, filepath.Join(dir, "硬链接.md")); err != nil {
+					t.Fatal(err)
+				}
 			case "超大":
 				if err := os.Truncate(path, local.SnapshotLimit+1); err != nil {
 					t.Fatal(err)

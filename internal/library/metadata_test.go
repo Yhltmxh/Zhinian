@@ -47,7 +47,7 @@ func TestMetadataIgnoresCodeAndComments(t *testing.T) {
 }
 
 func TestNoScalarCoercion(t *testing.T) {
-	for _, line := range []string{"zn_id:N4", "zn_id: ' N4 '", "zn_id: null", "zn_id: True", "zn_id: FALSE", "zn_id: N4\nzn_id:N5", "zn_id: N4\ninvalid:value"} {
+	for _, line := range []string{"zn_id:N4", "zn_id: ' N4 '", "zn_id: null", "zn_id: True", "zn_id: FALSE", "zn_id: N4\nzn_id:N5", "zn_id: N4\ninvalid:value", "zn_id: N4\nother: [", "zn_id: N4\nother: \"没有结束", "other: {a: b\nzn_id: N4"} {
 		if m := metadata("手写.md", "---\n"+line+"\n---\n"); !m.Uncertain || m.ID != "" {
 			t.Errorf("无法确定的编号被当成稳定依据 %s", line)
 		}

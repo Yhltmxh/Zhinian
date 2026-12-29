@@ -18,6 +18,8 @@ type MarkdownSet struct {
 	Unread []string `json:"-"`
 	// Skipped 含目录枚举时排除的项，无法据此推断删除数量。
 	Skipped int `json:"-"`
+	// Ambiguous 沿用本次枚举的身份核对缺口，不包含普通点目录。
+	Ambiguous bool `json:"-"`
 }
 
 // MarkdownFile 供库所有者核实位置和基线，不提供权限。
@@ -39,7 +41,7 @@ func (s *libraryRoot) Markdown(ctx context.Context) (MarkdownSet, error) {
 	if err != nil {
 		return MarkdownSet{}, err
 	}
-	result := MarkdownSet{Skipped: inventory.Skipped}
+	result := MarkdownSet{Skipped: inventory.Skipped, Ambiguous: inventory.Ambiguous}
 	// 先按枚举大小限制合计，避免读到一半才因整库过大失败。
 	remaining := int64(128 << 20)
 	var readable []LibraryFile

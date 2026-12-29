@@ -37,7 +37,7 @@ type observation struct {
 
 // 先统计整库再决定归属。先看到的副本不能抢走原文件的连续记录。
 // 只有文件身份相同，或唯一编号另有路径或完整摘要印证时，才移动旧映射。
-func reconcile(prior []binding, current []observation, unread ...string) []binding {
+func reconcile(prior []binding, current []observation, set local.MarkdownSet) []binding {
 	records := slices.Clone(prior)
 	byFile := make(map[string]int, len(prior))
 	byID := make(map[string][]int)
@@ -50,8 +50,8 @@ func reconcile(prior []binding, current []observation, unread ...string) []bindi
 		oldDigest[b.Seen.Digest] = append(oldDigest[b.Seen.Digest], i)
 		records[i].Missing = true
 	}
-	present := make(map[string]bool, len(current)+len(unread))
-	for _, identity := range unread {
+	present := make(map[string]bool, len(current)+len(set.Unread))
+	for _, identity := range set.Unread {
 		present[identity] = true
 	}
 	ids := make(map[string]int)
@@ -66,7 +66,7 @@ func reconcile(prior []binding, current []observation, unread ...string) []bindi
 		duplicates := id != "" && ids[id] > 1
 		index, known := byFile[file.base.Identity]
 		candidates := byID[id]
-		if !known && !duplicates && len(candidates) == 1 {
+		if !known && !set.Ambiguous && !duplicates && len(candidates) == 1 {
 			old := prior[candidates[0]]
 			if !present[old.Seen.Identity] && old.Issue == "" && (old.Path == file.path || old.Seen.Digest == file.base.Digest) {
 				index, known = candidates[0], true
@@ -79,7 +79,7 @@ func reconcile(prior []binding, current []observation, unread ...string) []bindi
 			}
 			if len(candidates) > 0 {
 				b.Issue = "uncertain"
-			} else if previous := oldDigest[file.base.Digest]; len(previous) == 1 && digests[file.base.Digest] == 1 && !present[prior[previous[0]].Seen.Identity] {
+			} else if previous := oldDigest[file.base.Digest]; !set.Ambiguous && len(previous) == 1 && digests[file.base.Digest] == 1 && !present[prior[previous[0]].Seen.Identity] {
 				b.Issue = "possible"
 			}
 			index = len(records)

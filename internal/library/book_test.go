@@ -38,7 +38,7 @@ func TestRoomForMissing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	after, err := json.Marshal(book{Schema: 1, Files: reconcile(b.Files, nil)})
+	after, err := json.Marshal(book{Schema: 1, Files: reconcile(b.Files, nil, local.MarkdownSet{})})
 	if err != nil {
 		t.Fatal(err)
 	}

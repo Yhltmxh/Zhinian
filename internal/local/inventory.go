@@ -20,6 +20,8 @@ type Inventory struct {
 	Files []LibraryFile
 	// Skipped 是未检查的目录、特殊文件或歧义名称数，不展开跳过的目录。
 	Skipped int
+	// Ambiguous 表示有名称冲突、硬链接等无法确认唯一身份的项。禁止靠排除法关联不同文件。
+	Ambiguous bool
 }
 
 // LibraryFile 保存一次枚举核对的文件身份和所在目录。调用方不能提交任意路径。
@@ -119,6 +121,9 @@ func (s *libraryRoot) list(ctx context.Context, dir *os.Root, rel, parents strin
 		}
 		name := entry.Name()
 		if !visibleName(name) || names[foldedName(name)] != 1 {
+			if !strings.HasPrefix(name, ".") {
+				report.Ambiguous = true
+			}
 			report.Skipped++
 			continue
 		}
@@ -127,6 +132,7 @@ func (s *libraryRoot) list(ctx context.Context, dir *os.Root, rel, parents strin
 			return err
 		}
 		if excludedFile(info) || !info.IsDir() && !info.Mode().IsRegular() {
+			report.Ambiguous = true
 			report.Skipped++
 			continue
 		}
@@ -162,6 +168,7 @@ func (s *libraryRoot) list(ctx context.Context, dir *os.Root, rel, parents strin
 		}
 		f, key, err := s.checkedFile(dir, name, info)
 		if errors.Is(err, errNotSingle) {
+			report.Ambiguous = true
 			report.Skipped++
 			continue
 		}

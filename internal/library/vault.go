@@ -94,7 +94,7 @@ func (l *Library) Scan(ctx context.Context, grant, selected string) (View, error
 	if err != nil {
 		return View{}, err
 	}
-	next := reconcile(b.Files, current, set.Unread...)
+	next := reconcile(b.Files, current, set)
 	view.locate(next, current)
 	var body []byte
 	if !slices.Equal(b.Files, next) {

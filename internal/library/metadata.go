@@ -135,6 +135,24 @@ func (m *Metadata) list(name, value string) bool {
 	return true
 }
 
+// 不解释未知字段，但须能确定它的边界。未闭合的引号或集合可能吞掉下一行的编号。
+func boundedProperty(value string) bool {
+	switch value {
+	case "", ">", ">-", ">+", "|", "|-", "|+", "[]", "{}":
+		return true
+	}
+	if strings.HasPrefix(value, "[") && strings.HasSuffix(value, "]") {
+		for part := range strings.SplitSeq(value[1:len(value)-1], ",") {
+			if _, ok := scalar(part); !ok {
+				return false
+			}
+		}
+		return true
+	}
+	_, ok := scalar(value)
+	return ok
+}
+
 func (m *Metadata) properties(fields string) bool {
 	seen := make(map[string]bool)
 	list := ""
@@ -177,6 +195,9 @@ func (m *Metadata) properties(fields string) bool {
 			}
 			seen[key] = true
 		default:
+			if !boundedProperty(value) {
+				return false
+			}
 			unknown = true
 			continue
 		}
