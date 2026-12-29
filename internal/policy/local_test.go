@@ -1,0 +1,238 @@
+package policy
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/Yhltmxh/Zhinian/internal/local"
+)
+
+func accessPolicy(t *testing.T, dir string) *Policy {
+	t.Helper()
+	d, err := local.OpenData(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := d.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	return New(d)
+}
+
+var sample = strings.Repeat("a", 64)
+var variant = strings.Repeat("b", 64)
+
+func decision(action Action, rev uint64, k byte) LocalCommand {
+	c := LocalCommand{RequestKey: strings.Repeat(string(k), 32), ExpectedRevision: rev, Action: action, Source: "example", Collection: "sample"}
+	if action != Collect {
+		c.Records = []string{sample}
+	}
+	return c
+}
+
+func approve(t *testing.T, p *Policy, c LocalCommand) Receipt {
+	t.Helper()
+	r, fresh, err := p.Decide(t.Context(), c)
+	if err != nil || !fresh || r.ID == "" || r.Revision != c.ExpectedRevision+1 || r.Current != r.Revision || r.Revoked {
+		t.Fatalf("授权未落稳 %s %v", c.Action, err)
+	}
+	return r
+}
+
+func allowed(t *testing.T, p *Policy, want Access, ok bool) {
+	t.Helper()
+	unlock, err := p.Acquire(t.Context(), want)
+	if unlock != nil {
+		unlock()
+	}
+	if ok && (err != nil || unlock == nil) || !ok && (!errors.Is(err, ErrDenied) || unlock != nil) {
+		t.Fatalf("动作 %s 期望允许=%v，结果 %v", want.Action, ok, err)
+	}
+}
+
+func TestSeparateLocalUses(t *testing.T) {
+	p := accessPolicy(t, t.TempDir())
+	want := Access{Action: Read, Source: "example", Collection: "sample", Record: sample}
+	allowed(t, p, want, false)
+	input := decision(Collect, 0, '1')
+	once := approve(t, p, input)
+	receive := Access{Grant: once.ID, Action: Collect, Source: "example", Collection: "sample"}
+	allowed(t, p, receive, true)
+	allowed(t, p, receive, false)
+	if r, newDecision, err := p.Decide(t.Context(), input); err != nil || newDecision || r != once {
+		t.Fatal("重交重复授予临时采集")
+	}
+	allowed(t, p, receive, false)
+	allowed(t, p, want, false)
+	save := decision(Store, 1, '2')
+	persisted := approve(t, p, save)
+	save.Records[0] = variant
+	allowed(t, p, want, false)
+	bound := Access{Grant: persisted.ID, Action: Store, Source: "example", Collection: "sample", Record: sample}
+	allowed(t, p, bound, true)
+	for _, change := range []func(*Access){
+		func(a *Access) { a.Action = Read }, func(a *Access) { a.Action = "send" }, func(a *Access) { a.Grant = "" }, func(a *Access) { a.Grant = once.ID },
+		func(a *Access) { a.Source = "other" }, func(a *Access) { a.Collection = "other" }, func(a *Access) { a.Record = variant },
+	} {
+		bad := bound
+		change(&bad)
+		allowed(t, p, bad, false)
+	}
+	read := approve(t, p, decision(Read, 2, '3'))
+	allowed(t, p, want, true)
+	want.Record = variant
+	allowed(t, p, want, false)
+	want.Record = sample
+	approve(t, p, LocalCommand{RequestKey: strings.Repeat("4", 32), Action: Revoke, ExpectedRevision: 3, Grant: read.ID})
+	allowed(t, p, want, false)
+	allowed(t, p, bound, true)
+}
+
+func TestRetryAfterRevocationAndRestart(t *testing.T) {
+	dir := t.TempDir()
+	c := decision(Store, 0, 'a')
+	var original Receipt
+	var single Access
+	t.Run("原进程", func(t *testing.T) {
+		p := accessPolicy(t, dir)
+		original = approve(t, p, c)
+		single = Access{Action: Collect, Source: "example", Collection: "sample", Grant: approve(t, p, decision(Collect, 1, 'd')).ID}
+		approve(t, p, LocalCommand{RequestKey: strings.Repeat("b", 32), Action: Revoke, ExpectedRevision: 2, Grant: original.ID})
+	})
+	p := accessPolicy(t, dir)
+	allowed(t, p, single, false)
+	old, newDecision, err := p.Decide(t.Context(), c)
+	if err != nil || newDecision || old.ID != original.ID || !old.Revoked || old.Revision != 1 || old.Current != 3 {
+		t.Fatal("重启后重交恢复了旧许可", err)
+	}
+	frozen := Access{Grant: original.ID, Action: Store, Source: "example", Collection: "sample", Record: sample}
+	allowed(t, p, frozen, false)
+	for _, bad := range []LocalCommand{decision(Read, 0, 'a'), decision(Store, 1, 'a'), decision(Store, 0, 'c')} {
+		if _, _, err := p.Decide(t.Context(), bad); !errors.Is(err, ErrConflict) {
+			t.Fatal("未拒绝过期修订或同键异参", err)
+		}
+	}
+	next := approve(t, p, decision(Store, 3, 'e'))
+	allowed(t, p, frozen, false)
+	frozen.Grant = next.ID
+	allowed(t, p, frozen, true)
+}
+
+func TestLocalDecisionsRejected(t *testing.T) {
+	p := accessPolicy(t, t.TempDir())
+	for _, change := range []func(*LocalCommand){
+		func(c *LocalCommand) { c.Action = "outside" },
+		func(c *LocalCommand) { c.Action = Collect },
+		func(c *LocalCommand) { c.Source = "unknown" },
+		func(c *LocalCommand) { c.Collection = "" }, func(c *LocalCommand) { c.RequestKey = "bad" },
+		func(c *LocalCommand) { c.Records = nil }, func(c *LocalCommand) { c.Records = []string{sample, sample} },
+		func(c *LocalCommand) { c.Records = []string{"正文"} }, func(c *LocalCommand) { c.Grant = "arbitrary" },
+	} {
+		c := decision(Store, 0, '1')
+		change(&c)
+		if got, fresh, err := p.Decide(t.Context(), c); !errors.Is(err, ErrDenied) || fresh || got.ID != "" {
+			t.Fatal("接受了无依据的授权", err)
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, _, err := p.Decide(ctx, decision(Store, 0, '1')); !errors.Is(err, context.Canceled) {
+		t.Fatal("请求断开仍生效")
+	}
+	if rev, err := p.Revision(); err != nil || rev != 0 {
+		t.Fatal("拒绝更改了策略")
+	}
+}
+
+func TestConcurrentLocalDecisions(t *testing.T) {
+	p := accessPolicy(t, t.TempDir())
+	var accepted atomic.Int32
+	var wg sync.WaitGroup
+	for i := range 12 {
+		wg.Go(func() {
+			c := decision(Store, 0, byte('1'+i%2))
+			_, applied, err := p.Decide(t.Context(), c)
+			if err != nil && !errors.Is(err, ErrConflict) {
+				t.Error("未按当前修订排序", err)
+			}
+			if applied {
+				accepted.Add(1)
+			}
+		})
+	}
+	wg.Wait()
+	if rev, err := p.Revision(); err != nil || rev != 1 || accepted.Load() != 1 {
+		t.Fatal("并发决定未严格去重")
+	}
+}
+
+func TestBrokenLocalPermissionsFailClosed(t *testing.T) {
+	dir := t.TempDir()
+	p := accessPolicy(t, dir)
+	r := approve(t, p, decision(Store, 0, '1'))
+	approve(t, p, LocalCommand{Action: Revoke, RequestKey: strings.Repeat("2", 32), ExpectedRevision: 1, Grant: r.ID})
+	if err := os.WriteFile(filepath.Join(dir, "private", "policy", "local", "0.json"), []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Revision(); !errors.Is(err, ErrUnverified) {
+		t.Fatal("误读旧许可")
+	}
+	if f, err := p.Acquire(t.Context(), Access{Action: Store, Grant: r.ID, Source: "example", Collection: "sample", Record: sample}); f != nil || !errors.Is(err, ErrUnverified) {
+		t.Fatal("损坏后仍可保存")
+	}
+	if _, _, err := p.Decide(t.Context(), decision(Store, 0, '3')); !errors.Is(err, ErrUnverified) {
+		t.Fatal("覆盖了损坏证据")
+	}
+}
+
+func TestTemporaryGrantExpires(t *testing.T) {
+	p := accessPolicy(t, t.TempDir())
+	now := time.Now()
+	p.now = func() time.Time { return now }
+	r := approve(t, p, decision(Collect, 0, '1'))
+	now = now.Add(15 * time.Minute)
+	allowed(t, p, Access{Grant: r.ID, Action: Collect, Source: "example", Collection: "sample"}, false)
+}
+
+func TestLocalCommitAndRevocation(t *testing.T) {
+	p := accessPolicy(t, t.TempDir())
+	read1 := approve(t, p, decision(Read, 0, '1'))
+	read2 := approve(t, p, decision(Read, 1, '2'))
+	want := Access{Source: "example", Collection: "sample", Action: Read, Record: sample}
+	release, err := p.Acquire(t.Context(), want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 权限检查与实际交付之间，撤销不能先完成。释放后下一次访问应拒绝，不能回退到 read1。
+	if p.mu.TryLock() {
+		p.mu.Unlock()
+		t.Fatal("交付前已松开授权锁")
+	}
+	returned := make(chan error, 1)
+	revoke := LocalCommand{RequestKey: strings.Repeat("3", 32), ExpectedRevision: 2, Action: Revoke, Grant: read2.ID}
+	go func() { _, _, err := p.Decide(t.Context(), revoke); returned <- err }()
+	release()
+	if err := <-returned; err != nil {
+		t.Fatal(err)
+	}
+	allowed(t, p, want, false)
+	want.Grant = read1.ID
+	allowed(t, p, want, false)
+	if r, applied, err := p.Decide(t.Context(), revoke); err != nil || applied || r.Revision != 3 {
+		t.Fatal("重交撤销重复生效")
+	}
+	revoke.ExpectedRevision = 3
+	revoke.RequestKey = strings.Repeat("4", 32)
+	if _, _, err := p.Decide(t.Context(), revoke); !errors.Is(err, ErrDenied) {
+		t.Fatal("重复撤销被当成新授权")
+	}
+}

@@ -1,0 +1,326 @@
+// Package policy 根据当前本机主体的决定核对操作权限，不从任务、配置或正文猜测授权。
+package policy
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json/v2"
+	"errors"
+	"os"
+	"regexp"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/Yhltmxh/Zhinian/internal/local"
+)
+
+// ErrDenied 表示没有对应操作、来源和内容的有效授权。
+var ErrDenied = errors.New("当前操作未获授权")
+
+// ErrConflict 表示决定键重用但参数不一致，或依据了旧修订。
+var ErrConflict = errors.New("授权记录已变化")
+
+// ErrUnverified 表示授权存储不能可靠读取或更新，不能据旧许可继续。
+var ErrUnverified = errors.New("暂时无法核实授权记录")
+
+// Policy 由本机实例持有，撤销与最后一次权限检查共用同一个入口。
+type Policy struct {
+	data    *local.Data
+	mu      sync.Mutex
+	now     func() time.Time
+	collect map[string]time.Time
+}
+
+// New 只绑定当前数据根，不创建默认授权。
+func New(data *local.Data) *Policy {
+	return &Policy{data: data, now: time.Now, collect: make(map[string]time.Time)}
+}
+
+// Action 是已实现的本地用途。未知动作一律拒绝。
+type Action string
+
+const (
+	// Collect 只允许接收一次临时输入。
+	Collect Action = "collect"
+	// Store 只允许保存选定的本地原文。
+	Store Action = "store"
+	// Read 仅供当前用户在本机浏览对应的原文版本。
+	Read Action = "read"
+	// Revoke 使一个已有决定失效，不恢复更早的决定。
+	Revoke Action = "revoke"
+)
+
+// LocalCommand 是当前本机用户的一次决定。由业务层从已核对的选择构造，不接受正文。
+type LocalCommand struct {
+	// RequestKey 每个决定使用独立的 32 位小写十六进制值，重交时原样保留。
+	RequestKey string `json:"requestKey"`
+	// ExpectedRevision 是操作前看到的策略修订，尚无决定时为 0。
+	ExpectedRevision uint64 `json:"expectedRevision"`
+	// Action 只允许一个用途，保存不含读取或外发。
+	Action Action `json:"action"`
+	// Source 指向当前支持的来源。撤销时不传。
+	Source string `json:"source,omitzero"`
+	// Collection 用稳定本地集合标识排除跨账号复用。撤销时不传。
+	Collection string `json:"collection,omitzero"`
+	// Records 是本次选定原文版本的摘要，采集与撤销时为空。
+	Records []string `json:"records,omitzero"`
+	// Grant 仅在撤销时给出要停止的原授权 ID。
+	Grant string `json:"grant,omitzero"`
+}
+
+// Receipt 返回决定在本机的身份和当前有效性，不包含原始命令。
+type Receipt struct {
+	// ID 为原决定标识，不能用它代替权限核对。
+	ID string `json:"id"`
+	// Revision 是当初生效时的修订，重交不变。
+	Revision uint64 `json:"revision"`
+	// Current 是返回时的最新策略修订。
+	Current uint64 `json:"current"`
+	// Revoked 为真表示此决定已被撤销，重交不会恢复。
+	Revoked bool `json:"revoked"`
+}
+
+// Access 由执行者在接收、读取或落盘前从实际对象构造。
+type Access struct {
+	// Grant 绑定本次冻结的许可。仅本地浏览按当前读权取用，可以为空。
+	Grant string
+	// Action 确定用途，不能用存储授权核对阅读。
+	Action Action
+	// Source 来自已核对的来源身份。
+	Source string
+	// Collection 指向当时的本地集合，不能使用可改的标题。
+	Collection string
+	// Record 是本次操作内容的摘要，接收前为空。
+	Record string
+}
+
+type entry struct {
+	// Command 只保留授权所需的来源、版本指纹和请求条件。
+	Command LocalCommand `json:"command"`
+	// Hash 是完整命令摘要，不以相同目标代替同一决定。
+	Hash string `json:"hash"`
+	// Time 是决定生效的 UTC 时刻，不用于排列先后。
+	Time time.Time `json:"time"`
+}
+
+type decisions struct {
+	// Schema 未知时拒绝读取和续写。
+	Schema int `json:"schema"`
+	// Entries 按修订顺序保存。撤销也作为独立决定保留。
+	Entries []entry `json:"entries"`
+}
+
+var keyPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
+var versionPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+func sum(b []byte) string {
+	digest := sha256.Sum256(b)
+	return hex.EncodeToString(digest[:])
+}
+
+func grantID(key string) string { return "G" + sum([]byte("local\x00"+key)) }
+
+func (c LocalCommand) hash() string {
+	b, err := json.Marshal(c)
+	if err != nil {
+		return ""
+	}
+	return sum(b)
+}
+
+func (c LocalCommand) valid() bool {
+	if !keyPattern.MatchString(c.RequestKey) {
+		return false
+	}
+	if c.Action == Revoke {
+		return c.Source == "" && c.Collection == "" && len(c.Records) == 0 && c.Grant != ""
+	}
+	if c.Source != "example" || c.Collection != "sample" || c.Grant != "" {
+		return false
+	}
+	if c.Action == Collect {
+		return len(c.Records) == 0
+	}
+	if (c.Action != Store && c.Action != Read) || len(c.Records) == 0 || len(c.Records) > 1000 {
+		return false
+	}
+	seen := make(map[string]bool, len(c.Records))
+	for _, item := range c.Records {
+		if !versionPattern.MatchString(item) || seen[item] {
+			return false
+		}
+		seen[item] = true
+	}
+	return true
+}
+
+// 有效性按决定顺序计算。撤销目标必须真实存在且未撤销，不能撤销一条撤销来复活授权。
+func (d decisions) revoked(id string) bool {
+	for _, e := range d.Entries {
+		if e.Command.Action == Revoke && e.Command.Grant == id {
+			return true
+		}
+	}
+	return false
+}
+
+func (d decisions) canRevoke(id string) bool {
+	for _, e := range d.Entries {
+		if grantID(e.Command.RequestKey) == id {
+			return e.Command.Action != Revoke && !d.revoked(id)
+		}
+	}
+	return false
+}
+
+// 在短锁内从最新一代重新核对所有决定。损坏时不能回退到撤销前的一代。
+func (p *Policy) load() (decisions, error) {
+	snapshot, err := p.data.ReadSnapshot("policy", "local")
+	if errors.Is(err, os.ErrNotExist) {
+		return decisions{Schema: 1}, nil
+	}
+	var d decisions
+	if err != nil || json.Unmarshal(snapshot.Body, &d, json.RejectUnknownMembers(true)) != nil || d.Schema != 1 || uint64(len(d.Entries)) != snapshot.Revision {
+		return decisions{}, ErrUnverified
+	}
+	active := make(map[string]bool, len(d.Entries))
+	for i, e := range d.Entries {
+		c := e.Command
+		id := grantID(c.RequestKey)
+		if _, exists := active[id]; exists || c.ExpectedRevision != uint64(i) || e.Time.IsZero() || !c.valid() || e.Hash == "" || e.Hash != c.hash() {
+			return decisions{}, ErrUnverified
+		}
+		if c.Action == Revoke {
+			if !active[c.Grant] {
+				return decisions{}, ErrUnverified
+			}
+			active[c.Grant] = false
+		}
+		active[id] = c.Action != Revoke
+	}
+	return d, nil
+}
+
+// Revision 返回已核实的当前修订，初始为零。读取失败不可当作空白策略。
+func (p *Policy) Revision() (uint64, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	d, err := p.load()
+	return uint64(len(d.Entries)), err
+}
+
+// Decide 将本机决定、修订与去重回执同时持久化。布尔值只在本次新决定落盘时为真。
+// 重交原键原参返回原修订与最新撤销状态，改参或旧修订冲突。保存不明时须原键核对。
+func (p *Policy) Decide(ctx context.Context, c LocalCommand) (Receipt, bool, error) {
+	c.Records = slices.Clone(c.Records)
+	if len(c.Records) == 0 {
+		c.Records = nil
+	}
+	if !keyPattern.MatchString(c.RequestKey) {
+		return Receipt{}, false, ErrDenied
+	}
+	hash := c.hash()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return Receipt{}, false, err
+	}
+	d, err := p.load()
+	if err != nil {
+		return Receipt{}, false, err
+	}
+	rev := uint64(len(d.Entries))
+	id := grantID(c.RequestKey)
+	for i, e := range d.Entries {
+		if e.Command.RequestKey != c.RequestKey {
+			continue
+		}
+		if e.Hash != hash {
+			return Receipt{}, false, ErrConflict
+		}
+		return Receipt{ID: id, Revision: uint64(i) + 1, Current: rev, Revoked: d.revoked(id)}, false, nil
+	}
+	if rev != c.ExpectedRevision {
+		return Receipt{}, false, ErrConflict
+	}
+	if hash == "" || !c.valid() || (c.Action == Revoke && !d.canRevoke(c.Grant)) {
+		return Receipt{}, false, ErrDenied
+	}
+	now := p.now()
+	d.Entries = append(d.Entries, entry{Command: c, Hash: hash, Time: now.UTC()})
+	b, err := json.Marshal(d)
+	if err != nil {
+		return Receipt{}, false, ErrUnverified
+	}
+	if err := ctx.Err(); err != nil {
+		return Receipt{}, false, err
+	}
+	if _, err := p.data.SaveSnapshot("policy", "local", rev, b); err != nil {
+		return Receipt{}, false, ErrUnverified
+	}
+	if c.Action == Collect {
+		// 临时接收许可不从磁盘恢复，丢失或过期时需用户重新决定。
+		for k, end := range p.collect {
+			if !now.Before(end) {
+				delete(p.collect, k)
+			}
+		}
+		p.collect[id] = now.Add(15 * time.Minute)
+	}
+	if c.Action == Revoke {
+		delete(p.collect, c.Grant)
+	}
+	return Receipt{ID: id, Revision: rev + 1, Current: rev + 1}, true, nil
+}
+
+// Acquire 核实当前用途与实际版本。成功时由执行者在受控的读取或提交后立即调用返回的释放函数。
+// 持有期间撤销不能越过该步骤，不等待用户、整次上传或慢解析。一次采集在准许接收时即消费。
+func (p *Policy) Acquire(ctx context.Context, want Access) (func(), error) {
+	p.mu.Lock()
+	if err := p.authorize(ctx, want); err != nil {
+		p.mu.Unlock()
+		return nil, err
+	}
+	return p.mu.Unlock, nil
+}
+
+func (p *Policy) authorize(ctx context.Context, want Access) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	d, err := p.load()
+	if err != nil {
+		return err
+	}
+	for _, e := range slices.Backward(d.Entries) {
+		c := e.Command
+		if c.Action == Revoke || c.Action != want.Action || c.Source != want.Source || c.Collection != want.Collection {
+			continue
+		}
+		id := grantID(c.RequestKey)
+		if want.Action == Collect {
+			if id != want.Grant {
+				continue
+			}
+			if want.Record != "" || !p.now().Before(p.collect[id]) || d.revoked(id) {
+				return ErrDenied
+			}
+			delete(p.collect, id)
+			return nil
+		}
+		if !slices.Contains(c.Records, want.Record) {
+			continue
+		}
+		if want.Action == Store && id != want.Grant {
+			continue
+		}
+		// 浏览按对应版本的最近决定，不能因撤销新决定而回退到更早的读权。
+		if (want.Grant != "" && want.Grant != id) || d.revoked(id) {
+			return ErrDenied
+		}
+		return nil
+	}
+	return ErrDenied
+}
