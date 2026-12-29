@@ -1,0 +1,248 @@
+package app
+
+import (
+	"context"
+	"crypto/sha256"
+	_ "embed"
+	"encoding/hex"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
+	"errors"
+	"os"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Yhltmxh/Zhinian/internal/local"
+)
+
+// ErrConflict 表示重用命令键却更改了参数，或操作所依据的修订已过时。
+var ErrConflict = errors.New("命令与现有记录冲突，请重新查看")
+
+// ErrInvalid 表示命令格式不合法，未开始执行。
+var ErrInvalid = errors.New("请核对提交内容")
+
+// ErrIsolated 表示签收或进度无法核实。原件仍在，不能按旧进度续办。
+var ErrIsolated = errors.New("任务记录需要核对，已停止处理")
+
+// ErrNotFound 用于不存在或不合法的任务 ID，不回显调用者提交的值。
+var ErrNotFound = errors.New("找不到此任务")
+
+// App 由进程持有。配对页面和本地调用者共享一个任务入口与提交锁。
+type App struct {
+	data *local.Data
+	mu   sync.Mutex
+}
+
+// New 在已独占的数据目录上装配当前用户的业务入口。目录由启动方管理。
+func New(data *local.Data) *App { return &App{data: data} }
+
+// DemoCommand 提交内嵌的三条演示记录。入口不接收任意正文，也不接触两库。
+type DemoCommand struct {
+	// RequestKey 是用户此次决定生成的 32 位小写十六进制值，重交沿用。
+	RequestKey string `json:"requestKey"`
+	// Slow 为真时放慢演示，便于关页后核对后台进度。默认不延时。
+	Slow bool `json:"slow"`
+}
+
+// Item 对应一条输入，顺序与签收时一致。
+type Item struct {
+	// Outcome 初始 pending，完成后只呈现本项实际结果。
+	Outcome string `json:"outcome"`
+	// Reason 是安全的原因码。尚无原因时为空串，不能装入原文或系统错误。
+	Reason string `json:"reason"`
+}
+
+// Job 是可公开给已配对当前用户的任务快照。查询或修改副本不影响执行。
+type Job struct {
+	// ID 来自当前主体及命令键，重连时只用它查询。
+	ID string `json:"id"`
+	// Revision 是持久化修订，从 1 开始。响应乱序时以修订较大者为准。
+	Revision uint64 `json:"revision"`
+	// Kind 为 demo 时仅表示合成预检。
+	Kind string `json:"kind"`
+	// State 初次签收为 queued，与各项的实际结果分开显示。
+	State string `json:"state"`
+	// Created 是首次持久签收时刻，以 UTC 表示。
+	Created time.Time `json:"created"`
+	// Updated 是最后一次落盘时刻，仅用于展示与排序。
+	Updated time.Time `json:"updated"`
+	// Items 是签收清单的有序进度，不包含命令键或输入正文。
+	Items []Item `json:"items"`
+}
+
+// JobList 是当前数据根的任务清单，按签收时间倒序。
+type JobList struct {
+	// Jobs 只含可核对的记录，无任务时返回空数组。
+	Jobs []Job `json:"jobs"`
+	// Isolated 是无法确认身份或进度的任务数。不能据旧代恢复这些任务。
+	Isolated int `json:"isolated"`
+}
+
+type jobRecord struct {
+	// Schema 约束任务内部字段，独立于文件封装版本。只认 1。
+	Schema int `json:"schema"`
+	// RequestKey 与本机单一主体一起决定 ID，不能按会话令牌去重。
+	RequestKey string `json:"requestKey"`
+	// Hash 固定任务类别、参数和签收时的输入，不含执行进度。
+	Hash string `json:"hash"`
+	// Kind 是执行入口。未知种类保留原件，不派发。
+	Kind string `json:"kind"`
+	// Input 是本任务冻结的原始 JSON，续办时不可从新页面补填。
+	Input jsontext.Value `json:"input"`
+	// Slow 固定首次签收时的演示速度。
+	Slow bool `json:"slow"`
+	// Created 只在接单时设置，重启不改变先后顺序。
+	Created time.Time `json:"created"`
+	// State 与 Items 同代提交，不能分别回退。
+	State string `json:"state"`
+	// Items 的顺序及长度与本次输入绑定。
+	Items []Item `json:"items"`
+}
+
+var commandKey = regexp.MustCompile(`^[0-9a-f]{32}$`)
+var jobName = regexp.MustCompile(`^J[0-9a-f]{64}$`)
+
+//go:embed testdata/example.json
+var demoFixture jsontext.Value
+
+func checksum(b []byte) string {
+	value := sha256.Sum256(b)
+	return hex.EncodeToString(value[:])
+}
+
+func jobID(key string) string {
+	// A 只有当前本机用户。不同配对会话落在同一命名空间，断连不会变成第二次接单。
+	return "J" + checksum([]byte("local\x00"+key))
+}
+
+func (r jobRecord) fingerprint() string {
+	mode := "normal"
+	if r.Slow {
+		mode = "slow"
+	}
+	return checksum([]byte(r.Kind + "\x00" + mode + "\x00" + string(r.Input)))
+}
+
+func (r jobRecord) view(s local.Snapshot) Job {
+	return Job{ID: jobID(r.RequestKey), Revision: s.Revision, Kind: r.Kind, State: r.State,
+		Created: r.Created, Updated: s.Updated, Items: slices.Clone(r.Items)}
+}
+
+func (r jobRecord) valid(id string) bool {
+	if r.Schema != 1 || !commandKey.MatchString(r.RequestKey) || id != jobID(r.RequestKey) ||
+		r.Created.IsZero() || r.Kind != "demo" || r.Hash != r.fingerprint() || len(r.Items) != 3 || r.State != "queued" {
+		return false
+	}
+	var messages []jsontext.Value
+	if json.Unmarshal(r.Input, &messages) != nil || len(messages) != len(r.Items) {
+		return false
+	}
+	for _, item := range r.Items {
+		if item.Outcome != "pending" || item.Reason != "" {
+			return false
+		}
+	}
+	return true
+}
+
+// load 每次从已核对的记录重新派生对外视图。异常不得按“新任务”处理。
+func (a *App) load(id string) (jobRecord, Job, error) {
+	if !jobName.MatchString(id) {
+		return jobRecord{}, Job{}, ErrNotFound
+	}
+	s, err := a.data.ReadSnapshot("tasks", id)
+	if errors.Is(err, os.ErrNotExist) {
+		return jobRecord{}, Job{}, ErrNotFound
+	}
+	var r jobRecord
+	if err != nil || json.Unmarshal(s.Body, &r, json.RejectUnknownMembers(true)) != nil || !r.valid(id) {
+		return jobRecord{}, Job{}, ErrIsolated
+	}
+	return r, r.view(s), nil
+}
+
+func (a *App) save(r jobRecord, revision uint64) (Job, error) {
+	b, err := json.Marshal(r)
+	if err != nil {
+		return Job{}, err
+	}
+	s, err := a.data.SaveSnapshot("tasks", jobID(r.RequestKey), revision, b)
+	if errors.Is(err, local.ErrRevision) {
+		return Job{}, ErrConflict
+	}
+	if err != nil {
+		return Job{}, err
+	}
+	return r.view(s), nil
+}
+
+// Submit 在请求仍有效时尝试签收演示预检。返回 ID 前输入、键、摘要和进度已一起落盘。
+// 同一决定重交返回当前快照。保存结果不明时先查任务，不能另起新键自动重交。
+func (a *App) Submit(ctx context.Context, cmd DemoCommand) (Job, error) {
+	if !commandKey.MatchString(cmd.RequestKey) {
+		return Job{}, ErrInvalid
+	}
+	input, err := json.Marshal([]jsontext.Value{demoFixture, demoFixture, jsontext.Value(`{"title":"缺少消息的合成记录"}`)})
+	if err != nil {
+		return Job{}, err
+	}
+	r := jobRecord{Schema: 1, RequestKey: cmd.RequestKey, Kind: "demo", Input: input, Slow: cmd.Slow, State: "queued"}
+	r.Hash = r.fingerprint()
+	for range 3 {
+		r.Items = append(r.Items, Item{Outcome: "pending"})
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return Job{}, err
+	}
+	old, job, err := a.load(jobID(cmd.RequestKey))
+	if err == nil {
+		if old.Hash != r.Hash {
+			return Job{}, ErrConflict
+		}
+		return job, nil
+	}
+	if !errors.Is(err, ErrNotFound) {
+		return Job{}, err
+	}
+	// 开始提交后，断连只能使响应丢失，不能撤回已经落盘的签收。
+	if err := ctx.Err(); err != nil {
+		return Job{}, err
+	}
+	r.Created = time.Now().UTC()
+	return a.save(r, 0)
+}
+
+// GetJob 按 ID 查询，不推动任务或重复提交。损坏项只返回隔离提示。
+func (a *App) GetJob(id string) (Job, error) {
+	_, j, err := a.load(id)
+	return j, err
+}
+
+// Jobs 从持久签收重建清单，断连、重启和进程内通知丢失时仍可查询。
+func (a *App) Jobs() (JobList, error) {
+	ids, err := a.data.SnapshotIDs("tasks")
+	if err != nil {
+		return JobList{}, err
+	}
+	var list JobList
+	for _, id := range ids {
+		j, err := a.GetJob(id)
+		if err != nil {
+			list.Isolated++
+			continue
+		}
+		list.Jobs = append(list.Jobs, j)
+	}
+	slices.SortFunc(list.Jobs, func(a, b Job) int {
+		if order := b.Created.Compare(a.Created); order != 0 {
+			return order
+		}
+		return strings.Compare(a.ID, b.ID)
+	})
+	return list, nil
+}
