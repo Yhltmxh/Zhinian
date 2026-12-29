@@ -52,7 +52,18 @@ func Inspect(ctx context.Context, source io.Reader, number int) (Report, error) 
 	limited := &io.LimitedReader{R: checkedReader{ctx, source}, N: MaxUpload + 1}
 	input := bufio.NewReader(limited)
 	batch := inspection{ctx: ctx, collection: collection}
-	err = batch.readJSON(input, 1)
+	prefix, err := input.Peek(4)
+	if err != nil && err != io.EOF {
+		if ctx.Err() != nil {
+			return Report{}, ctx.Err()
+		}
+		return Report{}, ErrFormat
+	}
+	if isZip(prefix) {
+		err = batch.readZIP(input)
+	} else {
+		err = batch.readJSON(input, 1)
+	}
 	switch {
 	case ctx.Err() != nil:
 		return Report{}, ctx.Err()

@@ -55,3 +55,21 @@ func TestInspectionFailsClosed(t *testing.T) {
 		t.Fatal("未选集合获准")
 	}
 }
+
+func FuzzInspect(f *testing.F) {
+	for _, seed := range []string{linear, "[" + linear + "]", "[]", "\xff", "PK\x03\x04", `[{"x":"y"}]`} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, s string) {
+		if len(s) > 1<<16 {
+			return
+		}
+		r, err := Inspect(t.Context(), strings.NewReader(s), 1)
+		if err != nil && (!reflect.DeepEqual(r, Report{}) || err != ErrLimit && err != ErrFormat && !errors.Is(err, context.DeadlineExceeded)) {
+			t.Fatal("错误包含来源或交出部分记录")
+		}
+		if err == nil && (len(r.Inputs)+r.Invalid+r.Unrecognized+r.Unsupported+r.Unmatched == 0 || len(r.Inputs) > 1000) {
+			t.Fatal("条数越界")
+		}
+	})
+}
