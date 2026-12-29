@@ -34,7 +34,7 @@ interface RecordProps {
   /** 发出任何命令后等待新查询。 */
   pending: boolean;
   /** 只撤销这一份的决定，不移除已有成品。 */
-  revoke: (grant: string) => void;
+  revoke: (grant: string, id: string) => void;
 }
 
 function result(
@@ -119,7 +119,7 @@ function result(
           <button
             className="stop"
             disabled={pending}
-            onClick={() => revoke(j.grant)}
+            onClick={() => revoke(j.grant, j.id)}
           >
             撤销本次备份
           </button>

@@ -43,6 +43,12 @@ type BackupPermit struct {
 	RequestKey string
 }
 
+// MatchesIdentity 只判断私有回执上的编号是否属于该身份下的原请求，不能代替当前判权。
+func (b BackupPermit) MatchesIdentity(identity string) bool {
+	return versionPattern.MatchString(identity) && keyPattern.MatchString(b.RequestKey) &&
+		(decisions{Namespace: identity}).grantID(b.RequestKey) == b.Grant
+}
+
 // 只认当前最后一条决定。即使范围完全相同，撤销重授也不能复用上一次批准。
 func (p *Policy) checkBackup(ctx context.Context, permit BackupPermit) (decisions, error) {
 	if err := ctx.Err(); err != nil {

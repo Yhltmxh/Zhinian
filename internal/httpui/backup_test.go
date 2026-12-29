@@ -69,5 +69,16 @@ func TestPairedBackupRequiresExplicitScope(t *testing.T) {
 	if !strings.Contains(archiveAPI(t, s, token, "imports/examples", basis(t, s, token, "4"), 409, nil), "backup_busy") {
 		t.Fatal("未说明暂停预检的原因")
 	}
-	archiveAPI(t, s, token, "permissions/revoke", app.RevokeCommand{Decision: basis(t, s, token, "5"), Grant: j.Grant}, 200, nil)
+	revoke := app.RevokeCommand{Decision: basis(t, s, token, "5"), Grant: p.Vault.Grant, Backup: j.ID}
+	archiveAPI(t, s, token, "permissions/revoke", revoke, 409, nil)
+	revoke.Grant = j.Grant
+	revoke.Backup = "B" + strings.Repeat("0", 64)
+	archiveAPI(t, s, token, "permissions/revoke", revoke, 409, nil)
+	revoke.Backup = j.ID
+	archiveAPI(t, s, token, "permissions/revoke", revoke, 200, nil)
+	archiveAPI(t, s, token, "permissions/revoke", revoke, 200, nil)
+	archiveAPI(t, s, token, "backups", nil, 200, &p)
+	if p.Vault.Grant == "" {
+		t.Fatal("撤销备份误伤目录读权")
+	}
 }

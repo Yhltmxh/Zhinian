@@ -34,6 +34,8 @@ type RevokeCommand struct {
 	Decision
 	// Grant 由后台授权清单给出。
 	Grant string `json:"grant"`
+	// Backup 仅从备份任务撤销时给出，限定许可所属签收号。
+	Backup string `json:"backup,omitzero"`
 }
 
 // Option 是本次临时输入中可确认的一项，不包含正文和上游键。
@@ -158,6 +160,16 @@ func (a *App) Revoke(ctx context.Context, cmd RevokeCommand) (policy.Receipt, er
 	}
 	if !commandKey.MatchString(cmd.RequestKey) || cmd.Grant == "" {
 		return policy.Receipt{}, ErrInvalid
+	}
+	if cmd.Backup != "" {
+		// 任务面板的撤销必须限定到这一份备份，迟到或串位的回执不能撤掉目录阅读。
+		if len(cmd.Backup) != 65 || cmd.Backup[0] != 'B' || !digestID.MatchString(cmd.Backup[1:]) {
+			return policy.Receipt{}, ErrInvalid
+		}
+		r, _, err := a.readBackup(cmd.Backup)
+		if err != nil || r.Grant != cmd.Grant || r.Command.ExpectedIdentity != cmd.ExpectedIdentity {
+			return policy.Receipt{}, ErrConflict
+		}
 	}
 	c := cmd.command(policy.Revoke)
 	c.Grant = cmd.Grant

@@ -103,6 +103,8 @@ test("本次目标、库选择和权限修订都要能核对", () => {
     { vault: { ...vault, grant: queued.grant } },
     { isolated: -1 },
     { jobs: [verified, failed] },
+    { jobs: [{ ...queued, grant }] },
+    { jobs: [queued, { ...queued, id: "B" + identity }] },
     { jobs: null },
   ]) {
     assert.throws(() => backupPanel({ ...panel, ...patch }, status));

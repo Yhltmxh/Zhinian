@@ -212,3 +212,19 @@ func TestFirstBackupSaveUncertainStopsNewBackups(t *testing.T) {
 		t.Fatal("触碰备份目标")
 	}
 }
+
+func TestBackupRecordBoundToPermission(t *testing.T) {
+	a := openBackupApp(t, t.TempDir(), t.TempDir(), t.TempDir())
+	defer closeApp(t, a)
+	defer a.Stop()
+	c := chooseBackup(t, a, "1", "2")
+	j := backupOnce(t, a, c)
+	r, _, err := a.readBackup(j.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Grant = panelForTest(t, a).Vault.Grant
+	if r.valid(j.ID, j.Revision) {
+		t.Fatal("持久签收接受了别的许可编号")
+	}
+}

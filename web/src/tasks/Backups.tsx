@@ -123,9 +123,9 @@ export function Backups({ token, expire, backup, setBackup }: BackupProps) {
       },
     );
   }
-  function revoke(grant: string) {
+  function revoke(grant: string, id: string) {
     if (!panel) return;
-    const cmd = { ...decide(panel.head, "revoke", grant), grant };
+    const cmd = { ...decide(panel.head, "revoke", grant), grant, backup: id };
     setMessage("");
     setWarning("");
     action.submit(

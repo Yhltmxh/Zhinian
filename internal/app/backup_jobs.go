@@ -149,7 +149,7 @@ func (s BackupSummary) valid(scope policy.BackupScope, size int64) bool {
 // 封存修订既用于最后交接也用于强停核对。不能靠单独的状态码认定文件已经发布。
 func (r backupRecord) valid(id string, rev uint64) bool {
 	c, s, p := r.Command, r.Scope, r.Stamp
-	if r.Schema != 1 || !c.valid() || c.id() != id || r.Created.IsZero() || !grantName.MatchString(r.Grant) || s.Target != c.Target ||
+	if r.Schema != 1 || !c.valid() || c.id() != id || r.Created.IsZero() || !r.permit().MatchesIdentity(c.ExpectedIdentity) || s.Target != c.Target ||
 		s.Vault != "" && !digestID.MatchString(s.Vault) || s.Sources != "" && !digestID.MatchString(s.Sources) ||
 		directoryID("vault", c.ExpectedIdentity, s.Vault) != c.Vault || directoryID("sources", c.ExpectedIdentity, s.Sources) != c.Sources ||
 		s.Attachments != c.Attachments || s.History != c.History {

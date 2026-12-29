@@ -216,6 +216,13 @@ export function backupPanel(value: unknown, status: Permissions) {
     return invalid();
   const jobs = value.jobs.map(backupJob);
   if (new Set(jobs.map((j) => j.id)).size !== jobs.length) return invalid();
+  // 单次许可只能对应同一份回执，不能把目录阅读或其他用途误送给撤销入口。
+  const used = new Set(status.grants.map((g) => g.id));
+  for (const j of jobs) {
+    if (!("grant" in j)) continue;
+    if (used.has(j.grant)) return invalid();
+    used.add(j.grant);
+  }
   return {
     head: status.head,
     vault,
