@@ -16,6 +16,8 @@ type author struct {
 }
 
 type message struct {
+	// Attachments 与 metadata 内的附件声明同样处理。
+	Attachments []jsontext.Value `json:"attachments"`
 	// ID 是原消息的上游键，与外层节点标识分开。
 	ID string `json:"id"`
 	// Created 缺失时不能补会话开始或导入时刻。
@@ -34,6 +36,8 @@ type metadata struct {
 }
 
 type content struct {
+	// Attachments 即使有纯文本段，也不能丢掉其余材料。
+	Attachments []jsontext.Value `json:"attachments"`
 	// Kind 是来源声明的内容结构。
 	Kind string `json:"content_type"`
 	// Parts 暂只接受单段纯文本。
@@ -50,7 +54,7 @@ func readMessage(raw jsontext.Value) (archive.Message, issue) {
 	if strings.TrimSpace(m.ID) == "" {
 		return archive.Message{}, unmatched
 	}
-	if len(m.Metadata.Attachments) > 0 {
+	if len(m.Metadata.Attachments) > 0 || len(m.Attachments) > 0 || len(m.Content.Attachments) > 0 {
 		return archive.Message{}, unsupported
 	}
 	at, ok := when(m.Created)

@@ -21,6 +21,8 @@ const (
 )
 
 type conversation struct {
+	// Attachments 顶层也可能显式声明附件，不得默认为纯文字会话。
+	Attachments []jsontext.Value `json:"attachments"`
 	// ID 为 conversation_id 缺失时可核实的备用会话键。
 	ID string `json:"id"`
 	// ConversationID 两个字段都有值时必须与 ID 一致。
@@ -72,6 +74,9 @@ func decode(raw []byte, collection, location string) (archive.Input, issue) {
 	if json.Unmarshal(raw, &c) != nil || len(c.Mapping) == 0 || len(c.Mapping) > 4097 || c.ID != "" && c.ConversationID != "" && c.ID != c.ConversationID {
 		return empty, invalid
 	}
+	if len(c.Attachments) > 0 {
+		return empty, unsupported
+	}
 	if c.ID == "" {
 		c.ID = c.ConversationID
 	}
@@ -100,16 +105,19 @@ func decode(raw []byte, collection, location string) (archive.Input, issue) {
 // sequence 目前只认可完整单路径。遇到缺口、环或分支须整条留待核实，不能拼接互斥答案。
 func (c conversation) sequence() ([]archive.Message, issue) {
 	key := ""
+	roots := 0
+	// 先检查所有节点，再判路径。异常原因不能随 map 的遍历顺序改变。
 	for id, n := range c.Mapping {
 		if id != n.ID || strings.TrimSpace(id) == "" || len(id) > 4096 || strings.ContainsRune(id, 0) || len(n.Message) == 0 {
 			return nil, invalid
 		}
 		if n.Parent == "" {
-			if key != "" {
-				return nil, unmatched
-			}
+			roots++
 			key = id
 		}
+	}
+	if roots != 1 {
+		return nil, unmatched
 	}
 	var result []archive.Message
 	var parent, previous string

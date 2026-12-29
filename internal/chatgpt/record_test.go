@@ -93,3 +93,22 @@ func TestUnclearConversation(t *testing.T) {
 		}
 	}
 }
+
+func TestRepeatAmbiguity(t *testing.T) {
+	raw := alter(t, `"parent": "a"`, `"parent": null`)
+	raw = strings.Replace(raw, `"id": "a"`, `"id": "different"`, 1)
+	for range 128 {
+		if _, why := decode([]byte(raw), "set-1", "位置"); why != invalid {
+			t.Fatal("多根掩盖了损坏节点")
+		}
+	}
+}
+
+func TestOtherAttachmentLocations(t *testing.T) {
+	for _, target := range []string{`"content_type": "text"`, `"id": "m1"`, `"conversation_id": "conversation-1"`} {
+		raw := alter(t, target, target+`,"attachments":[{"id":"synthetic-image"}]`)
+		if _, why := decode([]byte(raw), "set-3", "位置"); why != unsupported {
+			t.Error("遗漏显式附件字段", target)
+		}
+	}
+}
