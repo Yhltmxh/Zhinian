@@ -5,10 +5,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
+	"testing"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
-	"testing"
 )
 
 func makeAlias(t *testing.T, dir, name, target string) {
@@ -32,6 +33,24 @@ func TestVolumeDecision(t *testing.T) {
 		if _, err := fixedNTFS(item[0], item[1]); err == nil {
 			t.Fatal("误放行非目标卷")
 		}
+	}
+}
+
+func TestWindowsLongHandleName(t *testing.T) {
+	root, err := resolveDir(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rel := strings.Repeat(strings.Repeat("A", 176)+"/", 3) + "ReadMe.md"
+	file := addFile(t, root, rel, originalText)
+	f, err := os.Open(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	name, err := normalizedName(windows.Handle(f.Fd()))
+	if err != nil || name != `\\?\`+file {
+		t.Fatal("长路径的句柄位置被截断或改变", err)
 	}
 }
 

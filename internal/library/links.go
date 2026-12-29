@@ -29,7 +29,7 @@ type Link struct {
 // MaxLinks 是单页可用于导航的链接条数上限，超过时保留原文。
 const MaxLinks = 128
 
-// LinkOrigin 标明从哪份原文的哪一处链接跳转。仅手动直接选择文件时省略。
+// LinkOrigin 标明从哪份原文的哪一处链接跳转。列清单、直接选择和返回时省略。
 type LinkOrigin struct {
 	// From 绑定开始跳转时的来源文件、位置、内容与许可。
 	From string `json:"from"`

@@ -206,3 +206,32 @@ func TestInventoryCapsEnumeration(t *testing.T) {
 		t.Fatal("已经超限，不能只漏掉最后一项", err)
 	}
 }
+
+func TestInventoryRequiresExactCaseAfterRename(t *testing.T) {
+	for _, folder := range []bool{false, true} {
+		dir := t.TempDir()
+		file := addFile(t, dir, "TCP/Flow.md", originalText)
+		v := scanVault(t, dir)
+		list, err := v.Inventory(t.Context())
+		if err != nil || len(list.Files) != 1 {
+			t.Fatal("缺少待核对的条目", err)
+		}
+		from, to, want := file, filepath.Join(dir, "TCP", "flow.md"), "TCP/flow.md"
+		if folder {
+			from, to, want = filepath.Dir(file), filepath.Join(dir, "tcp"), "tcp/Flow.md"
+		}
+		if err := os.Rename(from, to); err != nil {
+			t.Fatal(err)
+		}
+		if body, _, err := v.ReadFile(t.Context(), list.Files[0]); err == nil || body != nil {
+			t.Errorf("沿用了已经更名的路径 %s", want)
+		}
+		fresh, err := v.Inventory(t.Context())
+		if err != nil || len(fresh.Files) != 1 || fresh.Files[0].Path() != want {
+			t.Fatal("无法按新名称发现条目", err)
+		}
+		if body, _, err := v.ReadFile(t.Context(), fresh.Files[0]); err != nil || !bytes.Equal(body, originalText) {
+			t.Fatal("没有按实际大小写读入", err)
+		}
+	}
+}

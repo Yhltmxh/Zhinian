@@ -38,12 +38,26 @@ func resolveDir(path string) (dir string, err error) {
 	if err = windows.GetVolumeInformationByHandle(h, nil, 0, nil, nil, nil, &fs[0], uint32(len(fs))); err != nil {
 		return "", err
 	}
-	var final [32768]uint16
+	final, err := normalizedName(h)
+	if err != nil {
+		return "", err
+	}
+	return fixedNTFS(final, windows.UTF16ToString(fs[:]))
+}
+
+// 以打开后的句柄查询保存的大小写。按访问时传入的路径无法辨认只改大小写的重命名。
+func normalizedName(h windows.Handle) (string, error) {
+	// 常见路径只需小缓冲。调用方会逐一核对清单中的文件，不能每次都分配 64 KiB。
+	final := make([]uint16, 512)
 	n, err := windows.GetFinalPathNameByHandle(h, &final[0], uint32(len(final)), 0)
+	if err == nil && n >= uint32(len(final)) && n <= 32768 {
+		final = make([]uint16, n)
+		n, err = windows.GetFinalPathNameByHandle(h, &final[0], uint32(len(final)), 0)
+	}
 	if err != nil || n == 0 || n >= uint32(len(final)) {
 		return "", errors.Join(errUnsafe, err)
 	}
-	return fixedNTFS(windows.UTF16ToString(final[:n]), windows.UTF16ToString(fs[:]))
+	return windows.UTF16ToString(final[:n]), nil
 }
 
 func fixedNTFS(final, fs string) (string, error) {

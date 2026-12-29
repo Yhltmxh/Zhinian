@@ -1,7 +1,9 @@
 package local
 
 import (
+	"errors"
 	"os"
+	"path/filepath"
 	"syscall"
 
 	"golang.org/x/sys/windows"
@@ -16,5 +18,14 @@ func excludedFile(info os.FileInfo) bool {
 }
 
 func openListed(dir *os.Root, name string) (*os.File, error) {
-	return dir.OpenFile(name, os.O_RDONLY|windows.O_FILE_FLAG_OPEN_REPARSE_POINT|windows.O_FILE_FLAG_OPEN_NO_RECALL, 0)
+	f, err := dir.OpenFile(name, os.O_RDONLY|windows.O_FILE_FLAG_OPEN_REPARSE_POINT|windows.O_FILE_FLAG_OPEN_NO_RECALL, 0)
+	if err != nil {
+		return nil, err
+	}
+	// NTFS 可在文件身份、长度和时间都不变时改大小写，父目录名也须与枚举时一致。
+	actual, err := normalizedName(windows.Handle(f.Fd()))
+	if err != nil || actual != `\\?\`+filepath.Join(dir.Name(), name) {
+		return nil, errors.Join(errUnsafe, err, f.Close())
+	}
+	return f, nil
 }
