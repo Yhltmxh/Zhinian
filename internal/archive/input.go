@@ -112,6 +112,9 @@ func optionalTime(s string) bool {
 
 const maxEvidence = 2 << 20
 
+// MaxMessages 限制单一会话版本中的消息总数，也是版本内可引用位置的上限。
+const MaxMessages = 4096
+
 // Identify 分开计算会话身份和版本。只检验输入，不读取磁盘或决定权限。
 func Identify(in Input) (Ref, error) {
 	ref, _, err := Measure(in)
@@ -122,7 +125,7 @@ func Identify(in Input) (Ref, error) {
 func Measure(in Input) (Ref, int, error) {
 	snapshot := in.Source == "chatgpt" && in.Key == ""
 	if !policy.KnownSource(in.Source, in.Collection) || !snapshot && !label(in.Key) || !label(in.Location) || !label(in.Title) ||
-		len(in.Messages) == 0 || len(in.Messages) > 4096 || !optionalTime(in.Created) ||
+		len(in.Messages) == 0 || len(in.Messages) > MaxMessages || !optionalTime(in.Created) ||
 		(in.ProjectKey != "" || in.ProjectName != "") && (!label(in.ProjectKey) || !label(in.ProjectName)) {
 		return Ref{}, 0, ErrInvalid
 	}

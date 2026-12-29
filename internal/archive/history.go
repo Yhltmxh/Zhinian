@@ -81,7 +81,7 @@ func (d *delta) valid(ref Ref, in Input, sparse bool) bool {
 	if d == nil {
 		return true
 	}
-	if len(d.Order) != len(in.Messages) || len(d.Order) == 0 || len(d.Order) > 4096 || !hashID.MatchString(d.First) || d.First == ref.Version ||
+	if len(d.Order) != len(in.Messages) || len(d.Order) == 0 || len(d.Order) > MaxMessages || !hashID.MatchString(d.First) || d.First == ref.Version ||
 		!hashID.MatchString(d.Basis) || d.Basis == ref.Version || (d.Relation != "append" && d.Relation != "parallel") {
 		return false
 	}
@@ -98,7 +98,7 @@ func (d *delta) valid(ref Ref, in Input, sparse bool) bool {
 		if !hashID.MatchString(part.Version) || part.From != "" && (!hashID.MatchString(part.From) || part.From == ref.Version) {
 			return false
 		}
-		if (part.From == "") != (part.Position == 0) || part.Position < 0 || part.Position > 4096 {
+		if (part.From == "") != (part.Position == 0) || part.Position < 0 || part.Position > MaxMessages {
 			return false
 		}
 		m := in.Messages[i]
