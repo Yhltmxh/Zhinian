@@ -1,0 +1,272 @@
+package archive
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json/v2"
+	"errors"
+	"os"
+	"regexp"
+
+	"github.com/Yhltmxh/Zhinian/internal/local"
+	"github.com/Yhltmxh/Zhinian/internal/policy"
+)
+
+// ErrUnverified 表示证据、私有记录或资料库不可核实。不能按未导入重写。
+var ErrUnverified = errors.New("原文或归档记录需要核对")
+
+// ErrConflict 表示同一会话已有不同内容或目标被改动，保留双方供核对。
+var ErrConflict = errors.New("资料库已有其他版本，未替换原文")
+
+// ErrPending 表示当前内容未取得完整的发布与归档回执。
+var ErrPending = errors.New("原文尚未完成归档")
+
+// Archive 负责已准许的原文及其阅读版，实例中与其他模块共用权限入口。
+type Archive struct {
+	data   *local.Data
+	policy *policy.Policy
+}
+
+// New 绑定已独占的数据根，不创建资料库、不授予权限。
+func New(data *local.Data, p *policy.Policy) *Archive { return &Archive{data: data, policy: p} }
+
+// SaveRequest 由任务提供已签收的内容与当时冻结的保存范围。
+type SaveRequest struct {
+	// Input 只含选定的一条会话。
+	Input Input
+	// Grant 必须是允许永久保存该版本的决定。
+	Grant string
+	// Root 是签收时冻结的目标库身份。
+	Root string
+}
+
+// Result 表示已完成文件发布和证据映射的单项结果。
+type Result struct {
+	// Ref 指向最终持久化的原文版本。
+	Ref Ref
+	// Reused 为真表示其他决定已经完成同一内容，本次不写副本。
+	Reused bool
+}
+
+// Original 是获得阅读许可后的导入证据。不得将当前磁盘文本冒充历史原话。
+type Original struct {
+	// Ref 标识此时正在阅读的确定版本。
+	Ref Ref `json:"ref"`
+	// Input 是独立的原始消息副本。
+	Input Input `json:"input"`
+	// Path 是资料库内的相对路径，不能当成打开任意文件的参数。
+	Path string `json:"path"`
+}
+
+type evidence struct {
+	// Schema 限定原文证据格式。未知版本保留原记录。
+	Schema int `json:"schema"`
+	// Ref 必须与 Input 重新计算的会话 ID 和版本都一致。
+	Ref Ref `json:"ref"`
+	// Input 保存当初获准的原话，不因外部修改或重导而变动。
+	Input Input `json:"input"`
+	// Write 在证据首次落盘时固定，与可核对的单文件操作一一对应。
+	Write local.SourceWrite `json:"write"`
+	// File 仅在本机已复读发布后的文件并记录回执后填写。
+	File local.Baseline `json:"file"`
+	// CompletedBy 记录实际完成映射的决定，使丢响应重试仍能区分本次成功和原样复用。
+	CompletedBy string `json:"completedBy"`
+}
+
+var operationID = regexp.MustCompile(`^O[A-Z2-7]{26,90}$`)
+var grantID = regexp.MustCompile(`^G[a-f0-9]{64}$`)
+var hashID = regexp.MustCompile(`^[a-f0-9]{64}$`)
+
+func (r Ref) access(action policy.Action, grant string) policy.Access {
+	return policy.Access{Action: action, Source: r.Source, Collection: r.Collection, Record: r.Scope(), Grant: grant}
+}
+
+func (r Ref) path() string { return r.Source + "/" + r.ID + "/对话.md" }
+
+// 读取证据须已持有对应的存储或阅读许可。只有完全不存在才允许首次保存。
+func (a *Archive) load(ref Ref) (evidence, error) {
+	s, err := a.data.ReadSnapshot("archive", ref.ID)
+	if errors.Is(err, os.ErrNotExist) {
+		return evidence{}, ErrPending
+	}
+	var e evidence
+	if err != nil || json.Unmarshal(s.Body, &e, json.RejectUnknownMembers(true)) != nil || e.Schema != 1 {
+		return evidence{}, ErrUnverified
+	}
+	actual, err := Identify(e.Input)
+	w := e.Write
+	if err != nil || e.Ref != actual || actual.ID != ref.ID || w.Path != actual.path() || w.Record != actual.Scope() || !hashID.MatchString(w.Root) || !operationID.MatchString(w.Operation) {
+		return evidence{}, ErrUnverified
+	}
+	if actual != ref {
+		return evidence{}, ErrConflict
+	}
+	switch s.Revision {
+	case 1:
+		if e.CompletedBy != "" || e.File != (local.Baseline{}) {
+			return evidence{}, ErrUnverified
+		}
+	case 2:
+		if !grantID.MatchString(e.CompletedBy) || !hashID.MatchString(e.File.Identity) || e.File.Digest != fingerprint(markdown(e.Input, actual)) {
+			return evidence{}, ErrUnverified
+		}
+	default:
+		return evidence{}, ErrUnverified
+	}
+	return e, nil
+}
+
+func (a *Archive) persist(e evidence, prior uint64) error {
+	b, err := json.Marshal(e)
+	if err != nil {
+		return ErrUnverified
+	}
+	if _, err := a.data.SaveSnapshot("archive", e.Ref.ID, prior, b); err != nil {
+		return ErrUnverified
+	}
+	return nil
+}
+
+// Target 验证该版本的存储许可后，按需创建并锁定默认资料库，返回供签收冻结的身份。
+func (a *Archive) Target(ctx context.Context, grant string, ref Ref) (string, error) {
+	unlock, err := a.policy.Acquire(ctx, ref.access(policy.Store, grant))
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
+	s, err := a.data.OpenSources("", true)
+	if err != nil {
+		return "", ErrUnverified
+	}
+	return s.Identity(), nil
+}
+
+// 续办不得按已移动、重建或重新选择的库解释旧许可。
+func (a *Archive) destination(root string) (*local.Sources, error) {
+	s, err := a.data.OpenSources("", false)
+	if err != nil {
+		return nil, ErrUnverified
+	}
+	if s.Identity() != root {
+		return nil, ErrConflict
+	}
+	return s, nil
+}
+
+// reserve 把选定证据和操作号一起保存。半完成项只能用第一次接收的原话和定位生成阅读版。
+func (a *Archive) reserve(ctx context.Context, r SaveRequest, ref Ref) (evidence, error) {
+	unlock, err := a.policy.Acquire(ctx, ref.access(policy.Store, r.Grant))
+	if err != nil {
+		return evidence{}, err
+	}
+	defer unlock()
+	if _, err := a.destination(r.Root); err != nil {
+		return evidence{}, err
+	}
+	e, err := a.load(ref)
+	if errors.Is(err, ErrPending) {
+		e = evidence{Schema: 1, Ref: ref, Input: r.Input, Write: local.SourceWrite{Operation: "O" + rand.Text(), Root: r.Root, Record: ref.Scope(), Path: ref.path()}}
+		if err := ctx.Err(); err != nil {
+			return evidence{}, err
+		}
+		err = a.persist(e, 0)
+	}
+	if err == nil && e.Write.Root != r.Root {
+		return evidence{}, ErrConflict
+	}
+	return e, err
+}
+
+func fileError(err error) error {
+	if errors.Is(err, local.ErrSourceConflict) {
+		return ErrConflict
+	}
+	return ErrUnverified
+}
+
+// Save 在任务持有当前项的提交权时调用。证据先落盘，只恢复未完成的原文，不覆盖已有文件。
+// 成功后用原决定重交返回原结果，用新的决定原样重导标为复用。外部删除不触发补写。
+func (a *Archive) Save(ctx context.Context, req SaveRequest) (Result, error) {
+	ref, err := Identify(req.Input)
+	if err != nil {
+		return Result{}, err
+	}
+	e, err := a.reserve(ctx, req, ref)
+	if err != nil {
+		return Result{}, err
+	}
+	if e.CompletedBy != "" {
+		return Result{Ref: ref, Reused: e.CompletedBy != req.Grant}, nil
+	}
+	body := markdown(e.Input, ref)
+	if err := a.stage(ctx, e, req.Grant, body); err != nil {
+		return Result{}, err
+	}
+	return a.publish(ctx, e, req.Grant, body)
+}
+
+// 暂存和发布分开判权，撤销可在两步之间生效。每一步在复核后的短锁内操作单个目标。
+func (a *Archive) stage(ctx context.Context, e evidence, grant string, body []byte) error {
+	unlock, err := a.policy.Acquire(ctx, e.Ref.access(policy.Store, grant))
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	s, err := a.destination(e.Write.Root)
+	if err != nil {
+		return err
+	}
+	if err := s.StageNew(e.Write, body); err != nil {
+		return fileError(err)
+	}
+	return nil
+}
+
+// 最后重读意图归属和证据版本。文件回执先落盘，即使映射更新失败也只能补记不能重写。
+func (a *Archive) publish(ctx context.Context, e evidence, grant string, body []byte) (Result, error) {
+	unlock, err := a.policy.Acquire(ctx, e.Ref.access(policy.Store, grant))
+	if err != nil {
+		return Result{}, err
+	}
+	defer unlock()
+	current, err := a.load(e.Ref)
+	if err != nil || current.Write != e.Write || current.Input.Location != e.Input.Location {
+		return Result{}, ErrUnverified
+	}
+	if current.CompletedBy != "" {
+		return Result{Ref: e.Ref, Reused: current.CompletedBy != grant}, nil
+	}
+	s, err := a.destination(e.Write.Root)
+	if err != nil {
+		return Result{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return Result{}, err
+	}
+	current.File, err = s.PublishNew(e.Write, body)
+	if err != nil {
+		return Result{}, fileError(err)
+	}
+	current.CompletedBy = grant
+	if err := a.persist(current, 1); err != nil {
+		return Result{}, err
+	}
+	return Result{Ref: e.Ref}, nil
+}
+
+// Read 在核对当前读权后取得指定的原文证据，不修改任何文件。
+func (a *Archive) Read(ctx context.Context, ref Ref) (Original, error) {
+	unlock, err := a.policy.Acquire(ctx, ref.access(policy.Read, ""))
+	if err != nil {
+		return Original{}, err
+	}
+	defer unlock()
+	e, err := a.load(ref)
+	if err != nil {
+		return Original{}, err
+	}
+	if e.CompletedBy == "" {
+		return Original{}, ErrPending
+	}
+	return Original{Ref: ref, Input: e.Input, Path: e.Write.Path}, nil
+}

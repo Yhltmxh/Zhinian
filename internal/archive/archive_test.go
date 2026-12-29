@@ -1,0 +1,319 @@
+package archive
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/Yhltmxh/Zhinian/internal/local"
+	"github.com/Yhltmxh/Zhinian/internal/policy"
+)
+
+func openArchive(t *testing.T, dir string) *Archive {
+	t.Helper()
+	t.Setenv("LOCALAPPDATA", t.TempDir())
+	d, err := local.OpenData(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := d.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	return New(d, policy.New(d))
+}
+
+func permit(t *testing.T, a *Archive, action policy.Action, ref Ref, key string) string {
+	t.Helper()
+	h, err := a.policy.Head()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := policy.LocalCommand{Action: action, RequestKey: strings.Repeat(key, 32), ExpectedIdentity: h.Identity, ExpectedRevision: h.Revision, Source: ref.Source, Collection: ref.Collection, Records: []string{ref.Scope()}}
+	r, fresh, err := a.policy.Decide(t.Context(), c)
+	if err != nil || !fresh {
+		t.Fatal("无法决定", err)
+	}
+	return r.ID
+}
+
+func rescind(t *testing.T, a *Archive, grant, key string) {
+	t.Helper()
+	h, err := a.policy.Head()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := policy.LocalCommand{Action: policy.Revoke, RequestKey: strings.Repeat(key, 32), ExpectedIdentity: h.Identity, ExpectedRevision: h.Revision, Grant: grant}
+	if _, fresh, err := a.policy.Decide(t.Context(), c); err != nil || !fresh {
+		t.Fatal("撤销失败", err)
+	}
+}
+
+func request(t *testing.T, a *Archive, in Input, key string) SaveRequest {
+	t.Helper()
+	ref := mustRef(t, in)
+	grant := permit(t, a, policy.Store, ref, key)
+	root, err := a.Target(t.Context(), grant, ref)
+	if err != nil {
+		t.Fatal("无可用资料库", err)
+	}
+	return SaveRequest{Input: in, Grant: grant, Root: root}
+}
+
+func TestSaveAndRead(t *testing.T) {
+	dir := t.TempDir()
+	ctx := t.Context()
+	in := exampleInput()
+	ref := mustRef(t, in)
+	var first SaveRequest
+	var path string
+	var published os.FileInfo
+	t.Run("保存不含读权", func(t *testing.T) {
+		a := openArchive(t, dir)
+		if _, err := a.Target(ctx, "", ref); !errors.Is(err, policy.ErrDenied) {
+			t.Fatal("越权选择资料库", err)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "sources")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatal("无许可先建库")
+		}
+		first = request(t, a, in, "1")
+		result, err := a.Save(ctx, first)
+		if err != nil || result.Ref != ref || result.Reused {
+			t.Fatal("新建失败", err)
+		}
+		if detail, err := a.Read(ctx, ref); !errors.Is(err, policy.ErrDenied) || detail.Input.Title != "" {
+			t.Fatal("保存后未经同意展示正文")
+		}
+		read := permit(t, a, policy.Read, ref, "2")
+		detail, err := a.Read(ctx, ref)
+		if err != nil || detail.Input.Messages[0] != in.Messages[0] || detail.Ref != ref {
+			t.Fatal("没有读回原话", err)
+		}
+		detail.Input.Messages[0].Text = "不能修改证据"
+		path = filepath.Join(dir, "sources", detail.Path)
+		b, err := os.ReadFile(path)
+		if err != nil || !strings.Contains(string(b), in.Messages[0].Text) {
+			t.Fatal("资料库不能独立阅读", err)
+		}
+		published, err = os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rescind(t, a, read, "3")
+		if _, err := a.Read(ctx, ref); !errors.Is(err, policy.ErrDenied) {
+			t.Fatal("撤销后仍可阅读")
+		}
+	})
+	a := openArchive(t, dir)
+	if again, err := a.Save(ctx, first); err != nil || again.Reused || again.Ref != ref {
+		t.Fatal("丢回执重试改变了初次结果", err)
+	}
+	in.Location = "后续合成批次 · 4"
+	second := request(t, a, in, "4")
+	r, err := a.Save(ctx, second)
+	if err != nil || !r.Reused || r.Ref != ref {
+		t.Fatal("原样重导没有精确复用", err)
+	}
+	if fi, err := os.Stat(path); err != nil || !os.SameFile(fi, published) {
+		t.Fatal("原样重导重新生成了文件")
+	}
+	permit(t, a, policy.Read, ref, "5")
+	got, err := a.Read(ctx, ref)
+	if err != nil || got.Input.Messages[0].Text != in.Messages[0].Text || got.Input.Location != first.Input.Location {
+		t.Fatal("原话或初次位置被改写")
+	}
+	if names, err := a.data.SnapshotIDs("writes"); err != nil || len(names) != 1 {
+		t.Fatal("多次登记相同目标")
+	}
+}
+
+func TestSaveBoundToGrantAndRoot(t *testing.T) {
+	dir := t.TempDir()
+	a := openArchive(t, dir)
+	r := request(t, a, exampleInput(), "1")
+	for _, change := range []func(*SaveRequest){
+		func(x *SaveRequest) { x.Input.Messages[1].Text += "修改" },
+		func(x *SaveRequest) { x.Root = strings.Repeat("1", 64) },
+		func(x *SaveRequest) { x.Grant = "other" },
+	} {
+		v := r
+		v.Input = exampleInput()
+		change(&v)
+		if _, err := a.Save(t.Context(), v); err == nil {
+			t.Fatal("接受范围以外的输入")
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := a.Save(ctx, r); !errors.Is(err, context.Canceled) {
+		t.Fatal("已取消仍提交", err)
+	}
+	rescind(t, a, r.Grant, "2")
+	if _, err := a.Save(t.Context(), r); !errors.Is(err, policy.ErrDenied) {
+		t.Fatal("撤销后仍提交", err)
+	}
+	if ids, err := a.data.SnapshotIDs("archive"); err != nil || len(ids) != 0 {
+		t.Fatal("拒绝后有证据残留")
+	}
+}
+
+func TestHumanSourceIsProtected(t *testing.T) {
+	ctx := t.Context()
+	for _, action := range []string{"edit", "delete"} {
+		t.Run(action, func(t *testing.T) {
+			dir := t.TempDir()
+			a := openArchive(t, dir)
+			in := exampleInput()
+			r, err := a.Save(ctx, request(t, a, in, "1"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			permit(t, a, policy.Read, r.Ref, "2")
+			detail, err := a.Read(ctx, r.Ref)
+			if err != nil {
+				t.Fatal(err)
+			}
+			file := filepath.Join(dir, "sources", detail.Path)
+			if action == "edit" {
+				err = os.WriteFile(file, []byte("只做人工修订"), 0600)
+			} else {
+				err = os.Remove(file)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if r, err := a.Save(ctx, request(t, a, in, "3")); err != nil || !r.Reused {
+				t.Fatal("已完成的归档被当成未完成", err)
+			}
+			b, err := os.ReadFile(file)
+			if action == "edit" && string(b) != "只做人工修订" || action == "delete" && !errors.Is(err, os.ErrNotExist) {
+				t.Fatal("未保护人工内容")
+			}
+			again, err := a.Read(ctx, r.Ref)
+			if err != nil || again.Input.Messages[1].Text != in.Messages[1].Text {
+				t.Fatal("外改伪造了导入证据")
+			}
+		})
+	}
+}
+
+func TestReadMustBindConversation(t *testing.T) {
+	a := openArchive(t, t.TempDir())
+	in := exampleInput()
+	first := mustRef(t, in)
+	permit(t, a, policy.Read, first, "1")
+	in.Key += "other"
+	other := mustRef(t, in)
+	other.Version = first.Version
+	if _, err := a.Read(t.Context(), other); !errors.Is(err, policy.ErrDenied) {
+		t.Fatal("获得了另一个会话的存在性信息", err)
+	}
+}
+
+func TestRecoveryOfEvidence(t *testing.T) {
+	for _, step := range []string{"evidence", "staged", "published"} {
+		t.Run(step, func(t *testing.T) {
+			dir := t.TempDir()
+			ctx := t.Context()
+			in := exampleInput()
+			ref := mustRef(t, in)
+			var published os.FileInfo
+			var name string
+			t.Run("模拟在私有记录间中断", func(t *testing.T) {
+				a := openArchive(t, dir)
+				r := request(t, a, in, "1")
+				e, err := a.reserve(ctx, r, ref)
+				if err != nil {
+					t.Fatal(err)
+				}
+				name = filepath.Join(dir, "sources", e.Write.Path)
+				body := markdown(e.Input, e.Ref)
+				if step != "evidence" {
+					if err := a.stage(ctx, e, r.Grant, body); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if step == "published" {
+					unlock, err := a.policy.Acquire(ctx, e.Ref.access(policy.Store, r.Grant))
+					if err != nil {
+						t.Fatal(err)
+					}
+					s, err := a.destination(r.Root)
+					if err != nil {
+						unlock()
+						t.Fatal(err)
+					}
+					_, err = s.PublishNew(e.Write, body)
+					unlock()
+					if err != nil {
+						t.Fatal(err)
+					}
+					published, err = os.Stat(name)
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				rescind(t, a, r.Grant, "2")
+				if _, err := a.publish(ctx, e, r.Grant, body); !errors.Is(err, policy.ErrDenied) {
+					t.Fatal("撤销后仍然发布", err)
+				}
+				if _, err := os.Stat(name); step != "published" && !errors.Is(err, os.ErrNotExist) {
+					t.Fatal("未完成项出现原文")
+				}
+			})
+			a := openArchive(t, dir)
+			permit(t, a, policy.Read, ref, "3")
+			if _, err := a.Read(ctx, ref); !errors.Is(err, ErrPending) {
+				t.Fatal("未完整记账的证据被当成已完成", err)
+			}
+			in.Location = "另一批 · 5"
+			r := request(t, a, in, "4")
+			if done, err := a.Save(ctx, r); err != nil || done.Reused {
+				t.Fatal("没有补齐未完成项", err)
+			}
+			got, err := a.Read(ctx, ref)
+			if err != nil || got.Input.Location != exampleInput().Location || got.Input.Messages[0].At != in.Messages[0].At {
+				t.Fatal("丢失原始时间或定位", err)
+			}
+			if after, err := os.Stat(name); err != nil || published != nil && !os.SameFile(after, published) {
+				t.Fatal("没有恢复原文件或发生重复发布")
+			}
+		})
+	}
+}
+
+func TestUnrelatedFilesAndCorruption(t *testing.T) {
+	a := openArchive(t, t.TempDir())
+	ctx := t.Context()
+	one := exampleInput()
+	first := mustRef(t, one)
+	before := request(t, a, one, "1")
+	ctx2, cancel := context.WithCancel(ctx)
+	e, err := a.reserve(ctx2, before, first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	if err := a.stage(ctx2, e, before.Grant, markdown(one, first)); !errors.Is(err, context.Canceled) {
+		t.Fatal("中止后仍可暂存")
+	}
+	other := exampleInput()
+	other.Key = "second"
+	if _, err := a.Save(ctx, request(t, a, other, "2")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.data.SaveSnapshot("archive", first.ID, 1, []byte("{}")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Save(ctx, before); !errors.Is(err, ErrUnverified) {
+		t.Fatal("忽略证据损坏自动重建", err)
+	}
+	permit(t, a, policy.Read, mustRef(t, other), "3")
+	if got, err := a.Read(ctx, mustRef(t, other)); err != nil || got.Input.Key != other.Key {
+		t.Fatal("无关项不可用", err)
+	}
+}

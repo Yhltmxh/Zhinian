@@ -58,6 +58,17 @@ type Ref struct {
 	Version string `json:"version"`
 }
 
+// Scope 将会话和版本同时绑定到许可。即使知道另一个会话 ID 也不能用相同版本参数读取。
+func (r Ref) Scope() string {
+	if len(r.ID) != 65 || !strings.HasPrefix(r.ID, "C") || len(r.Version) != 64 {
+		return ""
+	}
+	if _, err := hex.DecodeString(r.ID[1:] + r.Version); err != nil {
+		return ""
+	}
+	return fingerprint([]byte(r.ID + r.Version))
+}
+
 // Identify 分开计算会话身份和版本。只检验输入，不读取磁盘或决定权限。
 func Identify(in Input) (Ref, error) {
 	if in.Source != "example" || in.Collection != "sample" || !label(in.Key) || !label(in.Location) || !label(in.Title) ||
