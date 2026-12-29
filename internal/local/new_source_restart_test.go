@@ -54,6 +54,11 @@ func pausePublication(t *testing.T, dir, at string) {
 			}
 		}
 	}
+	pauseAtBoundary(t)
+}
+
+func pauseAtBoundary(t *testing.T) {
+	t.Helper()
 	fmt.Println("ready")
 	if _, err := io.ReadFull(os.Stdin, make([]byte, 1)); err != nil {
 		t.Fatal(err)
@@ -68,42 +73,7 @@ func TestNewSourceKillAndRepair(t *testing.T) {
 	for _, at := range []string{"plan", "stage", "move"} {
 		t.Run(at, func(t *testing.T) {
 			root := t.TempDir()
-			cache := t.TempDir()
-			exe, err := os.Executable()
-			if err != nil {
-				t.Fatal(err)
-			}
-			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
-			defer cancel()
-			cmd := exec.CommandContext(ctx, exe, "-test.run=^TestNewSourceKillAndRepair$")
-			cmd.Env = []string{"ZHINIAN_TEST_CREATE=" + root, "ZHINIAN_TEST_AT=" + at, "LOCALAPPDATA=" + cache}
-			if _, err := cmd.StdinPipe(); err != nil {
-				t.Fatal(err)
-			}
-			out, err := cmd.StdoutPipe()
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := cmd.Start(); err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() {
-				if cmd.ProcessState == nil {
-					// 测试提前失败时尽力回收阻塞的子进程。
-					_ = cmd.Process.Kill()
-					_ = cmd.Wait()
-				}
-			})
-			scan := bufio.NewScanner(out)
-			if !scan.Scan() || scan.Text() != "ready" {
-				t.Fatal("子进程没有抵达指定边界")
-			}
-			if err := cmd.Process.Kill(); err != nil {
-				t.Fatal(err)
-			}
-			if err := cmd.Wait(); err == nil {
-				t.Fatal("子进程未被强停")
-			}
+			killAtBoundary(t, "TestNewSourceKillAndRepair", "ZHINIAN_TEST_CREATE", root, at)
 			s, w := openForWrite(t, root)
 			file := filepath.Join(root, "sources", w.Path)
 			before, err := os.Stat(file)
@@ -164,4 +134,45 @@ func TestNewSourceExclusiveMove(t *testing.T) {
 	}
 	assertText(t, filepath.Join(dir, "sources", w.Path), manual)
 	assertText(t, filepath.Join(dir, "private", "staging", c.Temp), originalText)
+}
+
+// 只有子进程明确到达指定边界，父进程才会强停它。异常退出不能算作验证成功。
+func killAtBoundary(t *testing.T, test, key, root, at string) {
+	t.Helper()
+	cache := t.TempDir()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, exe, "-test.run=^"+test+"$")
+	cmd.Env = []string{key + "=" + root, "ZHINIAN_TEST_AT=" + at, "LOCALAPPDATA=" + cache}
+	if _, err := cmd.StdinPipe(); err != nil {
+		t.Fatal(err)
+	}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if cmd.ProcessState == nil {
+			// 测试提前失败时尽力回收阻塞的子进程。
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+		}
+	})
+	scan := bufio.NewScanner(out)
+	if !scan.Scan() || scan.Text() != "ready" {
+		t.Fatal("子进程没有抵达指定边界")
+	}
+	if err := cmd.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Wait(); err == nil {
+		t.Fatal("子进程未被强停")
+	}
 }
