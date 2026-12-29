@@ -14,6 +14,9 @@ import (
 func (s *Server) command(w http.ResponseWriter, r *http.Request, dst any) bool {
 	limit := int64(4096)
 	switch dst.(type) {
+	case *app.SampleQuery:
+		// 各容纳 1000 条入选和临时排除的选择，以及当前圈选参数。
+		limit = 192 << 10
 	case *app.ImportCommand, *app.ReadCommand:
 		// 最多 1000 个选项，留出 JSON 分隔符与决定字段的空间。
 		limit = 96 << 10
@@ -28,14 +31,25 @@ func (s *Server) command(w http.ResponseWriter, r *http.Request, dst any) bool {
 		fail(w, 400, "invalid")
 		return false
 	}
-	if _, backup := dst.(*app.BackupCommand); backup {
-		if fields["attachments"] == nil || fields["history"] == nil {
+	var required []string
+	switch dst.(type) {
+	case *app.BackupCommand:
+		required = []string{"attachments", "history"}
+	case *app.CategoryCommand:
+		// 缺字段不能被当成有意撤去分类。
+		required = []string{"project", "domain"}
+	case *app.SampleQuery:
+		// 缺少范围或排除项不能默认为用户要求在所有可读原文中推荐。
+		required = []string{"mode", "count", "after", "before", "conversation", "project", "keyword", "priority", "excluded", "selected", "check"}
+	}
+	for _, name := range required {
+		if fields[name] == nil {
 			fail(w, 400, "invalid")
 			return false
 		}
 	}
 	switch dst.(type) {
-	case *app.BackupCommand, *app.Decision, *app.ImportCommand, *app.ReadCommand, *app.RevokeCommand, *app.UploadCommand, *app.DirectoryCommand:
+	case *app.BackupCommand, *app.Decision, *app.ImportCommand, *app.ReadCommand, *app.RevokeCommand, *app.UploadCommand, *app.DirectoryCommand, *app.CategoryCommand, *app.RestrictCommand, *app.RemoveRuleCommand, *app.SampleQuery:
 		// 修订 0 也必须明确提交，不能把漏传当成同意首次授权。
 		if fields["expectedRevision"] == nil || fields["expectedIdentity"] == nil {
 			fail(w, 400, "invalid")

@@ -41,6 +41,34 @@ func (s *Server) archive(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch path {
+	case "/api/archive/samples":
+		var query app.SampleQuery
+		if !s.command(w, r, &query) {
+			return
+		}
+		result, err := s.App.Samples(ctx, query)
+		s.sendReading(w, r, result, err)
+	case "/api/archive/category":
+		var cmd app.CategoryCommand
+		if !s.command(w, r, &cmd) {
+			return
+		}
+		receipt, err := s.App.SetCategory(ctx, cmd)
+		businessReply(w, 200, receipt, err)
+	case "/api/archive/restrict":
+		var cmd app.RestrictCommand
+		if !s.command(w, r, &cmd) {
+			return
+		}
+		receipt, err := s.App.Restrict(ctx, cmd)
+		businessReply(w, 200, receipt, err)
+	case "/api/archive/remove":
+		var cmd app.RemoveRuleCommand
+		if !s.command(w, r, &cmd) {
+			return
+		}
+		receipt, err := s.App.RemoveRule(ctx, cmd)
+		businessReply(w, 200, receipt, err)
 	case "/api/backups":
 		var cmd app.BackupCommand
 		if !s.command(w, r, &cmd) {

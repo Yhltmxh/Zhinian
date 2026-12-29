@@ -242,6 +242,9 @@ HTTP 路径统一以 `/api` 开头，下表省略此前缀和会话认证信息�
 | `POST /imports/examples` | 只提交临时接收决定。返回 `id, expires, options, duplicates, invalid`，不返回消息正文 |
 | `POST /imports` | 永久保存决定另含 `previewId, selected`。只接受后台清单内的版本编号，签收后返回 `202` 和任务视图 |
 | `GET /archive`、`GET /archive/{id}` | 先列可选择的本机编号。获准后列标题、消息数、`ref` 和 `relation`（首份、追加或并列），比照版也可读时才列其编号 `comparedTo`。详情返回同一编号、版本、原话、阅读版相对位置及逐条 `marks`（消息版本和变化），不返回私有复用出处 |
+| `POST /archive/samples` | 只查可读版本。交 `expectedIdentity, expectedRevision` 和 `mode, count, after, before, conversation, project, keyword, priority, excluded, selected, check`。推荐用 `recommend`，手选用 `manual` 配合 `id, level` 列表。空条件也要明确给出。返回 `rows, rules, items, digest` 和未授权、待核对数。手选加原摘要 `check` 复核精确清单，成功标记 `checked`，不启动提炼 |
+| `POST /archive/category` | 决定另交可读版本 `id` 和本地归属 `project, domain`。空串明确撤去该项，省略字段拒绝 |
+| `POST /archive/restrict`、`POST /archive/remove` | 设限只收决定、版本 `id` 和类别 `by`，不接受自报范围。移除另交原决定号 `grant`。均返回本机决定回执 |
 | `GET /backups` | 同一策略修订下的两库、树外目标选择和历次签收状态。省略路径、命令键和备份内容。活动任务含单次决定号供撤销。许可已失效而任务未落稳时以 `stopping` 标记，不重复撤销。任务页撤销时另交 `backup` 签收号，后台复核它和原决定号、身份相符。成功后给出大小、整包摘要与缺项统计 |
 | `POST /backups` | 带许可修订、身份和请求键，明确指定 `target`、至少一个 `vault` 或 `sources` 选择号，以及 `attachments`、`history` 两个布尔值。签收后返回 `202`。备份占用时其他暂缓的命令返回 `409 backup_busy` |
 | `GET /directories` | 当前策略修订及两库的选择号、末级目录名和可选阅读许可。未挂载的库返回空对象，不创建目录 |
@@ -249,7 +252,7 @@ HTTP 路径统一以 `/api` 开头，下表省略此前缀和会话认证信息�
 | `POST /directories/scan` | 以 `kind, id, grant` 手动检查。可选 `selected` 只接受文件版本选择号。按链接选择另交 `via`，含来源选择号 `from` 和原文导航列表中从 1 开始的 `number`。返回相对位置、属性、保护原因和统计。选中文件后才有正文，可带同库链接 `links`。`note` 给选择号，`attachment` 给位置，`missing`、`ambiguous` 均不给目标。阅读版原本对应的归档也可读时才提供 `originalId`。主库笔记可附 `citations`。阅读原话另传 `cite`，只含引用序号 `number` 和该版的阅读许可 `grant`。与 `via` 互斥。重新核对主库文件、资料库挂载和原话许可后，只给选定项附上 `quote` 和 `originalId`，其余项不附正文。来源不可用时只保留笔记自己的标识。一次只进行一轮检查。并发、旧选择返回 `409`，超限 `413`，无法核实目录或保护记录 `503` |
 | `POST /permissions/read`、`POST /permissions/revoke` | 阅读决定另含 `selected` 清单编号，撤销另含 `grant`。返回原决定回执及当前修订 |
 
-除文件流外，本机命令只接受 JSON 对象，单条上限 4 KiB，提交归档或阅读清单为 96 KiB，最多 1000 项。无权返回 `403`，选择失效返回 `410`，决定冲突返回 `409`。错误响应只有原因码。
+除文件流外，本机命令只接受 JSON 对象，单条上限 4 KiB，提交归档或阅读清单为 96 KiB，最多 1000 项。选样查询为 192 KiB，入选版本和临时排除的会话各不超过 1000 项。无权返回 `403`，选择失效返回 `410`，决定冲突返回 `409`。错误响应只有原因码。
 
 下表是试提炼路径所需的最小边界。字段由后台解析或重建。前端不能提交一个任意路径、整份新正文或“已获准”布尔值来触发写入。
 
