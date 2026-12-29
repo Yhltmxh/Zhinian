@@ -45,7 +45,7 @@ func (a *Archive) Confirmed(ctx context.Context, r SaveRequest) (bool, error) {
 		return false, nil
 	}
 	var c confirmation
-	if err != nil || json.Unmarshal(s.Body, &c) != nil || c.Schema != 1 || c.Ref.ID != ref.ID {
+	if err != nil || json.Unmarshal(s.Body, &c) != nil || c.Schema != 1 && c.Schema != currentSchema || c.Ref.ID != ref.ID {
 		return false, ErrUnverified
 	}
 	if c.CompletedBy == "" && s.Revision == 1 && c.Ref == ref && c.Write.Root == r.Root {
@@ -59,7 +59,7 @@ func (a *Archive) Confirmed(ctx context.Context, r SaveRequest) (bool, error) {
 		return false, err
 	}
 	if s.Revision != 2 || c.Ref != ref || c.Write.Operation != ref.operation() || c.Write.Path != ref.path() ||
-		c.Write.Root != r.Root || c.Write.Record != ref.Scope() || !hashID.MatchString(c.File.Identity) || !a.data.MatchesPublication(c.Write, c.File, c.CompletedBy, markdown(r.Input, ref)) {
+		c.Write.Root != r.Root || c.Write.Record != ref.Scope() || !hashID.MatchString(c.File.Identity) || !a.data.MatchesPublication(c.Write, c.File, c.CompletedBy, readingCopy(r.Input, ref, c.Schema)) {
 		return false, ErrUnverified
 	}
 	return true, nil
@@ -72,7 +72,7 @@ func (a *Archive) completeReceipt(ctx context.Context, r SaveRequest, c confirma
 	if c.Write.Operation != ref.operation() || c.Write.Path != ref.path() || c.Write.Record != ref.Scope() || c.File != (local.Baseline{}) {
 		return false, ErrUnverified
 	}
-	body := markdown(r.Input, ref)
+	body := readingCopy(r.Input, ref, c.Schema)
 	base, grant, err := a.data.Publication(c.Write, body)
 	if errors.Is(err, local.ErrMoveUnknown) {
 		return false, ErrPending

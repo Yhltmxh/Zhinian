@@ -51,8 +51,10 @@ func writeText(out *bytes.Buffer, text string) {
 	fmt.Fprintf(out, "%stext\n%s\n%s\n\n", fence, text, fence)
 }
 
-// 阅读版可独立打开，原话的精确字节与角色仍以私有证据为准。
-func markdown(in Input, ref Ref) []byte {
+const currentSchema = 2
+
+// 文件字节必须由登记意图时的格式决定，避免升级令已确认或仅暂存的阅读版失效。
+func readingCopy(in Input, ref Ref, schema int) []byte {
 	var out bytes.Buffer
 	fmt.Fprintf(&out, "# %s\n\n", inline(in.Title))
 	// 临时位置仅留在私有证据。换批重授后补写时，不能把前一次的位置带入新发布的文件。
@@ -61,7 +63,11 @@ func markdown(in Input, ref Ref) []byte {
 		source = "ChatGPT"
 	}
 	fmt.Fprintf(&out, "原始对话 · %s · %s / %s\n\n", source, inline(in.Source), inline(in.Collection))
-	fmt.Fprintf(&out, "会话 %s · 版本 1 · 来源标识 %s\n\n", ref.ID, inline(in.Key))
+	if schema == 1 {
+		fmt.Fprintf(&out, "会话 %s · 版本 1 · 来源标识 %s\n\n", ref.ID, inline(in.Key))
+	} else {
+		fmt.Fprintf(&out, "会话 %s · 来源标识 %s\n\n原文版本 %s\n\n", ref.ID, inline(in.Key), ref.Version)
+	}
 	if in.Created != "" {
 		fmt.Fprintf(&out, "会话开始于 %s\n\n", in.Created)
 	}
@@ -73,14 +79,23 @@ func markdown(in Input, ref Ref) []byte {
 	var positions map[string]int
 	if b := in.Branch; b != nil {
 		positions = make(map[string]int, len(in.Messages))
+		for _, m := range in.Messages {
+			positions[m.Key] = m.Position
+		}
 		out.WriteString("各条按上文定位。不同分支的相邻回复不能连读。\n\n")
 		if b.Tip == "" {
 			fmt.Fprintf(&out, "分支未知 · 仅归档 · %d 处缺口，待核对\n\n", len(b.Gaps))
 			if b.Declared != "" {
-				fmt.Fprintf(&out, "导出指向消息 %s，完整路径未核实。\n\n", inline(b.Declared))
+				if schema == 1 {
+					fmt.Fprintf(&out, "导出指向消息 %s，完整路径未核实。\n\n", inline(b.Declared))
+				} else {
+					fmt.Fprintf(&out, "导出指向第 %d 条 · 消息 %s，完整路径未核实。\n\n", positions[b.Declared], inline(b.Declared))
+				}
 			}
-		} else {
+		} else if schema == 1 {
 			fmt.Fprintf(&out, "导出选中路径止于消息 %s\n\n", inline(b.Tip))
+		} else {
+			fmt.Fprintf(&out, "导出选中路径止于第 %d 条 · 消息 %s\n\n", positions[b.Tip], inline(b.Tip))
 		}
 	}
 	for _, m := range in.Messages {
@@ -90,7 +105,6 @@ func markdown(in Input, ref Ref) []byte {
 		}
 		fmt.Fprintf(&out, "## %d · %s\n\n%s · 消息 %s\n\n", m.Position, speaker(m.Role), at, inline(m.Key))
 		if positions != nil {
-			positions[m.Key] = m.Position
 			if m.Parent == "" {
 				out.WriteString("可见起点\n\n")
 			} else {

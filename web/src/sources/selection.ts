@@ -113,6 +113,7 @@ function details(v: Record<string, unknown>): ExportDetails {
     bytes > 5 << 20 ||
     (created !== undefined && !sourceInstant(created)) ||
     (project !== undefined && !nonempty(project)) ||
+    (branch === "selected" && v.messages === 1) ||
     (branch !== undefined && branch !== "selected" && branch !== "unknown") ||
     (known !== undefined && typeof known !== "boolean")
   )

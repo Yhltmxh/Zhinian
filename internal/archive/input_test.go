@@ -8,6 +8,8 @@ import (
 	"testing"
 )
 
+func markdown(in Input, ref Ref) []byte { return readingCopy(in, ref, currentSchema) }
+
 func exampleInput() Input {
 	return Input{Source: "example", Collection: "sample", Key: "first", Location: "内置样本 · 1", Title: "一次合成操作", Messages: []Message{
 		{Key: "m1", Position: 1, Role: "user", Text: "前文\n    保留空白  \n", At: "2026-06-01T13:14:00+08:00"},

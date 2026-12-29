@@ -99,7 +99,7 @@ func (a *Archive) load(ref Ref) (evidence, error) {
 		return evidence{}, ErrPending
 	}
 	var e evidence
-	if err != nil || json.Unmarshal(s.Body, &e, json.RejectUnknownMembers(true)) != nil || e.Schema != 1 {
+	if err != nil || json.Unmarshal(s.Body, &e, json.RejectUnknownMembers(true)) != nil || e.Schema != 1 && e.Schema != currentSchema {
 		return evidence{}, ErrUnverified
 	}
 	actual, err := Identify(e.Input)
@@ -116,7 +116,7 @@ func (a *Archive) load(ref Ref) (evidence, error) {
 			return evidence{}, ErrUnverified
 		}
 	case 2:
-		if !grantID.MatchString(e.CompletedBy) || !hashID.MatchString(e.File.Identity) || !a.data.MatchesPublication(w, e.File, e.CompletedBy, markdown(e.Input, actual)) {
+		if !grantID.MatchString(e.CompletedBy) || !hashID.MatchString(e.File.Identity) || !a.data.MatchesPublication(w, e.File, e.CompletedBy, readingCopy(e.Input, actual, e.Schema)) {
 			return evidence{}, ErrUnverified
 		}
 	default:
@@ -181,7 +181,7 @@ func (a *Archive) reserve(ctx context.Context, r SaveRequest, ref Ref) (evidence
 		if !a.data.UnusedWrite(ref.operation()) {
 			return evidence{}, ErrUnverified
 		}
-		e = evidence{Schema: 1, Ref: ref, Input: r.Input, Write: local.SourceWrite{Operation: ref.operation(), Root: r.Root, Record: ref.Scope(), Path: ref.path()}}
+		e = evidence{Schema: currentSchema, Ref: ref, Input: r.Input, Write: local.SourceWrite{Operation: ref.operation(), Root: r.Root, Record: ref.Scope(), Path: ref.path()}}
 		if err := ctx.Err(); err != nil {
 			return evidence{}, err
 		}
@@ -192,7 +192,7 @@ func (a *Archive) reserve(ctx context.Context, r SaveRequest, ref Ref) (evidence
 	}
 	if err == nil && e.CompletedBy == "" {
 		// 另一批可能先于原任务恢复。即使本次有新许可，也只按已登记的决定补映射。
-		err = a.recordPublished(ctx, &e, markdown(e.Input, ref))
+		err = a.recordPublished(ctx, &e, readingCopy(e.Input, ref, e.Schema))
 	}
 	return e, err
 }
@@ -218,7 +218,7 @@ func (a *Archive) Save(ctx context.Context, req SaveRequest) (Result, error) {
 	if e.CompletedBy != "" {
 		return Result{Ref: ref, Reused: e.CompletedBy != req.Grant}, nil
 	}
-	body := markdown(e.Input, ref)
+	body := readingCopy(e.Input, ref, e.Schema)
 	want := ref.store(req.Grant, req.Input.Location)
 	if err := a.stage(ctx, e, want, body); err != nil {
 		return Result{}, err

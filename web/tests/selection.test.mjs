@@ -126,7 +126,7 @@ test("导出清单核对许可、集合、位置、占用与互斥统计", async
   assert.equal(result.options[0].details.project, entry.project);
   for (const branch of ["selected", "unknown"]) {
     const x = exportPreview(
-      { ...report, options: [{ ...entry, branch }] },
+      { ...report, options: [{ ...entry, messages: 3, branch }] },
       ticket,
     );
     assert.equal(x.options[0].details.branch, branch);
@@ -149,6 +149,7 @@ test("导出清单核对许可、集合、位置、占用与互斥统计", async
       { bytes: 0 },
       { known: "yes" },
       { branch: "private-key" },
+      { branch: "selected", messages: 1 },
       { created: "wrong" },
       { body: "private" },
     ].map((x) => ({ options: [{ ...entry, ...x }] })),

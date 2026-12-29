@@ -5,6 +5,9 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/Yhltmxh/Zhinian/internal/local"
+	"github.com/Yhltmxh/Zhinian/internal/policy"
 )
 
 func fork() Input {
@@ -97,5 +100,49 @@ func TestRejectOversizeEdgesBeforeEncoding(t *testing.T) {
 	}
 	if in.validPath() {
 		t.Fatal("直到整份 JSON 展开后才拦截过量关系")
+	}
+}
+
+func TestMarkdownKeepsBranchPosition(t *testing.T) {
+	in := fork()
+	in.Messages[2].Key, in.Messages[3].Key = "a b", "a\tb"
+	in.Branch.Tip = "a b"
+	left := mustRef(t, in)
+	a := string(markdown(in, left))
+	in.Branch.Tip = "a\tb"
+	right := mustRef(t, in)
+	b := string(markdown(in, right))
+	if a == b || !strings.Contains(a, "止于第 3 条") || !strings.Contains(b, "止于第 4 条") || !strings.Contains(a, left.Version) || !strings.Contains(b, right.Version) {
+		t.Fatal("选中的位置被空白字符折叠或遗漏视图版本")
+	}
+}
+
+func TestPreviousReadingReceiptSurvivesUpgrade(t *testing.T) {
+	ctx := t.Context()
+	a := openArchive(t, t.TempDir())
+	in := fork()
+	ref := mustRef(t, in)
+	r := request(t, a, in, "1")
+	// 按上一版已冻结的操作和阅读格式模拟升级前强停。必须继续原操作，不能换成新版字节。
+	e := evidence{Schema: 1, Ref: ref, Input: in, Write: local.SourceWrite{Operation: ref.operation(), Root: r.Root, Record: ref.Scope(), Path: ref.path()}}
+	if err := a.persist(e, 0); err != nil {
+		t.Fatal(err)
+	}
+	old := readingCopy(in, ref, 1)
+	if !strings.Contains(string(old), "版本 1") || strings.Contains(string(old), ref.Version) || !strings.Contains(string(old), "导出选中路径止于消息 b") {
+		t.Fatal("上一版夹具失真")
+	}
+	if err := a.stage(ctx, e, ref.store(r.Grant, in.Location), old); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Save(ctx, r); err != nil {
+		t.Fatal("不能继续已有暂存", err)
+	}
+	if done, err := a.Confirmed(ctx, r); err != nil || !done {
+		t.Fatal("不能核实原版回执", err)
+	}
+	permit(t, a, policy.Read, ref, "2")
+	if _, err := a.Read(ctx, ref); err != nil {
+		t.Fatal("旧版证据不能阅读", err)
 	}
 }
