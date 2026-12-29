@@ -1,0 +1,171 @@
+package app
+
+import (
+	"context"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
+	"errors"
+	"slices"
+	"time"
+)
+
+// ErrStopped 表示此实例已停接任务，不可在原入口重复启动循环。
+var ErrStopped = errors.New("后台正在停止，请重新启动后查看任务")
+
+// Run 从进程上下文启动唯一执行循环，直到停服或无法可靠保存进度。
+// 启动者须等它返回后再释放目录。页面连接不持有此上下文。
+func (a *App) Run(ctx context.Context) error {
+	a.mu.Lock()
+	if a.stopped {
+		a.mu.Unlock()
+		return ErrStopped
+	}
+	if a.worker != nil {
+		a.mu.Unlock()
+		return errors.New("已有执行循环")
+	}
+	ctx, a.worker = context.WithCancel(ctx)
+	a.mu.Unlock()
+	defer a.Stop()
+	tick := time.NewTicker(20 * time.Second)
+	defer tick.Stop()
+	for ctx.Err() == nil {
+		list, err := a.Jobs()
+		if err != nil {
+			return err
+		}
+		// 列表按创建时间倒序展示，执行则从最早的未完成项开始。
+		for _, job := range slices.Backward(list.Jobs) {
+			if job.State != "queued" && job.State != "running" {
+				continue
+			}
+			if err := a.runDemo(ctx, job.ID); err != nil {
+				if errors.Is(err, ErrIsolated) {
+					continue
+				}
+				return err
+			}
+			if ctx.Err() != nil {
+				return nil
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-a.wake:
+		case <-tick.C:
+		}
+	}
+	return nil
+}
+
+// Stop 先停接单再中断在途等待，保留已签收任务供下次启动续办。可重复调用。
+// 显式取消业务任务是独立操作。Stop 不等待，启动者仍须等待 Run 返回。
+func (a *App) Stop() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.stopped = true
+	if a.worker != nil {
+		a.worker()
+	}
+}
+
+func nextItem(items []Item) int {
+	return slices.IndexFunc(items, func(i Item) bool { return i.Outcome == "pending" })
+}
+
+// 首次领取前先持久标记运行中，重启后沿用此前的逐项结果。
+func (a *App) claim(ctx context.Context, id string) (jobRecord, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.stopped || ctx.Err() != nil {
+		return jobRecord{}, nil
+	}
+	r, j, err := a.load(id)
+	if err != nil {
+		return jobRecord{}, err
+	}
+	if r.State == "queued" {
+		r.State = "running"
+		if _, err := a.save(r, j.Revision); err != nil {
+			return jobRecord{}, err
+		}
+	}
+	return r, nil
+}
+
+// 只从已签收 ID 找输入，每一项都有独立的停服检查和持久进度。
+func (a *App) runDemo(ctx context.Context, id string) error {
+	for ctx.Err() == nil {
+		r, err := a.claim(ctx, id)
+		if err != nil || r.State != "running" {
+			return err
+		}
+		index := nextItem(r.Items)
+		if index < 0 {
+			return ErrIsolated
+		}
+		// 放慢只用于合成演示，等待和解析都不能占住提交锁。
+		if r.Slow {
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-time.After(3 * time.Second):
+			}
+		}
+		outcome := inspectItem(r, index)
+		if err := a.complete(ctx, id, r.Hash, index, outcome); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// complete 与停服共用短锁，只提交仍匹配的单项进度。
+func (a *App) complete(ctx context.Context, id, hash string, index int, item Item) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.stopped || ctx.Err() != nil {
+		return nil
+	}
+	r, j, err := a.load(id)
+	if err != nil {
+		return err
+	}
+	// 只把结果提交给领取时的同一输入和待处理项。停服后仍是未完成项，重启再处理。
+	if r.Hash != hash || r.State != "running" || nextItem(r.Items) != index {
+		return ErrIsolated
+	}
+	r.Items[index] = item
+	if nextItem(r.Items) < 0 {
+		r.State = "completed"
+	}
+	_, err = a.save(r, j.Revision)
+	return err
+}
+
+// 三条固定样本只携带前面已通过的项参与判重，和页面的内存预检共享同一规则。
+func inspectItem(r jobRecord, index int) Item {
+	var raw []jsontext.Value
+	if json.Unmarshal(r.Input, &raw) != nil || index >= len(raw) {
+		return Item{Outcome: "failed", Reason: "invalid"}
+	}
+	var batch []jsontext.Value
+	for i := 0; i < index; i++ {
+		if r.Items[i].Outcome == "done" {
+			batch = append(batch, raw[i])
+		}
+	}
+	b, err := json.Marshal(append(batch, raw[index]))
+	if err != nil {
+		return Item{Outcome: "failed", Reason: "invalid"}
+	}
+	result, err := InspectDemo(b)
+	if err != nil || result.Invalid > 0 {
+		return Item{Outcome: "failed", Reason: "invalid"}
+	}
+	if result.Duplicates > 0 {
+		return Item{Outcome: "reused", Reason: "duplicate"}
+	}
+	return Item{Outcome: "done"}
+}

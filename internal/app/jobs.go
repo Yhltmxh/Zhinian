@@ -35,12 +35,15 @@ var ErrNotFound = errors.New("找不到此任务")
 
 // App 由进程持有。配对页面和本地调用者共享一个任务入口与提交锁。
 type App struct {
-	data *local.Data
-	mu   sync.Mutex
+	data    *local.Data
+	mu      sync.Mutex
+	worker  context.CancelFunc
+	stopped bool
+	wake    chan struct{}
 }
 
 // New 在已独占的数据目录上装配当前用户的业务入口。目录由启动方管理。
-func New(data *local.Data) *App { return &App{data: data} }
+func New(data *local.Data) *App { return &App{data: data, wake: make(chan struct{}, 1)} }
 
 // DemoCommand 提交内嵌的三条演示记录。入口不接收任意正文，也不接触两库。
 type DemoCommand struct {
@@ -52,7 +55,7 @@ type DemoCommand struct {
 
 // Item 对应一条输入，顺序与签收时一致。
 type Item struct {
-	// Outcome 初始 pending，完成后只呈现本项实际结果。
+	// Outcome 从 pending 进入 done、reused 或 failed，分别表示通过、重复或异常。
 	Outcome string `json:"outcome"`
 	// Reason 是安全的原因码。尚无原因时为空串，不能装入原文或系统错误。
 	Reason string `json:"reason"`
@@ -66,7 +69,7 @@ type Job struct {
 	Revision uint64 `json:"revision"`
 	// Kind 为 demo 时仅表示合成预检。
 	Kind string `json:"kind"`
-	// State 初次签收为 queued，与各项的实际结果分开显示。
+	// State 初次签收为 queued，领取后 running，处理结束为 completed，结果需逐项查看。
 	State string `json:"state"`
 	// Created 是首次持久签收时刻，以 UTC 表示。
 	Created time.Time `json:"created"`
@@ -134,21 +137,46 @@ func (r jobRecord) view(s local.Snapshot) Job {
 		Created: r.Created, Updated: s.Updated, Items: slices.Clone(r.Items)}
 }
 
+// 文件校验不能证明任务语义有效。未知步骤、缺输入或处理顺序矛盾时禁止领取。
 func (r jobRecord) valid(id string) bool {
 	if r.Schema != 1 || !commandKey.MatchString(r.RequestKey) || id != jobID(r.RequestKey) ||
-		r.Created.IsZero() || r.Kind != "demo" || r.Hash != r.fingerprint() || len(r.Items) != 3 || r.State != "queued" {
+		r.Created.IsZero() || r.Kind != "demo" || r.Hash != r.fingerprint() || len(r.Items) != 3 {
 		return false
 	}
 	var messages []jsontext.Value
 	if json.Unmarshal(r.Input, &messages) != nil || len(messages) != len(r.Items) {
 		return false
 	}
+	pending, ready := 0, 0
 	for _, item := range r.Items {
-		if item.Outcome != "pending" || item.Reason != "" {
+		switch item {
+		case Item{Outcome: "pending"}:
+			pending++
+			continue
+		case Item{Outcome: "done"}:
+			ready++
+		case Item{Outcome: "reused", Reason: "duplicate"}:
+			if ready == 0 {
+				return false
+			}
+		case Item{Outcome: "failed", Reason: "invalid"}:
+		default:
+			return false
+		}
+		if pending > 0 {
 			return false
 		}
 	}
-	return true
+	switch r.State {
+	case "queued":
+		return pending == len(r.Items)
+	case "running":
+		return pending > 0
+	case "completed":
+		return pending == 0
+	default:
+		return false
+	}
 }
 
 // load 每次从已核对的记录重新派生对外视图。异常不得按“新任务”处理。
@@ -167,6 +195,7 @@ func (a *App) load(id string) (jobRecord, Job, error) {
 	return r, r.view(s), nil
 }
 
+// save 在提交锁内保存完整的一代。文件错误只能转成安全原因，不能向调用者传出路径。
 func (a *App) save(r jobRecord, revision uint64) (Job, error) {
 	b, err := json.Marshal(r)
 	if err != nil {
@@ -202,6 +231,9 @@ func (a *App) Submit(ctx context.Context, cmd DemoCommand) (Job, error) {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.stopped {
+		return Job{}, ErrStopped
+	}
 	if err := ctx.Err(); err != nil {
 		return Job{}, err
 	}
@@ -220,7 +252,15 @@ func (a *App) Submit(ctx context.Context, cmd DemoCommand) (Job, error) {
 		return Job{}, err
 	}
 	r.Created = time.Now().UTC()
-	return a.save(r, 0)
+	job, err = a.save(r, 0)
+	if err == nil {
+		// 仅负责唤醒。通知合并甚至丢失，下一轮仍可从已签收记录恢复。
+		select {
+		case a.wake <- struct{}{}:
+		default:
+		}
+	}
+	return job, err
 }
 
 // GetJob 按 ID 查询，不推动任务或重复提交。损坏项只返回隔离提示。
