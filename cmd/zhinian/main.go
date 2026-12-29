@@ -49,14 +49,16 @@ func run(ctx context.Context, l net.Listener, out io.Writer, data *local.Data, b
 		}
 	}
 	ui.Activate = func(proof string) (string, error) {
-		receipt, err := instance.Accept(proof)
+		receipt, manual, err := instance.Accept(proof)
 		if err != nil {
 			return "", err
 		}
 		if err := ui.PairingCode(); err != nil {
 			return "", err
 		}
-		open()
+		if !manual {
+			open()
+		}
 		return receipt, nil
 	}
 	server := http.Server{

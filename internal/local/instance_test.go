@@ -18,20 +18,20 @@ func TestActivateOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	addr, proof, receipt, err := Activation(dir)
+	addr, proof, receipt, err := Activation(dir, false)
 	if err != nil || addr != host || proof == receipt || len(proof) < 32 {
 		t.Fatal("启动器未能查到可信本机联络信息")
 	}
-	if _, err := i.Accept("invalid"); err == nil {
+	if _, _, err := i.Accept("invalid"); err == nil {
 		t.Fatal("错误凭据不能唤醒")
 	}
 	var wins atomic.Int32
 	var wg sync.WaitGroup
 	for range 8 {
 		wg.Go(func() {
-			got, err := i.Accept(proof)
+			got, manual, err := i.Accept(proof)
 			if err == nil {
-				if got != receipt {
+				if manual || got != receipt {
 					t.Error("无法验证原实例")
 				}
 				wins.Add(1)
@@ -44,24 +44,24 @@ func TestActivateOnce(t *testing.T) {
 	if wins.Load() != 1 {
 		t.Fatal("同一个凭据必须且只能生效一次")
 	}
-	_, next, ack, err := Activation(dir)
+	_, next, ack, err := Activation(dir, false)
 	if err != nil || next == proof || ack == receipt {
 		t.Fatal("一次使用后未轮换")
 	}
 	if err := i.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, err := Activation(dir); err == nil {
+	if _, _, _, err := Activation(dir, false); err == nil {
 		t.Fatal("退出后仍可联络")
 	}
-	if _, err := i.Accept(next); err == nil {
+	if _, _, err := i.Accept(next); err == nil {
 		t.Fatal("退出后仍可唤醒")
 	}
 	again, err := d.Announce(host)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := again.Accept(next); err == nil {
+	if _, _, err := again.Accept(next); err == nil {
 		t.Fatal("旧实例凭据重放成功")
 	}
 	if err := again.Close(); err != nil {
@@ -82,7 +82,7 @@ func TestContactBounds(t *testing.T) {
 			t.Fatal("不安全的地址被接受")
 		}
 	}
-	if _, _, _, err := Activation(dir); err == nil {
+	if _, _, _, err := Activation(dir, false); err == nil {
 		t.Fatal("拒绝后留下联络文件")
 	}
 	if _, err := os.Lstat(filepath.Join(dir, "private", "run")); !errors.Is(err, os.ErrNotExist) {
@@ -96,7 +96,7 @@ func TestContactBounds(t *testing.T) {
 	if err := os.WriteFile(file, []byte(`{"host":"invalid.example:123","key":"fake"}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if host, p, r, err := Activation(dir); err == nil || host != "" || p != "" || r != "" {
+	if host, p, r, err := Activation(dir, false); err == nil || host != "" || p != "" || r != "" {
 		t.Fatal("读取了非法联络文件")
 	}
 	if err := i.Close(); err == nil {
@@ -121,7 +121,7 @@ func TestActivationRejectsAmbiguousPath(t *testing.T) {
 		}
 	}()
 	bad := filepath.Join(path, "other") + string(os.PathSeparator) + ".."
-	if _, _, _, err := Activation(bad); err == nil {
+	if _, _, _, err := Activation(bad, false); err == nil {
 		t.Fatal("使用了父级跳转后指向的实例")
 	}
 }

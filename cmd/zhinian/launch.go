@@ -50,7 +50,7 @@ func launch(ctx context.Context, args []string, out io.Writer, browse func(strin
 	}
 	data, err := local.OpenData(*dir)
 	if errors.Is(err, local.ErrInUse) {
-		return notify(ctx, *dir, out)
+		return notify(ctx, *dir, *manual, out)
 	}
 	if err != nil {
 		return err
@@ -65,8 +65,8 @@ func launch(ctx context.Context, args []string, out io.Writer, browse func(strin
 
 // notify 只连接已校验的本机地址。端口可能已经重用，拒绝代理与重定向，
 // 必须验证原实例的回执，不跟随新地址、不自行打开页面或抢锁。
-func notify(ctx context.Context, dir string, out io.Writer) error {
-	host, proof, expected, err := local.Activation(dir)
+func notify(ctx context.Context, dir string, manual bool, out io.Writer) error {
+	host, proof, expected, err := local.Activation(dir, manual)
 	if err != nil {
 		return err
 	}

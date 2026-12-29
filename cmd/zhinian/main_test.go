@@ -62,6 +62,22 @@ func TestLoopbackEmbeddedAndShutdown(t *testing.T) {
 }
 
 func TestSecondLaunch(t *testing.T) {
+	for _, tc := range []struct {
+		name                      string
+		firstManual, secondManual bool
+		opens                     int32
+	}{
+		{"均允许", false, false, 2},
+		{"原进程手动", true, false, 0},
+		{"后启动手动", false, true, 1},
+		{"均手动", true, true, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) { checkLaunches(t, tc.firstManual, tc.secondManual, tc.opens) })
+	}
+}
+
+func checkLaunches(t *testing.T, firstManual, secondManual bool, want int32) {
+	t.Helper()
 	dir := t.TempDir()
 	ctx, stop := context.WithTimeout(t.Context(), 10*time.Second)
 	defer stop()
@@ -79,8 +95,15 @@ func TestSecondLaunch(t *testing.T) {
 		return nil
 	}
 	args := []string{"-data", dir}
+	firstArgs := args
+	if firstManual {
+		firstArgs = append(firstArgs, "-no-browser")
+	}
+	if secondManual {
+		args = append(args, "-no-browser")
+	}
 	done := make(chan error, 1)
-	go func() { err := launch(ctx, args, w, browse); _ = w.Close(); done <- err }()
+	go func() { err := launch(ctx, firstArgs, w, browse); _ = w.Close(); done <- err }()
 	lines := bufio.NewScanner(r)
 	if !lines.Scan() || !strings.HasPrefix(lines.Text(), "知年 http://127.0.0.1:") {
 		t.Fatal("未显示本机地址")
@@ -89,11 +112,13 @@ func TestSecondLaunch(t *testing.T) {
 		t.Fatal("未在原实例配对")
 	}
 	first := lines.Text()
-	// 以首次打开回调为准，不靠固定延时猜启动完成。
-	select {
-	case <-ready:
-	case <-ctx.Done():
-		t.Fatal("未打开页面")
+	// 启用自动打开时，等待首次回调。手动模式以已读到运行窗口的两行输出为准。
+	if !firstManual {
+		select {
+		case <-ready:
+		case <-ctx.Done():
+			t.Fatal("未打开页面")
+		}
 	}
 	var output bytes.Buffer
 	second := make(chan error, 1)
@@ -108,10 +133,10 @@ func TestSecondLaunch(t *testing.T) {
 	}
 	select {
 	case err := <-second:
-		if err != nil || opened.Load() != 2 || strings.Contains(output.String(), "配对码") ||
+		if err != nil || opened.Load() != want || strings.Contains(output.String(), "配对码") ||
 			strings.Contains(output.String(), strings.TrimPrefix(first, "配对码 ")) ||
 			strings.Contains(output.String(), strings.TrimPrefix(lines.Text(), "配对码 ")) || !strings.Contains(output.String(), "原窗口") {
-			t.Fatal("重复启动未完成握手", err)
+			t.Fatalf("握手或打开次数不符，期望 %d 实得 %d，错误 %v", want, opened.Load(), err)
 		}
 	case <-ctx.Done():
 		t.Fatal("第二个进程没有退出")

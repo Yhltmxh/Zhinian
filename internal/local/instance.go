@@ -99,21 +99,23 @@ func (d *Data) Announce(host string) (*Instance, error) {
 }
 
 // Accept 校验一次性唤醒请求并先轮换凭据。失败不可打开浏览器，成功回执也不能用于登录。
-func (i *Instance) Accept(proof string) (string, error) {
+// 返回的 manual 为真时只在原窗口更新短码。为假时仍应遵守原进程的禁用设置。
+func (i *Instance) Accept(proof string) (receipt string, manual bool, err error) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
-	if i.dir == nil || !hmac.Equal([]byte(proof), []byte(i.current.proof("open"))) {
-		return "", errUnsafe
+	manual = hmac.Equal([]byte(proof), []byte(i.current.proof("manual")))
+	if i.dir == nil || !manual && !hmac.Equal([]byte(proof), []byte(i.current.proof("open"))) {
+		return "", false, errUnsafe
 	}
 	seen, err := readContact(i.dir)
 	if err != nil || seen != i.current {
-		return "", errUnsafe
+		return "", false, errUnsafe
 	}
-	receipt := seen.proof("accepted")
+	receipt = seen.proof("accepted")
 	if err := i.rotate(); err != nil {
-		return "", err
+		return "", false, err
 	}
-	return receipt, nil
+	return receipt, manual, nil
 }
 
 // Close 使所有唤醒请求失效并只清理本进程的联络文件。
@@ -137,7 +139,8 @@ func (i *Instance) Close() error {
 
 // Activation 仅供未能取得目录锁的启动器读取。返回回环地址、一次性请求及预期回执。
 // 请求只交给该地址，收到匹配回执才确认原实例已响应，不能把任何凭据写入日志。
-func Activation(path string) (host, proof, receipt string, err error) {
+// manual 为真时，唤醒证明只允许更新配对码。
+func Activation(path string, manual bool) (host, proof, receipt string, err error) {
 	dir, err := absoluteRoot(path)
 	if err != nil {
 		return "", "", "", errUnsafe
@@ -165,5 +168,9 @@ func Activation(path string) (host, proof, receipt string, err error) {
 	if err != nil {
 		return "", "", "", err
 	}
-	return c.Host, c.proof("open"), c.proof("accepted"), nil
+	action := "open"
+	if manual {
+		action = "manual"
+	}
+	return c.Host, c.proof(action), c.proof("accepted"), nil
 }
