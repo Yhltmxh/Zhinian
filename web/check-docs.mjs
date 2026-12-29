@@ -60,10 +60,17 @@ export function issues(file, source) {
             continue;
           check(field, field.name?.getText(tree) ?? "公开成员");
         }
+        return;
       }
-      if (!ts.isBlock(child)) ts.forEachChild(child, members);
+      // 只沿公开签名继续找内联字段，局部变量和函数体里的类型不对调用者公开。
+      if (ts.isFunctionLike(child)) {
+        child.typeParameters?.forEach(members);
+        child.parameters.forEach(members);
+        if (child.type) members(child.type);
+      } else if (!ts.isBlock(child)) {
+        ts.forEachChild(child, members);
+      }
     }
-    if (ts.isVariableStatement(n) || ts.isFunctionDeclaration(n)) return;
     members(n);
   }
   if (!/^\s*\/\*\*\s+[^\s*]/u.test(source)) report(tree, "模块缺职责说明");
@@ -79,6 +86,12 @@ export function issues(file, source) {
       check(n, names[0] ?? "导出");
   }
   for (const n of tree.statements) {
+    if (ts.isExportAssignment(n)) {
+      const name = ts.isIdentifier(n.expression) && n.expression.text;
+      if (name && declared.has(name)) check(declared.get(name), name);
+      else check(n, "默认导出");
+      continue;
+    }
     if (!ts.isExportDeclaration(n) || !n.exportClause) continue;
     if (ts.isNamespaceExport(n.exportClause)) {
       check(n, n.exportClause.name.text);

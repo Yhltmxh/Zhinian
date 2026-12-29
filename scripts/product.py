@@ -121,6 +121,8 @@ def typecheck(config):
     parts = ("strictNullChecks", "noImplicitAny", "noImplicitThis", "strictFunctionTypes",
              "strictBindCallApply", "strictPropertyInitialization", "useUnknownInCatchVariables",
              "alwaysStrict", "strictBuiltinIteratorReturn")
+    if options.get("noCheck") is True:
+        raise ValueError(f"{config} 不得以 noCheck 跳过类型检查")
     if options.get("strict") is not True or any(options.get(p) is False for p in parts):
         raise ValueError(f"{config} 必须启用完整 strict")
     included = {(config.parent / f).resolve() for f in settings.get("files", [])}

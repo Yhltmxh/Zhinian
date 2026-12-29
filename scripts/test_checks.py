@@ -239,6 +239,9 @@ class ProductTests(unittest.TestCase):
             config.write_text('{"compilerOptions":{"strict":false}}')
             with self.assertRaisesRegex(ValueError, "strict"):
                 typecheck(config)
+            config.write_text('{"compilerOptions":{"strict":true,"noCheck":true}}')
+            with self.assertRaisesRegex(ValueError, "noCheck"):
+                typecheck(config)
             config.write_text('{"compilerOptions":{"strict":true}}')
             typecheck(config)
             for code, error in [

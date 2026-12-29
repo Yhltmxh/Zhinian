@@ -47,3 +47,26 @@ test("缺注、错位、别名和参数错配定位到声明", () => {
     /模块/,
   );
 });
+
+test("默认导出和显式签名中的公开字段需要说明", () => {
+  const start = '/** 接口。 */\nimport "x";\n';
+  for (const [code, reason] of [
+    ["function load() {}\nexport default load;", /load/],
+    ["export default () => 1;", /默认导出/],
+    [
+      "/** 读取。 */\nexport function read(): { id: string } {return {id:''}}",
+      /id/,
+    ],
+    ["/** 读取。 */\nexport const read = (p: { id: string }) => p.id;", /id/],
+  ]) {
+    assert.match(issues("test.ts", start + code).join("\n"), reason);
+  }
+  assert.deepEqual(
+    issues(
+      "test.ts",
+      start +
+        "/** 获取签收。 */\nfunction load(): {\n/** 签收号。 */\n id:string\n} {const p:{x:number}={x:1};return {id:''}}\nexport default load;",
+    ),
+    [],
+  );
+});

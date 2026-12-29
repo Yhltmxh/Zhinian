@@ -75,7 +75,7 @@ rg -n 'unknown|送达不明|未送出|超时|重发|重试|备用|自动切换|�
 
 新增能力时在同一入口补相应检查与正反用例。按[依赖预算](../architecture.md#93-a-的依赖预算)锁定工具链，CI 按锁文件安装，不更新清单。方案外工具按 [GO-05](standards.md#go-05) 先说明并取得同意。本地不默认下载。
 
-- **快速检查**　格式只读，Go 跑 `gofmt`、`go vet`，前端核 `strict` 和类型。前端格式与 lint 可评估 Prettier、ESLint、typescript-eslint 和 React Hooks 规则，重点查未使用项、调试残留、显式 `any`、未处理的 Promise、Hook 顺序与依赖。运行目标测试。
+- **快速检查**　格式只读，Go 跑 `gofmt`、`go vet`，前端核 `strict`、拒绝 `noCheck` 并实测类型。前端格式与 lint 可评估 Prettier、ESLint、typescript-eslint 和 React Hooks 规则，重点查未使用项、调试残留、显式 `any`、未处理的 Promise、Hook 顺序与依赖。运行目标测试。
 - **标准检查**　追加[依赖与出口](#依赖与出口核对)、注释、单元与隔离集成回归，先打包前端再构建嵌入资源的 Go 程序。公共契约要测两端与调用者。原生变化加 Windows 构建与对应实测。依赖变更核锁文件、许可证、已知漏洞和完整构建。影响不明时扩大到全部适用项。
 - **完整检查**　追加可自动化的端到端、性能回归和发布包验证。浏览器、目标 Windows 卷及获准真实服务各自留证。不能自动验证的项目逐项标待验。
 
