@@ -12,13 +12,13 @@ import (
 type Message struct {
 	// Role 仅接受 user 和 assistant，避免将其他角色归给用户。
 	Role string `json:"role"`
-	// Text 保留首尾空白，按纯文本显示。
+	// Text 不得全为空白，保留缩进和换行，按纯文本显示。
 	Text string `json:"text"`
 }
 
 // Conversation 是一条合成会话，没有上游身份或存储授权。
 type Conversation struct {
-	// Title 只作展示，不单独用于判重。
+	// Title 不得全为空白，和全部有序消息一起参与精确判重。
 	Title string `json:"title"`
 	// Messages 按发生顺序排列，至少一条。
 	Messages []Message `json:"messages"`
@@ -34,10 +34,12 @@ type Inspection struct {
 	Invalid int `json:"invalid"`
 }
 
-// InspectDemo 只在内存核对合成会话数组，无法分条时拒绝整批。
+// InspectDemo 只在内存核对 1 至 1000 项合成会话，输入上限为 1 MiB。
+// 无法分条、数量或大小越界时拒绝整批，字段缺失、重复或未知只拒绝所在项。
 func InspectDemo(data []byte) (Inspection, error) {
+	// 外层只划分原始字节，不解释字段。内层仍须严格拒绝重复键。
 	var conversations []jsontext.Value
-	if len(data) > 1<<20 || json.Unmarshal(data, &conversations) != nil || len(conversations) == 0 || len(conversations) > 1000 {
+	if len(data) > 1<<20 || json.Unmarshal(data, &conversations, jsontext.AllowDuplicateNames(true)) != nil || len(conversations) == 0 || len(conversations) > 1000 {
 		return Inspection{}, errors.New("演示格式不符")
 	}
 	var result Inspection

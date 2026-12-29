@@ -53,3 +53,12 @@ func TestInspectBadRecords(t *testing.T) {
 		}
 	}
 }
+
+func TestDemoDuplicateFieldIsolated(t *testing.T) {
+	good := example(t)
+	bad := strings.Replace(good, "{", `{"title":"重复字段",`, 1)
+	got, err := InspectDemo([]byte("[" + good + "," + bad + "," + good + "]"))
+	if err != nil || len(got.Ready) != 1 || got.Duplicates != 1 || got.Invalid != 1 {
+		t.Fatalf("可分条时只隔离含重名字段的项，错误 %v", err)
+	}
+}
