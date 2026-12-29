@@ -20,7 +20,7 @@ type Readings struct {
 	Set local.MarkdownSet `json:"-"`
 	// Marks 与 Set.Files 逐个对应，未关联的文件也要保护。
 	Marks []ReadingMark `json:"-"`
-	// Missing 是未找到原文件的已登记发布数。
+	// Missing 是本轮未核实为可读 Markdown 的发布数，不表示已删除。
 	Missing int `json:"-"`
 }
 
@@ -65,6 +65,9 @@ func (a *Archive) Readings(ctx context.Context, grant string) (Readings, error) 
 	}
 	out := Readings{Root: want.Record, Set: set}
 	before := maps.Clone(history.Protected)
+	if rev == 0 {
+		history.unknown(published)
+	}
 	if err = out.associate(published, history.Protected); err != nil {
 		return Readings{}, err
 	}
@@ -109,6 +112,35 @@ func readingError(ctx context.Context, err error) error {
 	return ErrUnverified
 }
 
+// 首次登记时可能已经有早期版本的发布回执，或整份保护表曾被移走。
+// 这些回执不能证明保护历史连续，必须先把旧版本按未知保护，再发布新文件。
+func (h readingHistory) unknown(published []local.Published) {
+	for _, p := range published {
+		h.Protected[p.Create.Record] = "unknown"
+	}
+}
+
+// 调用者在发布前持提交锁。只在保护表不存在时初始化。旧版本按未知保护不影响新发布。
+func (a *Archive) beginReadings(ctx context.Context, s *local.Sources) error {
+	h, rev, err := a.loadReadings(s.Identity())
+	if err != nil || rev != 0 {
+		return err
+	}
+	earlier, err := s.Publications(ctx)
+	if err != nil {
+		return ErrUnverified
+	}
+	h.unknown(earlier)
+	body, err := json.Marshal(h, json.Deterministic(true))
+	if err != nil || ctx.Err() != nil {
+		return ErrUnverified
+	}
+	if _, err = a.data.SaveSnapshot("readings", "L"+s.Identity(), 0, body); err != nil {
+		return ErrUnverified
+	}
+	return nil
+}
+
 // 每个版本的保护只增不减。路径和原始基线以当时发布回执为准，不从阅读版反推。
 type readingHistory struct {
 	// Schema 仅识别已知的保护记录。
@@ -125,11 +157,11 @@ func (a *Archive) loadReadings(root string) (readingHistory, uint64, error) {
 		return readingHistory{Schema: 1, Root: root, Protected: map[string]string{}}, 0, nil
 	}
 	var h readingHistory
-	if err != nil || json.Unmarshal(s.Body, &h, json.RejectUnknownMembers(true)) != nil || h.Schema != 1 || h.Root != root || len(h.Protected) == 0 {
+	if err != nil || json.Unmarshal(s.Body, &h, json.RejectUnknownMembers(true)) != nil || h.Schema != 1 || h.Root != root || h.Protected == nil {
 		return readingHistory{}, 0, ErrUnverified
 	}
 	for key, reason := range h.Protected {
-		if !hashID.MatchString(key) || reason != "edited" && reason != "missing" && reason != "identity" {
+		if !hashID.MatchString(key) || reason != "edited" && reason != "missing" && reason != "identity" && reason != "unknown" {
 			return readingHistory{}, 0, ErrUnverified
 		}
 	}
@@ -145,7 +177,10 @@ func (a *Archive) currentReadings(root string, rev uint64) bool {
 // 只比较阅读版开头的明确版本行。它可以否定或提示关联，不能证明文件身份。
 // 不在消息围栏、批注或任意位置搜索相似字样。
 func readingHint(text string) string {
-	text = strings.TrimPrefix(text, "\ufeff")
+	_, text, ok := local.SplitMarkdownHeader(text)
+	if !ok {
+		return ""
+	}
 	var ref Ref
 	for i := range 7 {
 		line, rest, _ := strings.Cut(text, "\n")

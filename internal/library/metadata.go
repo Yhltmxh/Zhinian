@@ -8,6 +8,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/Yhltmxh/Zhinian/internal/local"
 )
 
 // Metadata 只包含从磁盘原文读出的导航信息。不能用它重建文件或证明归属。
@@ -29,11 +31,9 @@ type Metadata struct {
 var noteID = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_-]{0,95}$`)
 var inlineTag = regexp.MustCompile(`(?:^|[[:space:]])#([\pL\pN\pM/_-]+)`)
 
-const maxHeader = 64 << 10
-
 // 只提取展示所需的有限字段。所有字节及未知语法仍以磁盘原件为准。
 func metadata(file, text string) Metadata {
-	fields, body, ok := splitHeader(text)
+	fields, body, ok := local.SplitMarkdownHeader(text)
 	var result Metadata
 	if !ok || !result.properties(fields) {
 		result = Metadata{Uncertain: true}
@@ -73,30 +73,6 @@ func unique(values []string, value string) []string {
 
 func simpleText(value string) bool {
 	return value != "" && len(value) <= 512 && utf8.ValidString(value) && strings.IndexFunc(value, unicode.IsControl) < 0
-}
-
-// 只有文件开头的完整属性区才有意义。没有结束标志时不能把里面的文字认作正文链接。
-func splitHeader(text string) (fields, body string, ok bool) {
-	text = strings.TrimPrefix(text, "\ufeff")
-	first, rest, newline := strings.Cut(text, "\n")
-	if strings.TrimSuffix(first, "\r") != "---" {
-		return "", text, true
-	}
-	if !newline {
-		return "", "", false
-	}
-	left := rest
-	for len(rest)-len(left) <= maxHeader {
-		line, next, more := strings.Cut(left, "\n")
-		if strings.TrimSuffix(line, "\r") == "---" {
-			return rest[:len(rest)-len(left)], next, true
-		}
-		if !more {
-			break
-		}
-		left = next
-	}
-	return "", "", false
 }
 
 // 不展开 YAML 引用、类型和多行值。复杂值整体交还用户核对，尤其不能猜 zn_id。

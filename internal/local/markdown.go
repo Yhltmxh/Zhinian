@@ -78,3 +78,27 @@ func (s *libraryRoot) Markdown(ctx context.Context) (MarkdownSet, error) {
 	}
 	return result, nil
 }
+
+// SplitMarkdownHeader 只分离文件开头的完整属性区，不解释具体字段。没有结束标志时不能把里面的文字认作正文链接。
+func SplitMarkdownHeader(text string) (fields, body string, ok bool) {
+	text = strings.TrimPrefix(text, "\ufeff")
+	first, rest, newline := strings.Cut(text, "\n")
+	if strings.TrimSuffix(first, "\r") != "---" {
+		return "", text, true
+	}
+	if !newline {
+		return "", "", false
+	}
+	left := rest
+	for len(rest)-len(left) <= 64<<10 {
+		line, next, more := strings.Cut(left, "\n")
+		if strings.TrimSuffix(line, "\r") == "---" {
+			return rest[:len(rest)-len(left)], next, true
+		}
+		if !more {
+			break
+		}
+		left = next
+	}
+	return "", "", false
+}

@@ -262,6 +262,12 @@ func (a *Archive) publish(ctx context.Context, e evidence, want policy.Access, b
 	if err := ctx.Err(); err != nil {
 		return Result{}, err
 	}
+	if err := a.beginReadings(ctx, s); err != nil {
+		return Result{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return Result{}, err
+	}
 	_, err = s.PublishNew(e.Write, body, want.Grant)
 	if err != nil {
 		return Result{}, fileError(err)

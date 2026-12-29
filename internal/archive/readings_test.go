@@ -185,3 +185,67 @@ func TestForeignReadingIsNeverEvidence(t *testing.T) {
 		t.Fatal("归属表损坏后仍交付", err)
 	}
 }
+
+func TestMissingReadingHistoryDoesNotUndoProtection(t *testing.T) {
+	dir := t.TempDir()
+	a := openArchive(t, dir)
+	ref, r := saveVersion(t, a, chatInput(), "1")
+	g := permitDisk(t, a, r.Root, "2")
+	name := filepath.Join(dir, "sources", ref.path())
+	raw, err := os.ReadFile(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(name, append(raw, []byte("\n#标签")...), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Readings(t.Context(), g); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(name, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(dir, "private", "readings", "L"+r.Root), filepath.Join(dir, "移出旧表")); err != nil {
+		t.Fatal(err)
+	}
+	view, err := a.Readings(t.Context(), g)
+	if err != nil || len(view.Marks) != 1 || view.Marks[0].Protection != "unknown" {
+		t.Fatal("缺少保护历史时当成从未人工编辑", err)
+	}
+	next, _ := saveVersion(t, a, extend(chatInput(), "新的增量"), "3")
+	again, err := a.Readings(t.Context(), g)
+	if err != nil || len(again.Marks) != 2 {
+		t.Fatal(err)
+	}
+	want := map[string]string{ref.Scope(): "unknown", next.Scope(): ""}
+	for _, m := range again.Marks {
+		if reason, ok := want[m.Scope]; !ok || reason != m.Protection {
+			t.Fatal("新增回执覆盖保护历史或串用其他版本的保护")
+		}
+		delete(want, m.Scope)
+	}
+}
+
+func TestDuplicateReadingAfterAddedHeader(t *testing.T) {
+	dir := t.TempDir()
+	a := openArchive(t, dir)
+	ref, r := saveVersion(t, a, chatInput(), "1")
+	grant := permitDisk(t, a, r.Root, "2")
+	body, err := os.ReadFile(filepath.Join(dir, "sources", ref.path()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	copy := append([]byte("\ufeff---\r\ntags: [复制]\r\n---\r\n"), body...)
+	if err := os.WriteFile(filepath.Join(dir, "sources", "副本.md"), copy, 0600); err != nil {
+		t.Fatal(err)
+	}
+	view, err := a.Readings(t.Context(), grant)
+	if err != nil || len(view.Marks) != 2 {
+		t.Fatal(err)
+	}
+	for _, item := range view.Marks {
+		if item.Scope != "" || item.Issue != "duplicate" || item.Protection == "" {
+			t.Fatal("属性区掩盖了同号阅读版")
+		}
+	}
+}
