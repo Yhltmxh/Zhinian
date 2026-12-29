@@ -26,6 +26,13 @@ export function usePermissions(token: string, expire: () => void) {
       if (document.hidden) return;
       const controller = new AbortController();
       active = controller;
+      // 同一窗口只有一个计时器。后端响应挂起时独立撤下旧展示，迟到的结果不再生效。
+      timer = window.setTimeout(() => {
+        controller.abort();
+        setStatus(null);
+        setError("核对权限超时。已隐藏原话，稍后会自动重查。");
+        timer = window.setTimeout(read, 4000);
+      }, 3000);
       void request("/api/permissions", token, undefined, controller.signal)
         .then((value) => {
           if (controller.signal.aborted) return;
@@ -44,7 +51,9 @@ export function usePermissions(token: string, expire: () => void) {
           setError(feedback(err));
         })
         .finally(() => {
-          if (!controller.signal.aborted) timer = window.setTimeout(read, 4000);
+          if (controller.signal.aborted) return;
+          window.clearTimeout(timer);
+          timer = window.setTimeout(read, 4000);
         });
     }
     function refresh() {

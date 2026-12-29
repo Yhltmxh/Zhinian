@@ -508,6 +508,28 @@ try {
   await allowRead.click();
   await original.getByText(example.title, { exact: true }).waitFor();
   assert.equal(await original.getByText(/人工补充的合成批注/).count(), 0);
+  stage = "权限刷新挂起时旧原文限时清除，重新查询才恢复";
+  const hold = Promise.withResolvers();
+  await observer.route(
+    "**/api/permissions",
+    async (route) => {
+      await hold.promise;
+      await route.abort();
+    },
+    { times: 1 },
+  );
+  try {
+    await observer.getByText(/核对权限超时/).waitFor({ timeout: 11000 });
+    assert.equal(await original.count(), 0);
+    assert.equal(
+      await observer.getByText(example.title, { exact: true }).count(),
+      0,
+    );
+  } finally {
+    hold.resolve();
+  }
+  await button(observer, "刷新归档").click();
+  await original.getByText(example.title, { exact: true }).waitFor();
   await restart.bringToFront();
   await goTo(restart, "任务");
   // 等待本次切换的首次查询完成，避免模拟的过期响应提前命中初次加载。
