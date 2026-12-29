@@ -160,11 +160,11 @@ func TestReadingCopySizeForPunctuation(t *testing.T) {
 	}
 	in.Branch = &Branch{Tip: in.Messages[1].Key}
 	r := mustRef(t, in)
-	legacy := readingCopy(in, r, 2, nil)
+	legacy := render(in, r, 2, nil)
 	if len(legacy) <= local.SnapshotLimit {
 		t.Fatal("未重现旧格式的字符展开")
 	}
-	if body := markdown(in, r); len(body) > local.SnapshotLimit || !bytes.Contains(body, []byte(in.Messages[1].Key)) {
+	if body := markdown(in, r); !bytes.Equal(body, readingCopy(in, r, 2, nil)) || len(body) > local.SnapshotLimit || !bytes.Contains(body, []byte(in.Messages[1].Key)) {
 		t.Fatalf("合法输入无法保留完整定位，阅读版共 %d 字节", len(body))
 	}
 }
@@ -246,7 +246,7 @@ func TestDeltaWithLargeEscapedKeys(t *testing.T) {
 	c := compareVersions(ref, more)
 	c.plan.First = base.Version
 	c.consider(base, in, nil)
-	if left != 0 || len(readingCopy(more, ref, 3, &c.plan)) <= local.SnapshotLimit {
+	if left != 0 || len(render(more, ref, 3, &c.plan)) <= local.SnapshotLimit {
 		t.Fatal("未覆盖旧版增量超限的边界")
 	}
 	raw := more.Messages[1].Key
@@ -256,5 +256,20 @@ func TestDeltaWithLargeEscapedKeys(t *testing.T) {
 	}
 	if body := readingCopy(more, ref, currentSchema, &c.plan); len(body) > local.SnapshotLimit {
 		t.Fatalf("阅读版超过写入上限，共 %d 字节", len(body))
+	}
+	// 模拟旧版已经收好证据，但文件超限，连新建意图也未能登记。升级后重交必须能
+	// 继续此操作，文件已暂存、已发布和回执补记时也必须使用完全相同的字节。
+	a := openArchive(t, t.TempDir())
+	saveVersion(t, a, in, "1")
+	r := request(t, a, more, "2")
+	e := evidence{Schema: 3, Input: more, Ref: ref, Delta: &c.plan, Write: ref.write(r.Root, true)}
+	if err := a.persist(e, 0); err != nil || !a.data.UnusedWrite(e.Write.Operation) {
+		t.Fatal("未能模拟超限遗留证据", err)
+	}
+	if _, err := a.Save(t.Context(), r); err != nil {
+		t.Fatal("升级后仍因阅读版超限无法继续", err)
+	}
+	if ok, err := a.Confirmed(t.Context(), r); err != nil || !ok {
+		t.Fatal("不能核实升级后补办的回执", err)
 	}
 }

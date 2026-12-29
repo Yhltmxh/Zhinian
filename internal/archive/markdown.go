@@ -76,6 +76,16 @@ func messageKey(schema int, key string) string {
 
 // 文件字节必须由登记意图时的格式决定，避免升级令已确认或仅暂存的阅读版失效。
 func readingCopy(in Input, ref Ref, schema int, d *delta) []byte {
+	body := render(in, ref, schema, d)
+	// 前三版在登记文件意图前就拒绝超过 8 MiB 的阅读版。此时只可能留有归档证据。
+	// 把当年的上限和补办格式固定下来，日后调整容量时仍能同样核对暂存与回执。
+	if schema < 4 && len(body) > 8<<20 {
+		return render(in, ref, 4, d)
+	}
+	return body
+}
+
+func render(in Input, ref Ref, schema int, d *delta) []byte {
 	var out bytes.Buffer
 	fmt.Fprintf(&out, "# %s\n\n", inline(in.Title))
 	// 临时位置仅留在私有证据。换批重授后补写时，不能把前一次的位置带入新发布的文件。
