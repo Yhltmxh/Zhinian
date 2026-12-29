@@ -9,7 +9,16 @@ import { spawn, execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { createInterface } from "node:readline";
 import { once } from "node:events";
-import { mkdtemp, readdir, rm, readFile, appendFile } from "node:fs/promises";
+import {
+  mkdtemp,
+  readdir,
+  rm,
+  readFile,
+  appendFile,
+  mkdir,
+  writeFile,
+  rename,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve, join } from "node:path";
 import assert from "node:assert/strict";
@@ -549,6 +558,93 @@ try {
   await allowRead.click();
   await original.getByText(example.title, { exact: true }).waitFor();
   assert.equal(await original.getByText(/人工补充的合成批注/).count(), 0);
+  stage = "查看磁盘批注并跳到单独获准的原始版本";
+  await observer.setViewportSize({ width: 1180, height: 880 });
+  await button(observer, "资料库文件").click();
+  await button(observer, "允许读取资料库").click();
+  await button(observer, "检查资料库").click();
+  const diskList = observer.getByRole("region", { name: "文件列表" });
+  const diskPage = observer.getByRole("region", { name: "磁盘原文" });
+  await diskList
+    .getByRole("button", { name: new RegExp(example.title) })
+    .click();
+  await diskPage.getByText("检测到外改，整份保护").waitFor();
+  assert.equal(await diskPage.locator("pre").textContent(), before + note);
+  await button(observer, "查看归档原话").click();
+  await original.getByText(example.title, { exact: true }).waitFor();
+  assert.equal(await original.getByText(/人工补充的合成批注/).count(), 0);
+  stage = "主库缺失不创建，挂载后手动允许并检查";
+  await button(observer, "主库笔记").click();
+  await observer.getByText("未连接主库", { exact: true }).waitFor();
+  assert.ok(!(await readdir(root)).includes("vault"));
+  const libraryDir = join(root, "vault");
+  await mkdir(join(libraryDir, "计算机网络"), { recursive: true });
+  await mkdir(join(libraryDir, ".obsidian"));
+  await writeFile(join(libraryDir, ".obsidian", "内部.md"), "# 不应列出的配置");
+  const pathBefore = join(libraryDir, "计算机网络", "连接.md");
+  const manual =
+    '# TCP 连接管理\n\n连接关闭和超时。 #网络 #TCP\n\n<img src="https://example.invalid/pixel"><script>window.alert(1)</script>';
+  await writeFile(pathBefore, manual);
+  await writeFile(
+    join(libraryDir, "索引.md"),
+    "---\nzn_id: N4\naliases: [连接过程]\n---\n# TCP 笔记",
+  );
+  await writeFile(join(libraryDir, "图.png"), "合成附件");
+  await button(observer, "刷新归档").click();
+  await button(observer, "允许读取主库").click();
+  await button(observer, "检查主库").click();
+  const network = diskList.getByRole("button", { name: /TCP 连接管理/ });
+  await network.waitFor();
+  assert.equal(await diskList.getByRole("button").count(), 2);
+  assert.equal(await observer.getByText(/不应列出的配置/).count(), 0);
+  assert.equal(await diskPage.count(), 0);
+  await network.focus();
+  await observer.keyboard.press("Enter");
+  await diskPage.getByText("人工笔记，整份保护").waitFor();
+  assert.equal(await diskPage.locator("pre").textContent(), manual);
+  assert.equal(await diskPage.locator("img,script").count(), 0);
+  assert.ok(await diskPage.evaluate((el) => el === document.activeElement));
+  await observer.keyboard.press("Escape");
+  assert.ok(await network.evaluate((el) => el === document.activeElement));
+  stage = "移动和标签外改使旧位置失效";
+  const pathAfter = join(libraryDir, "新标题.md");
+  await rename(pathBefore, pathAfter);
+  const edited = manual.replace("#网络", "#协议");
+  await writeFile(pathAfter, edited);
+  await network.click();
+  await observer.getByText(/文件、位置或权限已变化/).waitFor();
+  assert.equal(await diskPage.count(), 0);
+  await button(observer, "检查主库").click();
+  await network.click();
+  await diskPage.getByText("检测到外改，整份保护").waitFor();
+  await diskPage.getByText("计算机网络/连接.md", { exact: true }).waitFor();
+  assert.equal(await diskPage.locator("pre").textContent(), edited);
+  await observer.setViewportSize({ width: 350, height: 740 });
+  assert.ok(
+    await observer.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  );
+  stage = "跨页面撤销主库，旧磁盘显示撤下";
+  await restart.bringToFront();
+  await goTo(restart, "归档");
+  if (!(await grants.count())) await button(restart, "管理本机权限").click();
+  const cancelVault = grants
+    .getByRole("listitem")
+    .filter({ hasText: "主库全部 Markdown" })
+    .getByRole("button", { name: /撤销本机阅读/ });
+  await cancelVault.click();
+  await button(restart, "确认撤销").click();
+  await restart.getByText(/已撤销本机阅读/).waitFor();
+  await observer.bringToFront();
+  await button(observer, "允许读取主库").waitFor();
+  assert.equal((await diskList.count()) + (await diskPage.count()), 0);
+  assert.equal(await readFile(pathAfter, "utf8"), edited);
+  await button(observer, "会话版本").click();
+  await original.getByText(example.title, { exact: true }).waitFor();
+  console.log(
+    "两库独立授权、磁盘原文、批注、改名、外改保护、键盘和跨页撤销通过",
+  );
   stage = "权限刷新挂起时旧原文限时清除，重新查询才恢复";
   const hold = Promise.withResolvers();
   await observer.route(

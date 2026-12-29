@@ -889,3 +889,148 @@ small {
 .original bdi {
   white-space: pre-wrap;
 }
+
+/* 文件和会话共用归档入口，目录选择不触发正文读取。 */
+.archive-modes {
+  display: flex;
+  width: fit-content;
+  max-width: 100%;
+  background: #e7edea;
+  padding: 4px;
+  margin: 0 0 18px;
+  border-radius: 11px;
+  gap: 2px;
+}
+.archive-modes button {
+  flex: 1 0 auto;
+  font-size: 0.94rem;
+  min-height: 34px;
+  padding: 4px clamp(6px, 2.4vw, 22px);
+  background: transparent;
+  border-color: transparent;
+  color: var(--muted);
+}
+.archive-modes [aria-pressed="true"] {
+  background: white;
+  color: var(--dark);
+  box-shadow: 0 1px 4px #203f3020;
+}
+.archive .directory-consent {
+  max-width: 45rem;
+}
+.directory-consent small,
+.directory-heading small,
+.file-page small {
+  color: var(--muted);
+}
+.directory-consent h2 {
+  margin: 4px 0 12px;
+}
+.directory-consent p + p {
+  margin-block: 12px 20px;
+}
+.directory-heading {
+  padding: 16px 22px;
+  margin-bottom: 12px;
+}
+.directory-heading h2 {
+  font-size: 1.08rem;
+}
+.directory-counts {
+  font-size: 0.92rem;
+}
+.directory-grid .task-list label {
+  display: block;
+  margin: 4px 5px 10px;
+  font-weight: 600;
+}
+.directory-grid .task-list input {
+  width: 100%;
+  font-weight: 400;
+  margin-top: 8px;
+  padding-inline: 10px;
+}
+.directory-grid .task-list button {
+  min-width: 0;
+  padding: 10px;
+  gap: 3px;
+}
+.directory-grid .task-list li {
+  min-width: 0;
+}
+.directory-grid .task-list ul {
+  grid-template-columns: minmax(0, 1fr);
+  max-height: 60vh;
+}
+.directory-grid .task-list small {
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+.file-page:focus {
+  outline: none;
+}
+.file-page h2 {
+  margin-bottom: 4px;
+}
+.file-page header {
+  margin-bottom: 12px;
+}
+.file-page .quiet {
+  padding: 2px 6px;
+  min-height: 30px;
+  font-size: 0.9rem;
+}
+.file-page p {
+  font-size: 0.93rem;
+}
+.file-labels:not(:empty) {
+  margin-block: 12px 6px;
+  gap: 6px 10px;
+  font-size: 0.93rem;
+}
+.file-protection {
+  color: var(--accent);
+  margin-top: 12px;
+}
+.file-warning {
+  color: var(--warn);
+  font-size: 0.9rem;
+}
+.file-source {
+  margin-top: 14px;
+}
+.file-source button {
+  font-size: 0.88rem;
+}
+.file-page pre {
+  white-space: pre-wrap;
+  tab-size: 4;
+  overflow-wrap: anywhere;
+  word-break: normal;
+  font:
+    0.97rem/1.84 Consolas,
+    "Microsoft YaHei UI",
+    monospace;
+  border-top: 1px solid var(--line);
+  margin: 20px 0 0;
+  padding: 18px 0 0;
+}
+@media (max-width: 620px) {
+  .archive-modes {
+    width: 100%;
+  }
+  .archive-modes button {
+    font-size: 0.88rem;
+    padding-inline: 3px;
+    flex: 1 1 auto;
+  }
+  .directory-grid .task-list ul {
+    max-height: 216px;
+  }
+  .directory-heading {
+    padding: 14px 16px;
+  }
+  .file-page {
+    scroll-margin-block-start: 10px;
+  }
+}

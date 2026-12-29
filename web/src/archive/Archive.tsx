@@ -13,6 +13,8 @@ import {
 } from "./records.ts";
 import { Reader } from "./Reader.tsx";
 import { Grants } from "./Grants.tsx";
+import { DirectoryPane } from "./Directory.tsx";
+import type { Kind } from "./directories.ts";
 
 /** 外壳持有本页认证和任务定位入口。 */
 interface ArchiveProps {
@@ -298,6 +300,7 @@ function ArchiveList({
 export function Archive({ token, expire, openTask }: ArchiveProps) {
   const { status, error, refresh, changed } = usePermissions(token, expire);
   const [manage, setManage] = useState(false);
+  const [mode, setMode] = useState<"versions" | Kind>("versions");
   const [notice, setNotice] = useState("");
   const [selected, setSelected] = useState("");
   const heading = useRef<HTMLHeadingElement>(null);
@@ -321,7 +324,9 @@ export function Archive({ token, expire, openTask }: ArchiveProps) {
             归档
           </h1>
           <p>
-            按签收时间排列。每份原文单独授权，可在同一会话的可读版本间切换。
+            {mode === "versions"
+              ? "按签收时间排列。每份原文单独授权，可在同一会话的可读版本间切换。"
+              : "查看本机 Markdown 和整份保护状态。两库分别授权，检查不会改写原文。"}
           </p>
         </div>
         <div className="row">
@@ -345,6 +350,25 @@ export function Archive({ token, expire, openTask }: ArchiveProps) {
           </button>
         </div>
       </div>
+      <div className="archive-modes" role="group" aria-label="归档内容">
+        {(["versions", "vault", "sources"] as const).map((value) => (
+          <button
+            key={value}
+            aria-pressed={mode === value}
+            onClick={() => {
+              setMode(value);
+              setNotice("");
+              setManage(false);
+            }}
+          >
+            {value === "versions"
+              ? "会话版本"
+              : value === "vault"
+                ? "主库笔记"
+                : "资料库文件"}
+          </button>
+        ))}
+      </div>
       {notice && (
         <p role="status" className="notice">
           {notice}
@@ -361,7 +385,24 @@ export function Archive({ token, expire, openTask }: ArchiveProps) {
           refresh={update}
         />
       )}
-      {status && (
+      {status && mode !== "versions" && (
+        <DirectoryPane
+          key={mode + "-" + version}
+          token={token}
+          kind={mode}
+          status={status}
+          expire={expire}
+          changed={update}
+          original={(id) => {
+            setSelected(id);
+            setMode("versions");
+            setManage(false);
+            setNotice("");
+            requestAnimationFrame(() => heading.current?.focus());
+          }}
+        />
+      )}
+      {status && mode === "versions" && (
         <ArchiveList
           key={"list-" + version}
           token={token}

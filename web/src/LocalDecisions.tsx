@@ -6,7 +6,11 @@ function createLookup() {
   // 阅读和撤销的目标都只有一个。来源、动作或修订变了就不能重放。
   const choices = new Map<string, Decision>();
   let version = "";
-  return (head: Head, action: "read" | "revoke", target: string) => {
+  return (
+    head: Head,
+    action: "read" | "revoke" | "directory",
+    target: string,
+  ) => {
     const now = head.identity + "-" + head.revision;
     if (version !== now) {
       version = now;
