@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"encoding/json/v2"
 	"errors"
+	"io/fs"
+	"os"
 	"path"
 	"strings"
 	"unicode/utf8"
@@ -95,25 +97,81 @@ func (d *Data) readReplacement(id string) (replacementRecord, uint64, error) {
 }
 
 // 未核对完的操作继续占住旧位置、业务编号和原件身份，不能换个操作号覆盖。
-func (d *Data) availableFor(w Replacement) error {
+func (d *Data) availableFor(ctx context.Context, w Replacement) error {
 	ids, err := d.SnapshotIDs("replacements")
 	if err != nil {
 		return err
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	owners := make(map[string]bool, len(ids))
 	for _, id := range ids {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		owners[id] = true
 		r, _, err := d.readReplacement(id)
 		if err != nil {
 			return err
 		}
-		old := r.Write
-		if strings.EqualFold(id, w.Operation) || old.Root == w.Root && (old.Note == w.Note || strings.EqualFold(old.Path, w.Path) || old.Before.Identity == w.Before.Identity) {
+		if strings.EqualFold(id, w.Operation) || r.constrains(w) {
 			return ErrReplacementChanged
 		}
 	}
-	return nil
+	return d.checkHistory(ctx, owners)
 }
 
-func (s *editSite) remember(w Replacement, body []byte) (replacementRecord, error) {
+// 系统替换后原暂存身份可能已经移入主库。即使它又被移动、改号，核对完成前仍受保护。
+func (r replacementRecord) constrains(w Replacement) bool {
+	old := r.Write
+	return old.Before.Identity == w.Before.Identity || r.Pending == w.Before.Identity ||
+		old.Root == w.Root && (old.Note == w.Note || strings.EqualFold(old.Path, w.Path))
+}
+
+// 现场存在且含准备或替换证据时，缺失意图不能解释成“从未写入”。只留下旧版、
+// 拟写副本的目录可能是登记前中断，保留原处，不认领、不删除。
+func (d *Data) checkHistory(ctx context.Context, owners map[string]bool) (err error) {
+	h, err := d.area("history", false)
+	if errors.Is(err, os.ErrNotExist) && len(owners) == 0 {
+		return nil
+	}
+	if err != nil {
+		return errors.Join(ErrDamaged, err)
+	}
+	defer func() { err = errors.Join(err, h.Close()) }()
+	entries, err := fs.ReadDir(h.FS(), ".")
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		id := entry.Name()
+		if !entry.IsDir() {
+			continue
+		}
+		if owners[id] {
+			delete(owners, id)
+			continue
+		}
+		work, err := childDir(h, id, false)
+		if err != nil {
+			return errors.Join(ErrDamaged, err)
+		}
+		err = errors.Join(missing(work, "pending"), missing(work, "actual"), work.Close())
+		if err != nil {
+			return errors.Join(ErrDamaged, err)
+		}
+	}
+	if len(owners) > 0 {
+		return ErrDamaged
+	}
+	return ctx.Err()
+}
+
+func (s *editSite) remember(ctx context.Context, w Replacement, body []byte) (replacementRecord, error) {
 	before, size, err := s.current()
 	if err != nil || before != w.Before {
 		return replacementRecord{}, errors.Join(ErrReplacementChanged, err)
@@ -122,12 +180,21 @@ func (s *editSite) remember(w Replacement, body []byte) (replacementRecord, erro
 	if err != nil || digest(previous) != w.Before.Digest || !utf8.Valid(previous) || bytes.IndexByte(previous, 0) >= 0 {
 		return replacementRecord{}, errors.Join(ErrReplacementChanged, err)
 	}
+	if err := ctx.Err(); err != nil {
+		return replacementRecord{}, err
+	}
 	if err := s.history(w.Operation, true); err != nil {
 		return replacementRecord{}, err
 	}
 	r := replacementRecord{Schema: 1, Write: w, Parents: s.parents, Area: s.area, OldSize: size, Size: int64(len(body))}
+	if err := ctx.Err(); err != nil {
+		return replacementRecord{}, err
+	}
 	r.Previous, err = s.writeVersion("previous", previous, w.Before.Digest)
 	if err != nil {
+		return replacementRecord{}, err
+	}
+	if err := ctx.Err(); err != nil {
 		return replacementRecord{}, err
 	}
 	r.Proposal, err = s.writeVersion("proposal", body, w.Digest)
@@ -150,7 +217,7 @@ func (v *Vault) StageReplacement(ctx context.Context, w Replacement, body []byte
 		return nil, ErrReplacementChanged
 	}
 	d := v.dir.data
-	if err := d.availableFor(w); err != nil {
+	if err := d.availableFor(ctx, w); err != nil {
 		return nil, err
 	}
 	s, err := v.noteSite(w.Path)
@@ -163,7 +230,7 @@ func (v *Vault) StageReplacement(ctx context.Context, w Replacement, body []byte
 			result = nil
 		}
 	}()
-	r, err := s.remember(w, body)
+	r, err := s.remember(ctx, w, body)
 	if err != nil {
 		return nil, err
 	}
@@ -178,6 +245,9 @@ func (v *Vault) StageReplacement(ctx context.Context, w Replacement, body []byte
 	}
 	if actual, _, err := s.current(); err != nil || actual != w.Before {
 		return nil, errors.Join(ErrReplacementChanged, err)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	r.Pending, err = s.writeVersion("pending", body, w.Digest)
 	if err != nil {

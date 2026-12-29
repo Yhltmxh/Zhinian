@@ -164,3 +164,73 @@ func TestReplacementHoldsLibraryAndHistoryParents(t *testing.T) {
 		}
 	}
 }
+
+func TestBlockedWhenReplacementRecordIsLost(t *testing.T) {
+	for _, scene := range []string{"staged", "moved", "new-number"} {
+		t.Run(scene, func(t *testing.T) {
+			root := t.TempDir()
+			v, w := revisionFixture(t, root)
+			ready, err := v.StageReplacement(t.Context(), w, []byte(revisedNote))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if scene != "staged" {
+				s, err := v.noteSite(w.Path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := s.history(w.Operation, false); err != nil {
+					t.Fatal(err)
+				}
+				if err := replaceFile(s.parent, s.name, s.work); err != nil {
+					t.Fatal(err)
+				}
+				if err := s.close(); err != nil {
+					t.Fatal(err)
+				}
+				// 未记回执时，移入目标的正是登记过的暂存实体。改名改编号后仍须核对。
+				renamed := "已移动.md"
+				if err := os.Rename(filepath.Join(v.dir.path, w.Path), filepath.Join(v.dir.path, renamed)); err != nil {
+					t.Fatal(err)
+				}
+				addFile(t, v.dir.path, renamed, []byte("另一个编号"))
+				w.Note, w.Path = "N9", renamed
+				w.Before = Baseline{Identity: ready.record.Pending, Digest: digest([]byte("另一个编号"))}
+			}
+			if scene != "new-number" {
+				if err := os.Rename(filepath.Join(root, "private/replacements"), filepath.Join(root, "private/saved")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			w.Operation, w.Decision = "O2", "P2"
+			if _, err := v.StageReplacement(t.Context(), w, []byte(revisedNote)); err == nil {
+				t.Error("未核对先前的操作就再次暂存")
+			}
+		})
+	}
+}
+
+// 首次检查完成后立即取消，后续核对不能再把正文留到磁盘上。
+type cancelAfterFirstCheck struct {
+	context.Context
+	cancel context.CancelFunc
+}
+
+func (c cancelAfterFirstCheck) Err() error {
+	err := c.Context.Err()
+	c.cancel()
+	return err
+}
+
+func TestCancelBeforePrivateHistory(t *testing.T) {
+	root := t.TempDir()
+	v, w := revisionFixture(t, root)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	if ready, err := v.StageReplacement(cancelAfterFirstCheck{ctx, cancel}, w, []byte(revisedNote)); ready != nil || !errors.Is(err, context.Canceled) {
+		t.Fatal("执行前的取消没有生效", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "private/history", w.Operation)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("执行前取消仍在历史中留下正文")
+	}
+}
