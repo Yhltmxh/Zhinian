@@ -5,17 +5,21 @@ import conversation from "../internal/chatgpt/testdata/linear.json" with { type:
 /** 第二条有独立标题及上游键，方便断言未选内容不落盘。 */
 export function syntheticZip() {
   const other = {
-    ...conversation,
-    id: "other",
-    conversation_id: "other",
+    ...structuredClone(conversation),
+    id: "unselected-key",
+    conversation_id: "unselected-key",
+    project_id: "unselected-project",
+    project_name: "未选项目",
     title: "未选的合成资料",
   };
+  other.mapping.a.message.content.parts = ["未选的合成正文"];
+  const blank = { ...other, title: "\ufeff" };
   const media = structuredClone(conversation);
   media.mapping.a.message.metadata.attachments.push({ id: "test" });
   const files = [
     [
       "records.data",
-      JSON.stringify([conversation, other, {}, { mapping: null }]),
+      JSON.stringify([conversation, other, blank, {}, { mapping: null }]),
     ],
     ["part-2", JSON.stringify([conversation, media])],
     ["ignored.json", "<script>location='https://outside.invalid/'</script>"],

@@ -5,6 +5,7 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"strings"
+	"unicode"
 
 	"github.com/Yhltmxh/Zhinian/internal/archive"
 )
@@ -52,6 +53,11 @@ type node struct {
 	Message jsontext.Value `json:"message"`
 }
 
+// 接收时一并排除工作台视作空白的 BOM。仅做判断，不能改写有效原文或历史证据。
+func blank(text string) bool {
+	return strings.TrimFunc(text, func(r rune) bool { return unicode.IsSpace(r) || r == '\ufeff' }) == ""
+}
+
 // decode 先区分同一包中的其他数组，再严格核对一条可识别的会话。
 func decode(raw []byte, collection, location string) (archive.Input, issue) {
 	var empty archive.Input
@@ -83,15 +89,18 @@ func decode(raw []byte, collection, location string) (archive.Input, issue) {
 	if c.ID == "" {
 		c.ID = c.ConversationID
 	}
-	if strings.TrimSpace(c.ID) == "" {
+	if blank(c.ID) {
 		return empty, unmatched
+	}
+	if blank(c.Title) {
+		return empty, invalid
 	}
 	created, ok := when(c.Created)
 	if !ok {
 		return empty, invalid
 	}
 	in := archive.Input{Source: "chatgpt", Collection: collection, Key: c.ID, Title: c.Title, Created: created, Location: location}
-	if strings.TrimSpace(c.ProjectID) != "" && strings.TrimSpace(c.ProjectName) != "" {
+	if !blank(c.ProjectID) && !blank(c.ProjectName) {
 		in.ProjectKey, in.ProjectName = c.ProjectID, c.ProjectName
 	}
 	messages, why := c.sequence()
@@ -111,7 +120,7 @@ func (c conversation) sequence() ([]archive.Message, issue) {
 	roots := 0
 	// 先检查所有节点，再判路径。异常原因不能随 map 的遍历顺序改变。
 	for id, n := range c.Mapping {
-		if id != n.ID || strings.TrimSpace(id) == "" || len(id) > 4096 || strings.ContainsRune(id, 0) || len(n.Message) == 0 {
+		if id != n.ID || blank(id) || len(id) > 4096 || strings.ContainsRune(id, 0) || len(n.Message) == 0 {
 			return nil, invalid
 		}
 		if n.Parent == "" {

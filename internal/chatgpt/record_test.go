@@ -120,3 +120,24 @@ func TestMalformedOther(t *testing.T) {
 		}
 	}
 }
+
+func TestBlankExportFields(t *testing.T) {
+	blank := "  \ufeff \u2000\ufeff "
+	// 浏览器还会把 BOM 当成空白。只检查必填项，不能通过修剪改动其他原话。
+	for _, missing := range []string{"合成对话 · 复查计划", "    return 1\\n", "  保留这些空格。\\n\\n", "m1", "conversation-1"} {
+		in, why := decode([]byte(strings.ReplaceAll(linear, missing, blank)), "set-1", "测试")
+		if why == complete || !reflect.DeepEqual(in, archive.Input{}) {
+			t.Errorf("空白字段未隔离 %s", missing)
+		}
+	}
+	for _, missing := range []string{"p-1", "演练"} {
+		in, why := decode([]byte(alter(t, missing, "\ufeff")), "set-1", "测试")
+		if why != complete || in.ProjectName != "" || in.ProjectKey != "" {
+			t.Error("缺项目仍展示为可用")
+		}
+	}
+	in, why := decode([]byte(alter(t, "保留这些空格。", "\ufeff保留这些空格。\ufeff")), "set-1", "测试")
+	if why != complete || in.Messages[0].Text != "  \ufeff保留这些空格。\ufeff\n\n" {
+		t.Error("有效原话被改写")
+	}
+}

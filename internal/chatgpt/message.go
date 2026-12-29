@@ -51,7 +51,7 @@ func readMessage(raw jsontext.Value) (archive.Message, issue) {
 	if json.Unmarshal(raw, &m) != nil {
 		return archive.Message{}, invalid
 	}
-	if strings.TrimSpace(m.ID) == "" {
+	if blank(m.ID) {
 		return archive.Message{}, unmatched
 	}
 	if len(m.Metadata.Attachments) > 0 || len(m.Attachments) > 0 || len(m.Content.Attachments) > 0 {
@@ -82,6 +82,9 @@ func readMessage(raw jsontext.Value) (archive.Message, issue) {
 		return archive.Message{}, invalid
 	default:
 		return archive.Message{}, unsupported
+	}
+	if blank(msg.Text) {
+		return archive.Message{}, invalid
 	}
 	if msg.Role != "user" && msg.Role != "assistant" {
 		msg.Role = "unknown"

@@ -609,7 +609,7 @@ try {
   );
   for (const name of [
     "1 条同批重复",
-    "1 条异常",
+    "2 条异常",
     "1 条无法识别",
     "1 条暂不支持",
     "跳过 1 个其他文件",
@@ -651,6 +651,10 @@ try {
       const bytes = await readFile(join(entry.parentPath, entry.name));
       assert.ok(
         !bytes.includes("未选的合成资料") &&
+          !bytes.includes("未选的合成正文") &&
+          !bytes.includes("unselected-key") &&
+          !bytes.includes("unselected-project") &&
+          !bytes.includes("未选项目") &&
           !bytes.includes("private-filename"),
       );
     }
