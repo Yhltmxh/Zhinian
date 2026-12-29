@@ -6,7 +6,7 @@
 
 ## 统一检查入口
 
-在仓库根按需选一条。准备 Python 3.9+、[go.mod](../../go.mod) 指定的 Go 补丁版和 [.node-version](../../.node-version) 指定的 Node.js（含配套 npm），Windows 可将 `python3` 换为 `py -3`。本地和 [CI](../../.github/workflows/ci.yml) 使用[同一入口](../../scripts/check.py)。检查脚本不安装依赖、不向外联网、不自动修复。首次在仓库根运行 `npm --prefix web ci --ignore-scripts`，随后检查只读源码、重建内嵌资源并在本机回环进行隔离测试。
+在仓库根按需选一条。准备 Python 3.9+、[go.mod](../../go.mod) 指定的 Go 补丁版和 [.node-version](../../.node-version) 指定的 Node.js（含配套 npm），Windows 可将 `python3` 换为 `py -3`。本地和 [CI](../../.github/workflows/ci.yml) 使用[同一入口](../../scripts/check.py)。检查脚本不安装依赖、不向外联网、不自动修复。首次在仓库根运行 `go mod download`、`go mod verify` 和 `npm --prefix web ci --ignore-scripts`，随后检查只读源码、重建内嵌资源并在本机回环进行隔离测试。
 
 | 命令 | 使用时机 | 当前执行内容 |
 |---|---|---|

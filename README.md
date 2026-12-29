@@ -40,6 +40,8 @@
 本地与 [CI](.github/workflows/ci.yml) 共用[检查入口](docs/engineering/checks.md#统一检查入口)。准备 Python 3.9+、[指定版本的 Go](go.mod) 和 [Node.js](.node-version)，在仓库根目录安装锁定依赖、检查和构建。
 
 ```bash
+go mod download
+go mod verify
 npm --prefix web ci --ignore-scripts
 python3 -B scripts/check.py ci
 go build -trimpath -o build/zhinian ./cmd/zhinian

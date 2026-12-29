@@ -29,6 +29,11 @@ jobs:
         with:
           node-version-file: .node-version
           package-manager-cache: false
+      - name: 下载并核验锁定的 Go 模块
+        run: |
+          go mod download
+          go mod verify
+          git diff --exit-code -- go.mod go.sum
       - name: 安装锁定的工作台依赖
         run: npm --prefix web ci --ignore-scripts --no-fund --no-audit
       - name: 为完整检查准备 Chromium
