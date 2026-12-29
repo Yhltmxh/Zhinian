@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Yhltmxh/Zhinian/internal/app"
 	"github.com/Yhltmxh/Zhinian/internal/httpui"
 	"github.com/Yhltmxh/Zhinian/internal/local"
 )
@@ -100,6 +101,24 @@ func run(ctx context.Context, l net.Listener, out io.Writer, data *local.Data, b
 	if err := ui.PairingCode(); err != nil {
 		return errors.Join(err, l.Close())
 	}
+	// 后台属于进程。先装配唯一入口，交给 HTTP 前确保没有未受管理的执行循环。
+	core := app.New(data)
+	ui.App = core
+	workerDone := make(chan error, 1)
+	go func() {
+		workerErr := core.Run(ctx)
+		// 进度无法持久保存时停止服务，不能继续接收无法处理的新任务。
+		cancelRequests()
+		workerDone <- workerErr
+	}()
+	defer func() {
+		core.Stop()
+		err := <-workerDone
+		// 极早停服时 Stop 可能先于 Run 获得入口锁。
+		if !errors.Is(err, app.ErrStopped) {
+			result = errors.Join(result, err)
+		}
+	}()
 	done := make(chan error, 1)
 	go func() { done <- server.Serve(l) }()
 	open()
@@ -109,6 +128,7 @@ func run(ctx context.Context, l net.Listener, out io.Writer, data *local.Data, b
 		return errors.Join(err, server.Close())
 	case <-ctx.Done():
 	}
+	core.Stop()
 	// 先停接请求再等处理返回。超时强制关闭连接，仍须收回 Serve 的退出结果。
 	shutdown, cancel := context.WithTimeout(context.Background(), grace)
 	defer cancel()

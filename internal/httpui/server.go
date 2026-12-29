@@ -17,6 +17,8 @@ import (
 
 // Server 只供绑定到 127.0.0.1 动态端口的单个实例使用。
 type Server struct {
+	// App 是本实例唯一的业务入口，须在启动请求处理前设置。未配置时不提供任务操作。
+	App *app.App
 	// Activate 由启动器校验一次性唤醒请求。未设置或校验失败时不得创建会话、显示新码或打开页面。
 	Activate   func(proof string) (string, error)
 	host       string
@@ -246,6 +248,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if !s.authenticated(r) {
 		fail(w, 401, "session_expired")
+		return
+	}
+	if r.URL.Path == "/api/jobs" || strings.HasPrefix(r.URL.Path, "/api/jobs/") {
+		s.jobs(w, r)
 		return
 	}
 	if r.Method == "POST" && r.URL.Path == "/api/demo" {
