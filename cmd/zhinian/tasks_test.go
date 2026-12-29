@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json/v2"
+	"errors"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -29,7 +32,7 @@ func TestRestartAndPairToExistingTask(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer data.Close()
+	defer checkClose(t, data)
 	l, err := listen()
 	if err != nil {
 		t.Fatal(err)
@@ -104,5 +107,31 @@ func TestRestartAndPairToExistingTask(t *testing.T) {
 			t.Fatal("未完成任务")
 		case <-time.After(20 * time.Millisecond):
 		}
+	}
+}
+
+// 已签收任务的共享目录无法列出时，进程必须停服并把错误交回启动器。
+// 若只让循环静默退出，新页面仍会以为后台能处理接单。
+func TestWorkerFailureStopsServing(t *testing.T) {
+	dir := t.TempDir()
+	d, err := local.OpenData(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer checkClose(t, d)
+	if err := os.WriteFile(filepath.Join(dir, "private", "tasks"), []byte("阻塞任务目录"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	l, err := listen()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+	defer cancel()
+	if err := run(ctx, l, io.Discard, d, nil, time.Second); !errors.Is(err, app.ErrStorage) || ctx.Err() != nil {
+		t.Fatal("未随后台存储故障停止", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "private", "run", "contact.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("停服后仍有可唤醒凭据")
 	}
 }

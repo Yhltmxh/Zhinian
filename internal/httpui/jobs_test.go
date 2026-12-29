@@ -183,3 +183,23 @@ func TestExplicitStopFromGoCommand(t *testing.T) {
 		t.Fatal("明确停止整批没有生效")
 	}
 }
+
+func TestStopRefusesTaskCommands(t *testing.T) {
+	s, token := taskServer(t, t.TempDir())
+	j := accepted(t, serve(s, request("POST", "/api/jobs/demo", submitBody, token)), 202)
+	s.App.Stop()
+	path := "/api/jobs/" + j.ID
+	for _, req := range []struct{ path, body string }{{path + "/cancel", cancelBody}, {"/api/jobs/demo", submitBody}} {
+		w := serve(s, request("POST", req.path, req.body, token))
+		if w.Code != 503 || w.Body.String() != `{"error":"unavailable"}` {
+			t.Fatal("已停服仍接收任务决定")
+		}
+	}
+	if got := accepted(t, serve(s, request("GET", path, "", token)), 200); got.Revision != 1 {
+		t.Fatal("停服后改变了进度")
+	}
+	s.App = nil
+	if w := serve(s, request("GET", path, "", token)); w.Code != 503 {
+		t.Fatal("未装配业务入口时仍可访问任务")
+	}
+}

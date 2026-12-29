@@ -17,6 +17,14 @@ import (
 	"github.com/Yhltmxh/Zhinian/internal/local"
 )
 
+// 目录锁、实例和管道的关闭失败都必须使启动器测试失败。
+func checkClose(t *testing.T, c io.Closer) {
+	t.Helper()
+	if err := c.Close(); err != nil {
+		t.Error("未能释放测试资源", err)
+	}
+}
+
 func TestLoopbackEmbeddedAndShutdown(t *testing.T) {
 	l, err := listen()
 	if err != nil {
@@ -33,7 +41,7 @@ func TestLoopbackEmbeddedAndShutdown(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer data.Close()
+	defer checkClose(t, data)
 	go func() { done <- run(ctx, l, io.Discard, data, nil, time.Second) }()
 	client := http.Client{Transport: &http.Transport{Proxy: nil}, Timeout: 2 * time.Second}
 	defer client.CloseIdleConnections()
@@ -82,7 +90,7 @@ func checkLaunches(t *testing.T, firstManual, secondManual bool, want int32) {
 	ctx, stop := context.WithTimeout(t.Context(), 10*time.Second)
 	defer stop()
 	r, w := io.Pipe()
-	defer r.Close()
+	defer checkClose(t, r)
 	var opened atomic.Int32
 	ready := make(chan struct{})
 	browse := func(host string) error {
@@ -177,12 +185,12 @@ func TestNoLaunchOnFalseAcknowledgement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer data.Close()
+	defer checkClose(t, data)
 	i, err := data.Announce(strings.TrimPrefix(spoof.URL, "http://"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer i.Close()
+	defer checkClose(t, i)
 	var output bytes.Buffer
 	for attempt := int32(1); attempt <= 2; attempt++ {
 		err = launch(t.Context(), []string{"-data", dir}, &output, func(string) error { t.Fatal("错误回执不得打开网页"); return nil })
