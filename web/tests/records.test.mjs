@@ -101,3 +101,32 @@ test("详情必须属于所选版本，原始话语、缩进、时区和未知�
   ])
     assert.throws(() => original(value, opened), /格式/);
 });
+
+test("ChatGPT 的项目和会话开始时间属于已授权原文，集合与路径必须对应", () => {
+  const origin = { source: "chatgpt", collection: "set-9999" };
+  const chat = {
+    ...data,
+    ref: { ...ref, ...origin },
+    input: {
+      ...input,
+      ...origin,
+      created: next.at,
+      projectKey: "p1",
+      projectName: "演练",
+    },
+    path: "chatgpt/" + ref.id + "/对话.md",
+  };
+  assert.deepEqual(original(chat, opened), chat);
+  for (const extra of [
+    { projectKey: "" },
+    { projectName: " " },
+    { created: "2024-03-01T00:00:00" },
+    { collection: "set-1" },
+  ]) {
+    assert.throws(
+      () => original({ ...chat, input: { ...chat.input, ...extra } }, opened),
+      /格式/,
+    );
+  }
+  assert.throws(() => original({ ...chat, path: data.path }, opened), /格式/);
+});

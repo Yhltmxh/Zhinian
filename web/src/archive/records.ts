@@ -1,6 +1,13 @@
 /** 只展示已按当前读权取得的归档，核对供用户追溯的原话与位置。 */
-import { count, instant, invalid, nonempty, record } from "../api.ts";
-import { digest, grantID } from "../permissions.ts";
+import {
+  sourceInstant,
+  count,
+  instant,
+  invalid,
+  nonempty,
+  record,
+} from "../api.ts";
+import { digest, grantID, sourceScope } from "../permissions.ts";
 import { jobID } from "../tasks/jobs.ts";
 
 /** 后台清单行，未授权或原文异常时都不能带标题和消息数。 */
@@ -111,9 +118,7 @@ function message(v: unknown, n: number, parentKey: string): Message {
     typeof at !== "string"
   )
     return invalid();
-  // 保留原时区。用同一日历日期核验，不把 UTC 换日当作来源日期出错。
-  if (at && !instant(at.replace(/[+-](?:[01]\d|2[0-3]):[0-5]\d$/u, "Z")))
-    return invalid();
+  if (at && !sourceInstant(at)) return invalid();
   return { key, parent, position, role, text, at };
 }
 
@@ -128,16 +133,19 @@ export function original(value: unknown, selected: Row) {
   )
     return invalid();
   const { id, version, source, collection } = value.ref;
-  const { title, key, location } = value.input;
+  const scope = sourceScope(source, collection);
+  const { title, key, location, created, projectName, projectKey } =
+    value.input;
   if (
-    source !== "example" ||
-    collection !== "sample" ||
+    (created !== undefined && !sourceInstant(created)) ||
+    ((projectName !== undefined || projectKey !== undefined) &&
+      (!nonempty(projectName) || !nonempty(projectKey))) ||
     value.input.source !== source ||
     value.input.collection !== collection ||
     typeof id !== "string" ||
     !/^C[0-9a-f]{64}$/u.test(id) ||
     !digest(version) ||
-    value.path !== source + "/" + id + "/对话.md" ||
+    value.path !== scope.source + "/" + id + "/对话.md" ||
     title !== selected.title ||
     !nonempty(key) ||
     !nonempty(location) ||
@@ -156,8 +164,18 @@ export function original(value: unknown, selected: Row) {
   });
   return {
     id: selected.id,
-    ref: { id, version, source, collection },
-    input: { key, source, collection, title, location, messages },
+    ref: { id, version, ...scope },
+    input: {
+      key,
+      ...scope,
+      title,
+      location,
+      messages,
+      ...(sourceInstant(created) ? { created } : {}),
+      ...(nonempty(projectName) && nonempty(projectKey)
+        ? { projectName, projectKey }
+        : {}),
+    },
     path: value.path,
   };
 }

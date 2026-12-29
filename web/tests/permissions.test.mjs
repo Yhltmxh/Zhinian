@@ -97,3 +97,21 @@ test("原修订相同的其他决定或被撤销目标本身不能冒充本次�
       /格式/,
     );
 });
+
+test("ChatGPT 许可必须属于合法本机集合", () => {
+  const chat = { ...grant, source: "chatgpt", collection: "set-1" };
+  const value = { head, grants: [chat] };
+  assert.deepEqual(permissions(value), value);
+  for (const collection of [
+    "set-0",
+    "set-01",
+    "set-10000",
+    "set-1/",
+    "sample",
+  ]) {
+    assert.throws(
+      () => permissions({ head, grants: [{ ...chat, collection }] }),
+      /格式/,
+    );
+  }
+});

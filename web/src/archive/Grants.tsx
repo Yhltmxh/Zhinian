@@ -3,7 +3,7 @@ import { useRef, useState } from "react";
 import { useDecision } from "../LocalDecisions.tsx";
 import { useAction } from "../action.ts";
 import { request, feedback } from "../api.ts";
-import { receipt, type Permissions } from "../permissions.ts";
+import { receipt, sourceLabel, type Permissions } from "../permissions.ts";
 
 /** 清单由归档页同步，撤销后旧阅读视图失效。 */
 interface GrantsProps {
@@ -72,7 +72,7 @@ export function Grants({ token, status, expire, refresh }: GrantsProps) {
                 <div className="row spread">
                   <div>
                     <strong>
-                      {purpose[g.action]} · 内置样本
+                      {purpose[g.action]} · {sourceLabel(g)}
                       {g.count ? " · " + g.count + " 条" : ""}
                     </strong>
                     <small>

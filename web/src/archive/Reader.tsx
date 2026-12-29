@@ -1,5 +1,6 @@
 /** 读取归档时的私有证据。Markdown 阅读版后来的人工批注不覆盖原话。 */
 import { useEffect, useState } from "react";
+import { sourceLabel } from "../permissions.ts";
 import { request } from "../api.ts";
 import { original, type Row } from "./records.ts";
 
@@ -42,6 +43,17 @@ export function Reader({ token, selected, failed }: ReaderProps) {
         </small>
       </div>
       <h2>{input.title}</h2>
+      {input.source === "chatgpt" && (
+        <p className="origin">
+          {sourceLabel(input)} · {input.projectName ?? "未归类"}
+          {input.created && (
+            <>
+              {" "}
+              · <time dateTime={input.created}>{input.created}</time>
+            </>
+          )}
+        </p>
+      )}
       {input.messages.map((m) => (
         <section key={m.key} className="message">
           <div className="row">
@@ -62,6 +74,12 @@ export function Reader({ token, selected, failed }: ReaderProps) {
         <code>{detail.path}</code>
         <p>来源会话键</p>
         <code>{input.key}</code>
+        {input.projectKey && (
+          <>
+            <p>来源项目键</p>
+            <code>{input.projectKey}</code>
+          </>
+        )}
         <p>原文版本</p>
         <code>{detail.ref.version}</code>
         <small>

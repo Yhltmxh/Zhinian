@@ -53,6 +53,14 @@ export function instant(v: unknown): v is string {
   );
 }
 
+/** 逐字保留来源时区。用同一日期核验，不把 UTC 换日当作来源日历出错。 */
+export function sourceInstant(v: unknown): v is string {
+  return (
+    typeof v === "string" &&
+    instant(v.replace(/[+-](?:[01]\d|2[0-3]):[0-5]\d$/u, "Z"))
+  );
+}
+
 /** 只检查有内容，保留原串的换行和缩进。 */
 export function nonempty(value: unknown): value is string {
   return typeof value === "string" && value.trim() !== "";

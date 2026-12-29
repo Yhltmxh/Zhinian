@@ -16,9 +16,9 @@ export interface Grant {
   /** 临时接收、永久保存或本机阅读。 */
   action: "collect" | "store" | "read";
   /** 已识别的数据源。 */
-  source: "example";
+  source: "example" | "chatgpt";
   /** 限定同源内的集合。 */
-  collection: "sample";
+  collection: string;
   /** 仍被该许可覆盖的版本数量。 */
   count: number;
   /** 当初确认的时刻。 */
@@ -62,21 +62,45 @@ export function grantID(v: unknown): v is string {
   return typeof v === "string" && /^G[0-9a-f]{64}$/u.test(v);
 }
 
+/** 只有来源与其本机集合同时成立才允许展示。 */
+export function sourceScope(source: unknown, collection: unknown) {
+  if (source === "example" && collection === "sample")
+    return { source, collection } as const;
+  if (
+    source === "chatgpt" &&
+    typeof collection === "string" &&
+    /^set-[1-9][0-9]{0,3}$/u.test(collection)
+  )
+    return { source, collection } as const;
+  return invalid();
+}
+
+/** 许可与原话使用同一集合号，方便撤销前对照。 */
+export function sourceLabel(value: Pick<Grant, "source" | "collection">) {
+  return value.source === "example"
+    ? "内置样本"
+    : "ChatGPT · 集合 " + value.collection.slice(4);
+}
+
 function grant(v: unknown): Grant {
   if (!record(v)) return invalid();
   const { id, action, source, collection, time } = v;
   if (
     !grantID(id) ||
     (action !== "store" && action !== "read" && action !== "collect") ||
-    source !== "example" ||
-    collection !== "sample" ||
     !instant(time) ||
     !count(v.count) ||
     v.count > 1000 ||
     (action === "collect") !== (v.count === 0)
   )
     return invalid();
-  return { id, action, source, collection, time, count: v.count };
+  return {
+    id,
+    action,
+    ...sourceScope(source, collection),
+    time,
+    count: v.count,
+  };
 }
 
 /** 确认清单和策略版本相符，避免把不可识别的许可当成可撤销对象。 */
