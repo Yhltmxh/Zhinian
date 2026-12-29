@@ -66,6 +66,9 @@ func (a *App) Stop() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.stopped = true
+	for id := range a.previews {
+		a.dropPreview(id)
+	}
 	if a.worker != nil {
 		a.worker()
 	}

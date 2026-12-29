@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Yhltmxh/Zhinian/internal/local"
+	"github.com/Yhltmxh/Zhinian/internal/policy"
 )
 
 // ErrConflict 表示重用命令键却更改了参数，或操作所依据的修订已过时。
@@ -35,16 +36,20 @@ var ErrNotFound = errors.New("找不到此任务")
 
 // App 由进程持有。配对页面和本地调用者共享一个任务入口与提交锁。
 type App struct {
-	data    *local.Data
-	mu      sync.Mutex
-	worker  context.CancelFunc
-	stopped bool
-	active  activeItem
-	wake    chan struct{}
+	data     *local.Data
+	policy   *policy.Policy
+	previews map[string]*selection
+	mu       sync.Mutex
+	worker   context.CancelFunc
+	stopped  bool
+	active   activeItem
+	wake     chan struct{}
 }
 
 // New 在已独占的数据目录上装配当前用户的业务入口。目录由启动方管理。
-func New(data *local.Data) *App { return &App{data: data, wake: make(chan struct{}, 1)} }
+func New(data *local.Data) *App {
+	return &App{data: data, policy: policy.New(data), previews: make(map[string]*selection), wake: make(chan struct{}, 1)}
+}
 
 // DemoCommand 提交内嵌的三条演示记录。入口不接收任意正文，也不接触两库。
 type DemoCommand struct {
