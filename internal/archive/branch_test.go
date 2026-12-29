@@ -162,3 +162,35 @@ func TestPreviousReadingReceiptSurvivesUpgrade(t *testing.T) {
 		t.Fatal("旧版证据不能阅读", err)
 	}
 }
+
+// 第二版已发布的首份仍按字符实体编码核对，新版增量使用第三版格式单独定位。
+func TestDeltaFromSecondReadingFormat(t *testing.T) {
+	dir := t.TempDir()
+	ctx := t.Context()
+	a := openArchive(t, dir)
+	first := chatInput()
+	first.Messages[1].Key = "空格\t\n分隔"
+	ref := mustRef(t, first)
+	r := request(t, a, first, "1")
+	e := evidence{Schema: 2, Ref: ref, Input: first, Write: ref.write(r.Root, false)}
+	if err := a.persist(e, 0); err != nil {
+		t.Fatal(err)
+	}
+	body := e.body()
+	if !strings.Contains(string(body), "消息 空格  分隔") {
+		t.Fatal("旧格式夹具无效")
+	}
+	if err := a.stage(ctx, e, ref.store(r.Grant, first.Location), body); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Save(ctx, r); err != nil {
+		t.Fatal("旧首份无法继续", err)
+	}
+	next := extend(first, "原话的后续")
+	addition, _ := saveVersion(t, a, next, "2")
+	permit(t, a, policy.Read, addition, "3")
+	got, err := a.Read(ctx, addition)
+	if err != nil || !slices.Equal(got.Input.Messages, next.Messages) {
+		t.Fatal("增量未复原旧版原话", err)
+	}
+}

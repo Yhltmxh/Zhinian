@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"encoding/json/v2"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/Yhltmxh/Zhinian/internal/local"
 )
 
 func markdown(in Input, ref Ref) []byte { return readingCopy(in, ref, currentSchema, nil) }
@@ -142,6 +145,45 @@ func TestMeasureBoundEvidence(t *testing.T) {
 		ref, n, err := Measure(in)
 		if err != nil || ref != f || n != len(body) {
 			t.Fatal("批次位置必须计入容量，但不参与判重")
+		}
+	}
+}
+
+// 多条回复共用一个短上文时，可用的 2 MiB 证据几乎全是消息键。阅读版必须仍能登记文件。
+func TestReadingCopySizeForPunctuation(t *testing.T) {
+	in := chatInput()
+	in.Messages = in.Messages[:1]
+	for i := range 475 {
+		key := strings.Repeat("~", 4020) + strconv.Itoa(i)
+		in.Messages = append(in.Messages, Message{Key: key, Parent: "m1", Text: "同级回复", Role: "assistant", Position: i + 2})
+	}
+	in.Branch = &Branch{Tip: in.Messages[1].Key}
+	r := mustRef(t, in)
+	legacy := readingCopy(in, r, 2, nil)
+	if len(legacy) <= local.SnapshotLimit {
+		t.Fatal("未重现旧格式的字符展开")
+	}
+	if body := markdown(in, r); len(body) > local.SnapshotLimit || !bytes.Contains(body, []byte(in.Messages[1].Key)) {
+		t.Fatalf("合法输入无法保留完整定位，阅读版共 %d 字节", len(body))
+	}
+}
+
+func TestReadingCopyKeepsKeysUnambiguous(t *testing.T) {
+	in := fork()
+	in.Messages[2].Key = "choice\tA"
+	in.Messages[3].Key = "choice A"
+	in.Branch.Tip = in.Messages[3].Key
+	in.Messages[0].Key = "x``\n![图](outside)"
+	in.Messages[1].Parent = in.Messages[0].Key
+	ref := mustRef(t, in)
+	legacy := readingCopy(in, ref, 2, nil)
+	if !validSchema(2, nil) || validSchema(2, &delta{}) || !bytes.Contains(legacy, []byte("消息 choice A")) {
+		t.Fatal("上一版首份格式不兼容，或误认开发中的旧增量")
+	}
+	body := string(markdown(in, ref))
+	for _, key := range []string{"`\"choice\\tA\"`", "`\"choice A\"`", "```\"x``\\n![图](outside)\"```"} {
+		if !strings.Contains(body, key) {
+			t.Error("未保留有歧义的定位键", key)
 		}
 	}
 }

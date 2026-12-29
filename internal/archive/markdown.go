@@ -3,6 +3,7 @@ package archive
 import (
 	"bytes"
 	"fmt"
+	"strconv"
 	"strings"
 	"unicode"
 )
@@ -36,22 +37,36 @@ func inline(s string) string {
 	return out.String()
 }
 
-// Markdown 的围栏必须长于原话中任何连续波浪号，保留原文中嵌套的代码与换行。
-func writeText(out *bytes.Buffer, text string) {
-	width, run := 3, 0
-	for _, r := range text {
-		if r == '~' {
+// Markdown 的界符要长于原话或标识中任何连续的同类符号。
+func fence(s string, marker rune, minimum int) string {
+	width, run := minimum, 0
+	for _, r := range s {
+		if r == marker {
 			run++
 			width = max(width, run+1)
 		} else {
 			run = 0
 		}
 	}
-	fence := strings.Repeat("~", width)
-	fmt.Fprintf(out, "%stext\n%s\n%s\n\n", fence, text, fence)
+	return strings.Repeat(string(marker), width)
 }
 
-const currentSchema = 2
+func writeText(out *bytes.Buffer, text string) {
+	wrap := fence(text, '~', 3)
+	fmt.Fprintf(out, "%stext\n%s\n%s\n\n", wrap, text, wrap)
+}
+
+const currentSchema = 3
+
+// 消息键可占据大部分证据空间。按字符写实体会让合法输入超出发布上限，
+// 新格式用带引号的单行代码保留空白差异，界符长于键内的反引号串。
+func messageKey(schema int, key string) string {
+	if schema < 3 {
+		return inline(key)
+	}
+	wrap := fence(key, '`', 1)
+	return wrap + strconv.Quote(key) + wrap
+}
 
 // 文件字节必须由登记意图时的格式决定，避免升级令已确认或仅暂存的阅读版失效。
 func readingCopy(in Input, ref Ref, schema int, d *delta) []byte {
@@ -96,15 +111,15 @@ func readingCopy(in Input, ref Ref, schema int, d *delta) []byte {
 			fmt.Fprintf(&out, "分支未知 · 仅归档 · %d 处缺口，待核对\n\n", len(b.Gaps))
 			if b.Declared != "" {
 				if schema == 1 {
-					fmt.Fprintf(&out, "导出指向消息 %s，完整路径未核实。\n\n", inline(b.Declared))
+					fmt.Fprintf(&out, "导出指向消息 %s，完整路径未核实。\n\n", messageKey(schema, b.Declared))
 				} else {
-					fmt.Fprintf(&out, "导出指向第 %d 条 · 消息 %s，完整路径未核实。\n\n", positions[b.Declared], inline(b.Declared))
+					fmt.Fprintf(&out, "导出指向第 %d 条 · 消息 %s，完整路径未核实。\n\n", positions[b.Declared], messageKey(schema, b.Declared))
 				}
 			}
 		} else if schema == 1 {
-			fmt.Fprintf(&out, "导出选中路径止于消息 %s\n\n", inline(b.Tip))
+			fmt.Fprintf(&out, "导出选中路径止于消息 %s\n\n", messageKey(schema, b.Tip))
 		} else {
-			fmt.Fprintf(&out, "导出选中路径止于第 %d 条 · 消息 %s\n\n", positions[b.Tip], inline(b.Tip))
+			fmt.Fprintf(&out, "导出选中路径止于第 %d 条 · 消息 %s\n\n", positions[b.Tip], messageKey(schema, b.Tip))
 		}
 	}
 	for _, i := range readingOrder(len(in.Messages), d) {
@@ -113,7 +128,7 @@ func readingCopy(in Input, ref Ref, schema int, d *delta) []byte {
 		if at == "" {
 			at = "未提供时间"
 		}
-		fmt.Fprintf(&out, "## %d · %s\n\n%s · 消息 %s\n\n", m.Position, speaker(m.Role), at, inline(m.Key))
+		fmt.Fprintf(&out, "## %d · %s\n\n%s · 消息 %s\n\n", m.Position, speaker(m.Role), at, messageKey(schema, m.Key))
 		if positions != nil {
 			if m.Parent == "" {
 				out.WriteString("可见起点\n\n")
