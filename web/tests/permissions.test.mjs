@@ -126,6 +126,11 @@ test("可查回的导出清单必须关联到接收许可，不得重复、跨�
   };
   const status = { head, grants: [accepted], previews: [id] };
   assert.deepEqual(permissions(status), status);
+  const ids = ["a", "b", "c"].map((letter) => "G" + letter.repeat(64));
+  const three = ids.map((id) => ({ ...accepted, id }));
+  const two = { head, grants: three, previews: ids.slice(0, 2) };
+  assert.deepEqual(permissions(two), two);
+  assert.throws(() => permissions({ ...two, previews: ids }), /格式/);
   for (const changes of [
     { grants: [grant] },
     { grants: [{ ...accepted, source: "example", collection: "sample" }] },
