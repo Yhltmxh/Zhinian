@@ -120,3 +120,12 @@ func (p *Policy) AcquireStore(ctx context.Context, grant string, c LocalCommand)
 	p.mu.Unlock()
 	return nil, ErrDenied
 }
+
+// EndSelection 释放已消费的接收窗口，重交原决定不能再次接收。永久保存和阅读仍由独立决定控制。
+func (p *Policy) EndSelection(id string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.collect[id].used {
+		delete(p.collect, id)
+	}
+}

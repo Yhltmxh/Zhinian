@@ -119,6 +119,7 @@ func (a *App) dropPreview(id string) {
 	if p := a.previews[id]; p != nil {
 		p.timer.Stop()
 		delete(a.previews, id)
+		a.policy.EndSelection(id)
 	}
 }
 

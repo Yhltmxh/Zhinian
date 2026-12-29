@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Yhltmxh/Zhinian/internal/archive"
 	"github.com/Yhltmxh/Zhinian/internal/local"
 	"github.com/Yhltmxh/Zhinian/internal/policy"
 )
@@ -38,6 +39,7 @@ var ErrNotFound = errors.New("找不到此任务")
 type App struct {
 	data     *local.Data
 	policy   *policy.Policy
+	archive  *archive.Archive
 	previews map[string]*selection
 	mu       sync.Mutex
 	worker   context.CancelFunc
@@ -48,7 +50,8 @@ type App struct {
 
 // New 在已独占的数据目录上装配当前用户的业务入口。目录由启动方管理。
 func New(data *local.Data) *App {
-	return &App{data: data, policy: policy.New(data), previews: make(map[string]*selection), wake: make(chan struct{}, 1)}
+	p := policy.New(data)
+	return &App{data: data, policy: p, archive: archive.New(data, p), previews: make(map[string]*selection), wake: make(chan struct{}, 1)}
 }
 
 // DemoCommand 提交内嵌的三条演示记录。入口不接收任意正文，也不接触两库。
@@ -73,7 +76,7 @@ type Job struct {
 	ID string `json:"id"`
 	// Revision 是持久化修订，从 1 开始。响应乱序时以修订较大者为准。
 	Revision uint64 `json:"revision"`
-	// Kind 为 demo 时仅表示合成预检。
+	// Kind 为 demo 表示合成预检，import 表示已签收的原文归档。
 	Kind string `json:"kind"`
 	// State 初次签收为 queued，领取后 running，执行结束为 completed 或 cancelled，结果需逐项查看。
 	State string `json:"state"`
@@ -102,8 +105,10 @@ type jobRecord struct {
 	Hash string `json:"hash"`
 	// Kind 是执行入口。未知种类保留原件，不派发。
 	Kind string `json:"kind"`
-	// Input 是本任务冻结的原始 JSON，续办时不可从新页面补填。
+	// Input 是演示输入或归档清单的不可变 JSON，续办时不可从新页面补填。
 	Input jsontext.Value `json:"input"`
+	// Material 保存归档待办和失败项的已选原话，交接成功或放弃后在新一代清除。
+	Material []*archive.Input `json:"material,omitzero"`
 	// Slow 固定首次签收时的演示速度。
 	Slow bool `json:"slow"`
 	// Created 只在接单时设置，重启不改变先后顺序。
@@ -148,15 +153,11 @@ func (r jobRecord) view(s local.Snapshot) Job {
 // 文件校验不能证明任务语义有效。未知步骤、缺输入或处理顺序矛盾时禁止领取。
 func (r jobRecord) valid(id string, revision uint64) bool {
 	if r.Schema != 1 || !commandKey.MatchString(r.RequestKey) || id != jobID(r.RequestKey) ||
-		r.Created.IsZero() || r.Kind != "demo" || r.Hash != r.fingerprint() || len(r.Items) != 3 {
+		r.Created.IsZero() || r.Hash != r.fingerprint() || !r.validInput() {
 		return false
 	}
-	var messages []jsontext.Value
-	if json.Unmarshal(r.Input, &messages) != nil || len(messages) != len(r.Items) {
-		return false
-	}
-	// 三项演示的每一代只有领取、取消或完成一项三种来源。按回执修订在副本上核对，
-	// 纯内存分类不会执行真实 I/O，也不适用于有写入或外发的其他任务。
+	// 每一代只有领取、取消或完成一项三种来源。仅演示任务可重算分类，
+	// 归档按已登记的结果核对状态机，校验过程不触发文件操作。
 	if revision == 0 || revision > uint64(2+len(r.Items)) || len(r.Cancellations) > len(r.Items) {
 		return false
 	}
@@ -186,7 +187,14 @@ func (r jobRecord) valid(id string, revision uint64) bool {
 			if i < 0 {
 				return false
 			}
-			check.record(i, inspectItem(check, i))
+			if r.Kind == "demo" {
+				check.record(i, inspectItem(check, i))
+			} else {
+				if !importResult(r.Items[i]) {
+					return false
+				}
+				check.record(i, r.Items[i])
+			}
 		default:
 			return false
 		}
@@ -212,6 +220,14 @@ func (a *App) load(id string) (jobRecord, Job, error) {
 
 // save 在提交锁内保存完整的一代。文件错误只能转成安全原因，不能向调用者传出路径。
 func (a *App) save(r jobRecord, revision uint64) (Job, error) {
+	if r.Kind == "import" {
+		r.Material = slices.Clone(r.Material)
+		for i, item := range r.Items {
+			if !item.needsMaterial() {
+				r.Material[i] = nil
+			}
+		}
+	}
 	b, err := json.Marshal(r)
 	if err != nil {
 		return Job{}, ErrStorage
@@ -262,12 +278,16 @@ func (a *App) Submit(ctx context.Context, cmd DemoCommand) (Job, error) {
 	if !errors.Is(err, ErrNotFound) {
 		return Job{}, err
 	}
-	// 开始提交后，断连只能使响应丢失，不能撤回已经落盘的签收。
+	return a.enqueue(ctx, r)
+}
+
+// enqueue 仅在持有任务锁、已核实请求和去重键后调用。落盘后断连不会撤回签收。
+func (a *App) enqueue(ctx context.Context, r jobRecord) (Job, error) {
 	if err := ctx.Err(); err != nil {
 		return Job{}, err
 	}
 	r.Created = time.Now().UTC()
-	job, err = a.save(r, 0)
+	job, err := a.save(r, 0)
 	if err == nil {
 		// 仅负责唤醒。通知合并甚至丢失，下一轮仍可从已签收记录恢复。
 		select {

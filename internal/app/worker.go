@@ -39,7 +39,7 @@ func (a *App) Run(ctx context.Context) error {
 			if job.State != "queued" && job.State != "running" {
 				continue
 			}
-			if err := a.runDemo(ctx, job.ID); err != nil {
+			if err := a.runJob(ctx, job.ID); err != nil {
 				// 扫描后单个任务可能损坏或消失。不能用旧视图补建，也不能阻止无关任务。
 				if errors.Is(err, ErrIsolated) || errors.Is(err, ErrNotFound) {
 					continue
@@ -104,7 +104,7 @@ func (a *App) claim(ctx context.Context, id string) (jobRecord, <-chan struct{},
 }
 
 // 只从已签收 ID 找输入，每一项都有独立的停服检查和持久进度。
-func (a *App) runDemo(ctx context.Context, id string) error {
+func (a *App) runJob(ctx context.Context, id string) error {
 	for ctx.Err() == nil {
 		r, interrupted, err := a.claim(ctx, id)
 		if err != nil || r.State != "running" {
@@ -124,7 +124,10 @@ func (a *App) runDemo(ctx context.Context, id string) error {
 			case <-time.After(3 * time.Second):
 			}
 		}
-		outcome := inspectItem(r, index)
+		var outcome Item
+		if r.Kind == "demo" {
+			outcome = inspectItem(r, index)
+		}
 		if err := a.complete(ctx, id, r.Hash, index, outcome); err != nil {
 			return err
 		}
@@ -132,7 +135,7 @@ func (a *App) runDemo(ctx context.Context, id string) error {
 	return nil
 }
 
-// complete 与停服共用短锁，只提交仍匹配的单项进度。
+// complete 与停服、取消共用短锁。归档先复查任务，再提交单项和进度，中间不接受取消。
 func (a *App) complete(ctx context.Context, id, hash string, index int, item Item) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -153,6 +156,15 @@ func (a *App) complete(ctx context.Context, id, hash string, index int, item Ite
 	}
 	if r.State != "running" || nextItem(r.Items) != index {
 		return ErrIsolated
+	}
+	if r.Kind == "import" {
+		item, err = a.archiveItem(ctx, r, index)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+			return err
+		}
 	}
 	r.record(index, item)
 	_, err = a.save(r, j.Revision)
