@@ -73,3 +73,12 @@ func FuzzInspect(f *testing.F) {
 		}
 	})
 }
+
+func TestLimitWhileReading(t *testing.T) {
+	raw := strings.NewReader("[" + linear + `,{"long":"` + strings.Repeat("a", 9<<20) + `"}]`)
+	size := raw.Len()
+	denied(t, raw, ErrLimit)
+	if size-raw.Len() > len(linear)+(4<<20)+(16<<10) {
+		t.Fatal("超限后仍读取整条记录")
+	}
+}

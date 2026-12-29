@@ -38,7 +38,8 @@ type Report struct {
 	Ignored int
 }
 
-// Inspect 只在已获准后读取当前输入，不返回任何未经核实的部分结果。
+// Inspect 在已获准的集合号（1 至 9999）内读取一份输入，失败不返回部分结果。
+// 调用方持有输入，负责关闭和在撤销、超时或停服时中断阻塞读取。
 func Inspect(ctx context.Context, source io.Reader, number int) (Report, error) {
 	if err := ctx.Err(); err != nil {
 		return Report{}, err
@@ -127,13 +128,21 @@ func (batch *inspection) readJSON(input *bufio.Reader, entry int) error {
 		return ErrFormat
 	}
 	// 外层只划分记录。单条另用严格解码拒绝坏编码和重复键，不能用替换字符改写原话。
-	d := jsontext.NewDecoder(input, jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true))
+	// ReadValue 需要缓存整条记录。给分隔和空白额外 4 KiB，不能先读完整份上传再检查。
+	const window = (4 << 20) + (4 << 10)
+	quota := &io.LimitedReader{R: input, N: window}
+	d := jsontext.NewDecoder(quota, jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true))
 	if first == '[' {
 		if _, err := d.ReadToken(); err != nil {
 			return ErrFormat
 		}
 	}
-	for i := 1; first == '{' || d.PeekKind() != ']'; i++ {
+	for i := 1; ; i++ {
+		// 下一条可能已有一部分在解码器内部，额度必须扣除这些字节。
+		quota.N = window - int64(len(d.UnreadBuffer()))
+		if first == '[' && d.PeekKind() == ']' {
+			break
+		}
 		if err := batch.ctx.Err(); err != nil {
 			return err
 		}
@@ -142,6 +151,9 @@ func (batch *inspection) readJSON(input *bufio.Reader, entry int) error {
 		}
 		raw, err := d.ReadValue()
 		if err != nil {
+			if quota.N <= 0 {
+				return ErrLimit
+			}
 			return ErrFormat
 		}
 		if err := batch.add(raw, entry, i); err != nil {
@@ -156,6 +168,8 @@ func (batch *inspection) readJSON(input *bufio.Reader, entry int) error {
 			return ErrFormat
 		}
 	}
+	// 完整记录后仍要读到真实末尾，不得把限额模拟的 EOF 当成输入结束。
+	quota.N = MaxUpload + 1
 	if _, err := d.ReadToken(); err != io.EOF {
 		return ErrFormat
 	}
