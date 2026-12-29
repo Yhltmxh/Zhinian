@@ -33,10 +33,6 @@ func (a *Archive) Confirmed(ctx context.Context, r SaveRequest) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	exists, err := a.policy.RecordedStore(ctx, ref.store(r.Grant, r.Input.Location))
-	if err != nil || !exists {
-		return false, err
-	}
 	s, err := a.data.ReadSnapshot("archive", ref.ID)
 	if errors.Is(err, os.ErrNotExist) {
 		return false, nil
@@ -47,6 +43,10 @@ func (a *Archive) Confirmed(ctx context.Context, r SaveRequest) (bool, error) {
 	}
 	if c.CompletedBy != r.Grant {
 		return false, nil
+	}
+	exists, err := a.policy.RecordedStore(ctx, ref.store(r.Grant, r.Input.Location))
+	if err != nil || !exists {
+		return false, err
 	}
 	if s.Revision != 2 || c.Ref != ref || c.Write.Operation != ref.operation() || c.Write.Path != ref.path() ||
 		c.Write.Root != r.Root || c.Write.Record != ref.Scope() || !hashID.MatchString(c.File.Identity) || !a.data.MatchesPublication(c.Write, c.File, markdown(r.Input, ref)) {

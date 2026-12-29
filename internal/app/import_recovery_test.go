@@ -2,6 +2,8 @@ package app
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 	"testing/synctest"
 )
@@ -74,5 +76,63 @@ func TestRecoveryBeforeCancelOrRevoke(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+func TestCancelPausedReconcilesPreviousWrite(t *testing.T) {
+	t.Setenv("LOCALAPPDATA", t.TempDir())
+	root := t.TempDir()
+	ctx := t.Context()
+	a := openApp(t, root)
+	defer closeApp(t, a)
+	defer a.Stop()
+	j := admit(t, a, selectionCommand(t, a, preview(t, a, "1"), "2", 0, 1))
+	r, _, err := a.claim(ctx, j.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result, err := a.archiveItem(ctx, r, 0); err != nil || result.Outcome != "done" {
+		t.Fatal("未命中归档已确认的时点", err)
+	}
+	file := filepath.Join(root, "private", "policy", "local")
+	away := filepath.Join(root, "away")
+	if err := os.Rename(file, away); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.runJob(ctx, j.ID); err != nil {
+		t.Fatal(err)
+	}
+	paused, err := a.GetJob(j.ID)
+	if err != nil || paused.State != "paused" {
+		t.Fatal("未暂停", err)
+	}
+	c := CancelCommand{RequestKey: demoKey, ExpectedRevision: paused.Revision, All: true}
+	if _, err := a.Cancel(ctx, j.ID, c); !errors.Is(err, ErrStorage) {
+		t.Fatal("原决定不可核对时把已交接项当成跳过", err)
+	}
+	if err := os.Rename(away, file); err != nil {
+		t.Fatal(err)
+	}
+	b, err := r.batch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Revoke(ctx, RevokeCommand{Decision: decide(t, a, "3"), Grant: b.Grant}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Cancel(ctx, j.ID, c); !errors.Is(err, ErrConflict) {
+		t.Fatal("没有按已完成交接修正暂停状态", err)
+	}
+	changed, err := a.GetJob(j.ID)
+	if err != nil || changed.State != "paused" || changed.Items[0].Outcome != "done" || changed.Items[1].Outcome != "pending" {
+		t.Fatal("未校正已完成项或错误派发", err)
+	}
+	c.ExpectedRevision = changed.Revision
+	if _, err := a.Cancel(ctx, j.ID, c); err != nil {
+		t.Fatal(err)
+	}
+	final, err := a.GetJob(j.ID)
+	if err != nil || final.State != "cancelled" || final.Items[0].Outcome != "done" || final.Items[1].Outcome != "skipped" {
+		t.Fatal("应当只停止第二项", err)
 	}
 }

@@ -14,6 +14,8 @@ type hold struct {
 	Before uint64 `json:"before"`
 	// Reason 仅标记影响整批的共享条件。
 	Reason string `json:"reason"`
+	// Reconciled 标记暂停中根据既有回执更正前一项的时点，不触发新派发。
+	Reconciled uint64 `json:"reconciled,omitzero"`
 	// Continue 只在明确发出继续请求后记录。取消不自动改为继续。
 	Continue *ResumeCommand `json:"continue,omitzero"`
 }

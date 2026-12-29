@@ -187,8 +187,21 @@ func (r jobRecord) valid(id string, revision uint64) bool {
 					return false
 				}
 				check.State = "paused"
-				if h.Continue == nil {
+				if h.Continue == nil && h.Reconciled == 0 {
 					// 未解除的暂停只能是最后一次，不能借用另一条续办命令。
+					if len(holds) != 1 {
+						return false
+					}
+					holds = holds[1:]
+				}
+				continue
+			case h.Reconciled == n:
+				i := nextItem(check.Items)
+				if check.State != "paused" || h.Before >= n || i < 0 || r.Items[i] != (Item{Outcome: "done"}) {
+					return false
+				}
+				check.record(i, r.Items[i])
+				if h.Continue == nil {
 					if len(holds) != 1 {
 						return false
 					}
@@ -197,7 +210,7 @@ func (r jobRecord) valid(id string, revision uint64) bool {
 				continue
 			case h.Continue != nil && h.Continue.ExpectedRevision == n:
 				key := h.Continue.RequestKey
-				if check.State != "paused" || h.Before >= n || seen[key] || !commandKey.MatchString(key) {
+				if check.State != "paused" || h.Before >= n || h.Reconciled >= n || seen[key] || !commandKey.MatchString(key) {
 					return false
 				}
 				check.State = "running"

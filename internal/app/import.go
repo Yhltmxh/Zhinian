@@ -221,7 +221,7 @@ func (r jobRecord) saveRequest(b importBatch, index int) archive.SaveRequest {
 // 取消前只修正已在下游完成的首个待办项，不能顺带执行尚未开始的写入。
 // 单执行循环必须先提交本项进度才会启动下一项，因此最多有一条未回写的成功记录。
 func (a *App) recoverImport(ctx context.Context, r jobRecord, j Job) error {
-	if r.Kind != "import" || r.State != "running" {
+	if r.Kind != "import" || r.State != "running" && r.State != "paused" {
 		return nil
 	}
 	b, err := r.batch()
@@ -235,6 +235,13 @@ func (a *App) recoverImport(ctx context.Context, r jobRecord, j Job) error {
 	}
 	if !confirmed {
 		return nil
+	}
+	if r.State == "paused" {
+		h := &r.Holds[len(r.Holds)-1]
+		if h.Reconciled != 0 {
+			return ErrIsolated
+		}
+		h.Reconciled = j.Revision
 	}
 	r.record(i, Item{Outcome: "done"})
 	if _, err := a.save(r, j.Revision); err != nil {
