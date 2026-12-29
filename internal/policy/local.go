@@ -308,6 +308,10 @@ func (p *Policy) Decide(ctx context.Context, c LocalCommand) (Receipt, bool, err
 	if err := ctx.Err(); err != nil {
 		return Receipt{}, false, err
 	}
+	// 重交与撤销始终优先于容量拒绝，不允许新决定占用其余许可的撤销空间。
+	if c.Action != Revoke && !d.fits(len(b)) {
+		return Receipt{}, false, ErrCapacity
+	}
 	if _, err := p.data.SaveSnapshot("policy", "local", rev+1, b); err != nil {
 		return Receipt{}, false, ErrUnverified
 	}

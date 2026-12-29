@@ -20,7 +20,8 @@ var ErrDamaged = errors.New("私有记录需要核对")
 // ErrRevision 表示给出的修订不再是当前代。应重读状态，不自动重试旧操作。
 var ErrRevision = errors.New("记录已变化")
 
-const maxSnapshot = 8 << 20
+// SnapshotLimit 是每份私有业务 JSON 的最大字节数。所有者须为必要的后续决定预留空间。
+const SnapshotLimit = 8 << 20
 
 // Snapshot 是已核对的一代私有文件。业务格式和执行许可仍由对应所有者核实。
 type Snapshot struct {
@@ -125,12 +126,12 @@ func slot(revision uint64) string {
 
 func readSlot(dir *os.Root, key string, index uint64) (generation, string, error) {
 	var g generation
-	b, err := readPrivate(dir, slot(index), maxSnapshot+1024)
+	b, err := readPrivate(dir, slot(index), SnapshotLimit+1024)
 	var e envelope
 	strict := json.RejectUnknownMembers(true)
 	if err != nil || json.Unmarshal(b, &e, strict) != nil || digest(e.Record) != e.Sum ||
 		json.Unmarshal(e.Record, &g, strict) != nil || g.Key != key || g.Schema != 1 || g.Updated.IsZero() ||
-		g.Revision%2 != index || len(g.Body) == 0 || len(g.Body) > maxSnapshot ||
+		g.Revision%2 != index || len(g.Body) == 0 || len(g.Body) > SnapshotLimit ||
 		(g.Body.Kind() == 'n') != (g.Revision == 0) || (g.Previous == "") != (g.Revision == 0) {
 		return generation{}, "", ErrDamaged
 	}
@@ -158,13 +159,13 @@ func current(dir *os.Root, key string) (Snapshot, string, error) {
 // SaveSnapshot 仅更新指定区域和 ID 的私有 JSON。expected 为 0 时必须是新记录。
 // 同步和关闭成功后才发布。返回错误时先重读，不能据错误推断写入一定没有发生。
 func (d *Data) SaveSnapshot(area, id string, expected uint64, body []byte) (s Snapshot, err error) {
-	if !allowedName(id) || expected == math.MaxUint64 || len(body) == 0 || len(body) > maxSnapshot {
+	if !allowedName(id) || expected == math.MaxUint64 || len(body) == 0 || len(body) > SnapshotLimit {
 		return s, errUnsafe
 	}
 	// 和外层记录使用相同的 JSON 编码，消去包装空白，避免经浮点数重编码上游标识。
 	body, err = json.Marshal(jsontext.Value(body))
 	// 空切片可能被编成 null，不能让业务修订与第 0 代的保留值重合。
-	if err != nil || len(body) > maxSnapshot || jsontext.Value(body).Kind() == 'n' {
+	if err != nil || len(body) > SnapshotLimit || jsontext.Value(body).Kind() == 'n' {
 		return s, errUnsafe
 	}
 	d.mu.Lock()
