@@ -29,11 +29,16 @@ func openArchive(t *testing.T, dir string) *Archive {
 
 func permit(t *testing.T, a *Archive, action policy.Action, ref Ref, key string) string {
 	t.Helper()
+	return permitRecord(t, a, action, ref, ref.Scope(), key)
+}
+
+func permitRecord(t *testing.T, a *Archive, action policy.Action, ref Ref, record, key string) string {
+	t.Helper()
 	h, err := a.policy.Head()
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := policy.LocalCommand{Action: action, RequestKey: strings.Repeat(key, 32), ExpectedIdentity: h.Identity, ExpectedRevision: h.Revision, Source: ref.Source, Collection: ref.Collection, Records: []string{ref.Scope()}}
+	c := policy.LocalCommand{Action: action, RequestKey: strings.Repeat(key, 32), ExpectedIdentity: h.Identity, ExpectedRevision: h.Revision, Source: ref.Source, Collection: ref.Collection, Records: []string{record}}
 	r, fresh, err := a.policy.Decide(t.Context(), c)
 	if err != nil || !fresh {
 		t.Fatal("无法决定", err)
@@ -56,8 +61,8 @@ func rescind(t *testing.T, a *Archive, grant, key string) {
 func request(t *testing.T, a *Archive, in Input, key string) SaveRequest {
 	t.Helper()
 	ref := mustRef(t, in)
-	grant := permit(t, a, policy.Store, ref, key)
-	root, err := a.Target(t.Context(), grant, ref)
+	grant := permitRecord(t, a, policy.Store, ref, ref.StoreScope(in.Location), key)
+	root, err := a.Target(t.Context(), grant, in)
 	if err != nil {
 		t.Fatal("无可用资料库", err)
 	}
@@ -74,7 +79,7 @@ func TestSaveAndRead(t *testing.T) {
 	var published os.FileInfo
 	t.Run("保存不含读权", func(t *testing.T) {
 		a := openArchive(t, dir)
-		if _, err := a.Target(ctx, "", ref); !errors.Is(err, policy.ErrDenied) {
+		if _, err := a.Target(ctx, "", in); !errors.Is(err, policy.ErrDenied) {
 			t.Fatal("越权选择资料库", err)
 		}
 		if _, err := os.Stat(filepath.Join(dir, "sources")); !errors.Is(err, os.ErrNotExist) {
@@ -233,12 +238,12 @@ func TestRecoveryOfEvidence(t *testing.T) {
 				name = filepath.Join(dir, "sources", e.Write.Path)
 				body := markdown(e.Input, e.Ref)
 				if step != "evidence" {
-					if err := a.stage(ctx, e, r.Grant, body); err != nil {
+					if err := a.stage(ctx, e, e.Ref.store(r.Grant, r.Input.Location), body); err != nil {
 						t.Fatal(err)
 					}
 				}
 				if step == "published" {
-					unlock, err := a.policy.Acquire(ctx, e.Ref.access(policy.Store, r.Grant))
+					unlock, err := a.policy.Acquire(ctx, e.Ref.store(r.Grant, r.Input.Location))
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -258,7 +263,7 @@ func TestRecoveryOfEvidence(t *testing.T) {
 					}
 				}
 				rescind(t, a, r.Grant, "2")
-				if _, err := a.publish(ctx, e, r.Grant, body); !errors.Is(err, policy.ErrDenied) {
+				if _, err := a.publish(ctx, e, e.Ref.store(r.Grant, r.Input.Location), body); !errors.Is(err, policy.ErrDenied) {
 					t.Fatal("撤销后仍然发布", err)
 				}
 				if _, err := os.Stat(name); step != "published" && !errors.Is(err, os.ErrNotExist) {
@@ -298,7 +303,7 @@ func TestUnrelatedFilesAndCorruption(t *testing.T) {
 		t.Fatal(err)
 	}
 	cancel()
-	if err := a.stage(ctx2, e, before.Grant, markdown(one, first)); !errors.Is(err, context.Canceled) {
+	if err := a.stage(ctx2, e, first.store(before.Grant, before.Input.Location), markdown(one, first)); !errors.Is(err, context.Canceled) {
 		t.Fatal("中止后仍可暂存")
 	}
 	other := exampleInput()
@@ -363,7 +368,7 @@ func TestArchiveUsesSameDataAndPolicy(t *testing.T) {
 	ref := mustRef(t, in)
 	r := request(t, one, in, "1")
 	mixed := New(two.data, one.policy)
-	if _, err := mixed.Target(ctx, r.Grant, ref); err == nil {
+	if _, err := mixed.Target(ctx, r.Grant, in); err == nil {
 		t.Error("跨数据根指定目标")
 	}
 	if _, err := os.Stat(filepath.Join(dir, "sources")); !errors.Is(err, os.ErrNotExist) {
@@ -380,5 +385,18 @@ func TestArchiveUsesSameDataAndPolicy(t *testing.T) {
 	permit(t, one, policy.Read, ref, "3")
 	if _, err := mixed.Read(ctx, ref); err == nil {
 		t.Error("跨数据根读取")
+	}
+}
+
+func TestFrozenStoreIncludesLocation(t *testing.T) {
+	dir := t.TempDir()
+	a := openArchive(t, dir)
+	r := request(t, a, exampleInput(), "1")
+	r.Input.Location = "未在原决定中的文本"
+	if _, err := a.Save(t.Context(), r); !errors.Is(err, policy.ErrDenied) {
+		t.Error("曾经获准的指纹被用于其他输入位置", err)
+	}
+	if ids, err := a.data.SnapshotIDs("archive"); err != nil || len(ids) > 0 {
+		t.Error("持久化了未确认的输入")
 	}
 }

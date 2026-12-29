@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json/v2"
 	"errors"
+	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -69,6 +70,18 @@ func (r Ref) Scope() string {
 	return fingerprint([]byte(r.ID + r.Version))
 }
 
+// StoreScope 将本次签收的局部位置一起冻结。位置变化不影响原样判重，但需要匹配新的保存决定。
+func (r Ref) StoreScope(location string) string {
+	record := r.Scope()
+	if record == "" || !label(location) {
+		return ""
+	}
+	return fingerprint([]byte(record + "\x00" + location))
+}
+
+// time.Parse 可接受一位小时、逗号小数或越界的时区偏移。输入仅允许纳秒精度的明确时区。
+var timestamp = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$`)
+
 // Identify 分开计算会话身份和版本。只检验输入，不读取磁盘或决定权限。
 func Identify(in Input) (Ref, error) {
 	if in.Source != "example" || in.Collection != "sample" || !label(in.Key) || !label(in.Location) || !label(in.Title) ||
@@ -82,7 +95,7 @@ func Identify(in Input) (Ref, error) {
 			return Ref{}, ErrInvalid
 		}
 		if m.At != "" {
-			if _, err := time.Parse(time.RFC3339Nano, m.At); err != nil {
+			if _, err := time.Parse(time.RFC3339Nano, m.At); err != nil || !timestamp.MatchString(m.At) {
 				return Ref{}, ErrInvalid
 			}
 		}

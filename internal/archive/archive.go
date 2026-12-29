@@ -75,8 +75,8 @@ type evidence struct {
 var grantID = regexp.MustCompile(`^G[a-f0-9]{64}$`)
 var hashID = regexp.MustCompile(`^[a-f0-9]{64}$`)
 
-func (r Ref) access(action policy.Action, grant string) policy.Access {
-	return policy.Access{Action: action, Source: r.Source, Collection: r.Collection, Record: r.Scope(), Grant: grant}
+func (r Ref) store(grant, location string) policy.Access {
+	return policy.Access{Action: policy.Store, Source: r.Source, Collection: r.Collection, Record: r.StoreScope(location), Grant: grant}
 }
 
 // 防止把在另一根装配的策略或提交锁用于本地文件。未核实前不访问任何证据。
@@ -137,8 +137,12 @@ func (a *Archive) persist(e evidence, prior uint64) error {
 }
 
 // Target 验证该版本的存储许可后，按需创建并锁定默认资料库，返回供签收冻结的身份。
-func (a *Archive) Target(ctx context.Context, grant string, ref Ref) (string, error) {
-	unlock, err := a.acquire(ctx, ref.access(policy.Store, grant))
+func (a *Archive) Target(ctx context.Context, grant string, in Input) (string, error) {
+	ref, err := Identify(in)
+	if err != nil {
+		return "", err
+	}
+	unlock, err := a.acquire(ctx, ref.store(grant, in.Location))
 	if err != nil {
 		return "", err
 	}
@@ -164,7 +168,7 @@ func (a *Archive) destination(root string) (*local.Sources, error) {
 
 // reserve 把选定证据和操作号一起保存。半完成项只能用第一次接收的原话和定位生成阅读版。
 func (a *Archive) reserve(ctx context.Context, r SaveRequest, ref Ref) (evidence, error) {
-	unlock, err := a.acquire(ctx, ref.access(policy.Store, r.Grant))
+	unlock, err := a.acquire(ctx, ref.store(r.Grant, r.Input.Location))
 	if err != nil {
 		return evidence{}, err
 	}
@@ -211,15 +215,16 @@ func (a *Archive) Save(ctx context.Context, req SaveRequest) (Result, error) {
 		return Result{Ref: ref, Reused: e.CompletedBy != req.Grant}, nil
 	}
 	body := markdown(e.Input, ref)
-	if err := a.stage(ctx, e, req.Grant, body); err != nil {
+	want := ref.store(req.Grant, req.Input.Location)
+	if err := a.stage(ctx, e, want, body); err != nil {
 		return Result{}, err
 	}
-	return a.publish(ctx, e, req.Grant, body)
+	return a.publish(ctx, e, want, body)
 }
 
 // 暂存和发布分开判权，撤销可在两步之间生效。每一步在复核后的短锁内操作单个目标。
-func (a *Archive) stage(ctx context.Context, e evidence, grant string, body []byte) error {
-	unlock, err := a.acquire(ctx, e.Ref.access(policy.Store, grant))
+func (a *Archive) stage(ctx context.Context, e evidence, want policy.Access, body []byte) error {
+	unlock, err := a.acquire(ctx, want)
 	if err != nil {
 		return err
 	}
@@ -235,8 +240,8 @@ func (a *Archive) stage(ctx context.Context, e evidence, grant string, body []by
 }
 
 // 最后重读意图归属和证据版本。文件回执先落盘，即使映射更新失败也只能补记不能重写。
-func (a *Archive) publish(ctx context.Context, e evidence, grant string, body []byte) (Result, error) {
-	unlock, err := a.acquire(ctx, e.Ref.access(policy.Store, grant))
+func (a *Archive) publish(ctx context.Context, e evidence, want policy.Access, body []byte) (Result, error) {
+	unlock, err := a.acquire(ctx, want)
 	if err != nil {
 		return Result{}, err
 	}
@@ -246,7 +251,7 @@ func (a *Archive) publish(ctx context.Context, e evidence, grant string, body []
 		return Result{}, ErrUnverified
 	}
 	if current.CompletedBy != "" {
-		return Result{Ref: e.Ref, Reused: current.CompletedBy != grant}, nil
+		return Result{Ref: e.Ref, Reused: current.CompletedBy != want.Grant}, nil
 	}
 	s, err := a.destination(e.Write.Root)
 	if err != nil {
@@ -259,7 +264,7 @@ func (a *Archive) publish(ctx context.Context, e evidence, grant string, body []
 	if err != nil {
 		return Result{}, fileError(err)
 	}
-	current.CompletedBy = grant
+	current.CompletedBy = want.Grant
 	if err := a.persist(current, 1); err != nil {
 		return Result{}, err
 	}
@@ -268,7 +273,7 @@ func (a *Archive) publish(ctx context.Context, e evidence, grant string, body []
 
 // Read 在核对当前读权后取得指定的原文证据，不修改任何文件。
 func (a *Archive) Read(ctx context.Context, ref Ref) (Original, error) {
-	unlock, err := a.acquire(ctx, ref.access(policy.Read, ""))
+	unlock, err := a.acquire(ctx, policy.Access{Action: policy.Read, Source: ref.Source, Collection: ref.Collection, Record: ref.Scope()})
 	if err != nil {
 		return Original{}, err
 	}

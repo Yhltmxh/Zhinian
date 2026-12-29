@@ -83,3 +83,13 @@ func TestReadableOriginal(t *testing.T) {
 		t.Fatal("标题或原话能提前结束纯文本区域")
 	}
 }
+
+func TestRequiresRFC3339(t *testing.T) {
+	for _, value := range []string{"2026-01-01T00:00:00+24:00", "2026-01-01T00:00:00+08:60", "2026-01-01T1:00:00Z", "2026-01-01T00:00:00,123Z", "2026-01-01T00:00:00.1234567890Z"} {
+		in := exampleInput()
+		in.Messages[0].At = value
+		if _, err := Identify(in); err == nil {
+			t.Errorf("接受不可靠的时间 %s", value)
+		}
+	}
+}
