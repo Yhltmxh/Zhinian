@@ -259,3 +259,62 @@ func TestNilNeverPublishes(t *testing.T) {
 		}
 	}
 }
+
+func TestSnapshotAccessChange(t *testing.T) {
+	for _, level := range []string{".", "tasks", "tasks/J", "tasks/J/1.json"} {
+		t.Run(level, func(t *testing.T) {
+			dir := t.TempDir()
+			d := own(t, dir)
+			defer release(t, d)
+			save(t, d, "J", 0)
+			path := filepath.Join(dir, "private", level)
+			if err := os.Chmod(path, 0755); err != nil {
+				t.Fatal(err)
+			}
+			unchanged := recordPermissions(t, path)
+			if _, err := d.ReadSnapshot("tasks", "J"); err == nil {
+				t.Error("从开放的记录读取了输入")
+			}
+			if _, err := d.SaveSnapshot("tasks", "J", 1, []byte("{}")); err == nil {
+				t.Error("继续在开放的路径写入")
+			}
+			unchanged()
+			if level != "tasks" && level != "." {
+				if _, err := d.SaveSnapshot("tasks", "K", 0, []byte("{}")); err != nil {
+					t.Fatal("独立记录被阻塞", err)
+				}
+			}
+		})
+	}
+}
+
+func TestSnapshotDesktopFile(t *testing.T) {
+	dir := t.TempDir()
+	d := own(t, dir)
+	defer release(t, d)
+	save(t, d, "J", 0)
+	if err := os.WriteFile(filepath.Join(dir, "private", "tasks", "desktop.ini"), []byte("ignored"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ids, err := d.SnapshotIDs("tasks")
+	if err != nil || !slices.Equal(ids, []string{"J"}) {
+		t.Fatal("额外的系统文件不能使整区记录失踪")
+	}
+}
+
+func TestIsolateRedirectedKey(t *testing.T) {
+	dir := t.TempDir()
+	d := own(t, dir)
+	defer release(t, d)
+	save(t, d, "J1", 0)
+	makeAlias(t, filepath.Join(dir, "private", "tasks"), "J2", "J1")
+	if _, err := d.ReadSnapshot("tasks", "J2"); !errors.Is(err, ErrDamaged) {
+		t.Fatal("重定向记录应隔离", err)
+	}
+	if _, err := d.SaveSnapshot("tasks", "J2", 0, []byte("{}")); !errors.Is(err, ErrDamaged) {
+		t.Fatal("别名不得当成新任务")
+	}
+	if s, err := d.ReadSnapshot("tasks", "J1"); err != nil || s.Revision != 1 {
+		t.Fatal("原任务被改动")
+	}
+}

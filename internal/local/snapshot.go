@@ -83,6 +83,10 @@ func (d *Data) SnapshotIDs(area string) (ids []string, err error) {
 			continue
 		}
 		if !allowedName(name) {
+			// 操作系统可能留下 desktop.ini 等普通文件，既不能读它们也不能让它们阻塞其他任务。
+			if entry.Type().IsRegular() {
+				continue
+			}
 			return nil, ErrDamaged
 		}
 		ids = append(ids, name)

@@ -14,9 +14,25 @@ var device = regexp.MustCompile(`(?i)^(CON|NUL|AUX|PRN|COM[0-9]|LPT[0-9])$`)
 
 func allowedName(name string) bool { return component.MatchString(name) && !device.MatchString(name) }
 
+// 每次进入私有区都复查已打开目录，避免沿用启动时的权限结论。
+func checkParent(parent *os.Root) error {
+	f, err := parent.Open(".")
+	if err != nil {
+		return err
+	}
+	fi, err := f.Stat()
+	if err != nil || !fi.IsDir() || !privateChild(f, fi) {
+		return errors.Join(errUnsafe, err, f.Close())
+	}
+	return f.Close()
+}
+
 func childDir(parent *os.Root, name string, create bool) (*os.Root, error) {
 	if !allowedName(name) {
 		return nil, errUnsafe
+	}
+	if err := checkParent(parent); err != nil {
+		return nil, err
 	}
 	if create {
 		err := parent.Mkdir(name, 0700)
@@ -32,7 +48,16 @@ func childDir(parent *os.Root, name string, create bool) (*os.Root, error) {
 		return nil, err
 	}
 	if !info.IsDir() {
-		return nil, errUnsafe
+		return nil, ErrDamaged
+	}
+	f, err := openDirectory(parent, name)
+	if err != nil {
+		return nil, err
+	}
+	opened, err := f.Stat()
+	safe := err == nil && os.SameFile(info, opened) && privateChild(f, opened)
+	if err = errors.Join(err, f.Close()); err != nil || !safe {
+		return nil, errors.Join(ErrDamaged, err)
 	}
 	r, err := parent.OpenRoot(name)
 	if err != nil {
@@ -59,7 +84,7 @@ func readPrivate(dir *os.Root, name string, limit int64) ([]byte, error) {
 		return nil, err
 	}
 	opened, err := f.Stat()
-	if err != nil || !os.SameFile(fi, opened) || !singleFile(f, opened) {
+	if err != nil || !os.SameFile(fi, opened) || !singleFile(f, opened) || !privateChild(f, opened) {
 		return nil, errors.Join(errUnsafe, err, f.Close())
 	}
 	b, err := io.ReadAll(io.LimitReader(f, limit+1))
@@ -90,10 +115,17 @@ func writeAndClose(f syncWriter, p []byte) error {
 
 // replacePrivate 仅适用于实例独占的私有文件。主库和资料库不能用这个覆盖条件。
 func replacePrivate(dir *os.Root, name string, b []byte) error {
+	if err := checkParent(dir); err != nil {
+		return err
+	}
 	tmp := ".writing-" + rand.Text()
 	f, err := dir.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		return err
+	}
+	fi, err := f.Stat()
+	if err != nil || !singleFile(f, fi) || !privateChild(f, fi) {
+		return errors.Join(errUnsafe, err, f.Close(), dir.Remove(tmp))
 	}
 	if err = writeAndClose(f, b); err == nil {
 		err = dir.Rename(tmp, name)
