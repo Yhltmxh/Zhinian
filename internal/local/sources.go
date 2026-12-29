@@ -15,7 +15,11 @@ type fileKey struct {
 func (k fileKey) id() string { return digest([]byte(fmt.Sprintf("%x:%s", k.volume, k.value))) }
 
 // Sources 固定当前实例的资料库，目录句柄和锁随 Data 关闭。只能由 archive 在授权范围内写入。
-type Sources struct {
+type Sources struct{ *libraryRoot }
+
+// 两库只共用身份、互斥和对实际目录的核对。name 也是默认子目录，限定为 vault 或 sources。
+type libraryRoot struct {
+	name     string
 	data     *Data
 	root     *os.Root
 	handle   *os.File
@@ -26,7 +30,7 @@ type Sources struct {
 }
 
 // Identity 返回实际目录的身份摘要，不含本机路径。任务冻结后改换库不能沿用旧写入决定。
-func (s *Sources) Identity() string { return s.key.id() }
+func (s *libraryRoot) Identity() string { return s.key.id() }
 
 // 按每一级实际目录身份检查重叠。祖先无法核实时按可能重叠处理。
 func containsDir(parent os.FileInfo, child string) bool {
@@ -47,25 +51,39 @@ func containsDir(parent os.FileInfo, child string) bool {
 // 启动时可显式选择已存在的独立目录，允许其根本身为别名。成功后只接受原目录。
 // 即使只读打开，Windows 仍在库外持锁。ErrInUse 时停用此库，不能跨数据根唤醒其他进程。
 func (d *Data) OpenSources(path string, create bool) (*Sources, error) {
-	d.sourceMu.Lock()
-	defer d.sourceMu.Unlock()
+	d.libraryMu.Lock()
+	defer d.libraryMu.Unlock()
 	if d.sources != nil {
-		if path != "" {
-			actual, err := absoluteRoot(path)
-			if err != nil {
-				return nil, err
-			}
-			info, err := os.Stat(actual)
-			before, heldErr := d.sources.handle.Stat()
-			if err != nil || heldErr != nil || !os.SameFile(info, before) {
-				return nil, errUnsafe
-			}
-		}
-		if err := d.sources.verify(); err != nil {
+		if err := d.sources.recheck(path); err != nil {
 			return nil, err
 		}
 		return d.sources, nil
 	}
+	root, err := d.openLibrary("sources", path, create)
+	if err != nil {
+		return nil, err
+	}
+	d.sources = &Sources{root}
+	return d.sources, nil
+}
+
+// 已持 libraryMu。显式请求的别名也必须指向先前挂载的同一目录。
+func (s *libraryRoot) recheck(path string) error {
+	if path != "" {
+		actual, err := absoluteRoot(path)
+		if err != nil {
+			return err
+		}
+		info, err := os.Stat(actual)
+		before, heldErr := s.handle.Stat()
+		if err != nil || heldErr != nil || !os.SameFile(info, before) {
+			return errUnsafe
+		}
+	}
+	return s.verifyLocked()
+}
+
+func (d *Data) openLibrary(name, path string, create bool) (*libraryRoot, error) {
 	if err := d.verifyBoundary(); err != nil {
 		return nil, err
 	}
@@ -76,7 +94,7 @@ func (d *Data) OpenSources(path string, create bool) (*Sources, error) {
 		}
 		path = abs
 	}
-	dir, err := d.sourcesPath(path, create)
+	dir, err := d.libraryPath(name, path, create)
 	if err != nil {
 		return nil, err
 	}
@@ -88,22 +106,21 @@ func (d *Data) OpenSources(path string, create bool) (*Sources, error) {
 	if err != nil {
 		return nil, errors.Join(err, root.Close())
 	}
-	s := &Sources{data: d, root: root, handle: handle, path: dir, selected: path}
+	s := &libraryRoot{name: name, data: d, root: root, handle: handle, path: dir, selected: path}
 	s.key, err = fileIdentity(handle)
 	if err == nil {
-		err = s.verify()
+		err = s.verifyLocked()
 	}
 	if err == nil {
-		s.unlock, err = lockSources(handle, s.Identity())
+		s.unlock, err = lockLibrary(handle, s.Identity())
 	}
 	if err != nil {
 		return nil, errors.Join(err, s.close())
 	}
-	d.sources = s
 	return s, nil
 }
 
-func (s *Sources) close() error {
+func (s *libraryRoot) close() error {
 	err := errors.Join(s.root.Close(), s.handle.Close())
 	if s.unlock != nil {
 		err = errors.Join(err, s.unlock())
@@ -112,49 +129,73 @@ func (s *Sources) close() error {
 }
 
 // 指定目录只解析不创建。缺省子目录从受控根打开，不能借助同名链接悄悄改换保存位置。
-func (d *Data) sourcesPath(path string, create bool) (string, error) {
+func (d *Data) libraryPath(name, path string, create bool) (string, error) {
 	if path != "" {
 		return resolveDir(path)
 	}
 	if create {
-		if err := d.root.Mkdir("sources", 0700); err != nil && !errors.Is(err, os.ErrExist) {
+		if err := d.root.Mkdir(name, 0700); err != nil && !errors.Is(err, os.ErrExist) {
 			return "", err
 		}
 	}
-	info, err := d.root.Lstat("sources")
+	info, err := d.root.Lstat(name)
 	if err != nil {
 		return "", err
 	}
 	if !info.IsDir() {
 		return "", errUnsafe
 	}
-	return resolveDir(filepath.Join(d.root.Name(), "sources"))
+	return resolveDir(filepath.Join(d.root.Name(), name))
 }
 
-// verify 在文件动作前重新核对目录身份、库外暂存所在卷和相互独立性。
-func (s *Sources) verify() error {
+// verify 在文件动作前重新核对挂载和相互独立性。调用方不持挂载锁。
+func (s *libraryRoot) verify() error {
+	s.data.libraryMu.Lock()
+	defer s.data.libraryMu.Unlock()
+	return s.verifyLocked()
+}
+
+// Linux 上即使另一库的句柄仍可用，它也可能已被移入本库。不能只看旧目录名。
+func (s *libraryRoot) position() (os.FileInfo, error) {
 	opened, err := s.handle.Stat()
 	if err != nil {
-		return err
-	}
-	root, err := s.root.Stat(".")
-	if err != nil || !os.SameFile(opened, root) {
-		return errUnsafe
+		return nil, err
 	}
 	actual, err := resolveDir(s.path)
 	if err != nil || actual != s.path {
-		return errUnsafe
+		return nil, errUnsafe
 	}
 	current, err := os.Lstat(s.path)
-	if err != nil || !current.IsDir() || !os.SameFile(opened, current) {
-		return errUnsafe
+	if err != nil || !current.IsDir() || !os.SameFile(opened, current) || !sameDirectory(s.root, opened) {
+		return nil, errUnsafe
+	}
+	return opened, nil
+}
+
+func (s *libraryRoot) verifyLocked() error {
+	opened, err := s.position()
+	if err != nil {
+		return err
+	}
+	var peer *libraryRoot
+	if s.name == "vault" && s.data.sources != nil {
+		peer = s.data.sources.libraryRoot
+	}
+	if s.name == "sources" && s.data.vault != nil {
+		peer = s.data.vault.libraryRoot
+	}
+	if peer != nil {
+		info, err := peer.position()
+		if err != nil || containsDir(opened, peer.path) || containsDir(info, s.path) {
+			return errUnsafe
+		}
 	}
 	data, err := s.data.root.Stat(".")
 	if err != nil || containsDir(opened, s.data.root.Name()) {
 		return errUnsafe
 	}
 	if s.selected == "" {
-		named, err := s.data.root.Lstat("sources")
+		named, err := s.data.root.Lstat(s.name)
 		if err != nil || !named.IsDir() || !os.SameFile(named, opened) {
 			return errUnsafe
 		}
@@ -166,6 +207,10 @@ func (s *Sources) verify() error {
 	}
 	if err := s.data.verifyBoundary(); err != nil {
 		return err
+	}
+	// 资料库已支持发布，必须能在同卷私有区暂存。主库仅发现时可位于其他本地卷。
+	if s.name == "vault" {
+		return nil
 	}
 	private, err := s.data.private.Open(".")
 	if err != nil {

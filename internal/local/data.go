@@ -18,14 +18,15 @@ const leaseName = ".zhinian.lock"
 
 // Data 持有一个数据目录。目录句柄约束私有文件访问，执行者退出前不得释放。
 type Data struct {
-	mu       sync.RWMutex
-	commit   sync.Mutex
-	selected string
-	sourceMu sync.Mutex
-	sources  *Sources
-	root     *os.Root
-	private  *os.Root
-	lock     *os.File
+	mu        sync.RWMutex
+	commit    sync.Mutex
+	selected  string
+	libraryMu sync.Mutex
+	vault     *Vault
+	sources   *Sources
+	root      *os.Root
+	private   *os.Root
+	lock      *os.File
 }
 
 // CommitLock 提供当前数据根的短提交锁，按同一顺序串行化授权变更和最后一步操作。
@@ -159,6 +160,9 @@ func (d *Data) Close() error {
 	var err error
 	if d.sources != nil {
 		err = d.sources.close()
+	}
+	if d.vault != nil {
+		err = errors.Join(err, d.vault.close())
 	}
 	return errors.Join(err, d.private.Close(), d.root.Close(), d.lock.Close())
 }

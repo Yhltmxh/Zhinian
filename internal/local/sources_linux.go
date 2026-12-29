@@ -28,8 +28,8 @@ func fileIdentity(f *os.File) (fileKey, error) {
 	return fileKey{volume: uint64(stat.Dev), value: fmt.Sprintf("%x:%x:%x", stat.Ino, handle.Type(), handle.Bytes())}, nil
 }
 
-// 开发环境直接锁资料库目录，不在库内留下锁文件。
-func lockSources(f *os.File, _ string) (func() error, error) {
+// 开发环境直接锁库目录，不在库内留下锁文件。
+func lockLibrary(f *os.File, _ string) (func() error, error) {
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		if errors.Is(err, syscall.EWOULDBLOCK) {
 			err = ErrInUse

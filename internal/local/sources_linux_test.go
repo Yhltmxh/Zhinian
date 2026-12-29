@@ -94,3 +94,26 @@ func TestSourcesRecreatedIdentity(t *testing.T) {
 		}
 	}
 }
+
+func TestMovedLibrariesOverlap(t *testing.T) {
+	dir := t.TempDir()
+	d := own(t, t.TempDir())
+	defer release(t, d)
+	v, err := d.OpenVault(dir)
+	if err != nil || v == nil {
+		t.Fatal(err)
+	}
+	second := t.TempDir()
+	if _, err := d.OpenSources(second, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(second, filepath.Join(dir, "other")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(second, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.OpenVault(""); err == nil {
+		t.Fatal("资料库移入主库后没有停用")
+	}
+}
