@@ -59,6 +59,8 @@ type replacementRecord struct {
 	Pending string `json:"pending,omitzero"`
 	// State 准备时为空，尝试替换和终态必须同时与快照代数吻合。
 	State string `json:"state,omitzero"`
+	// Capture 是系统捕获实际旧版的独立随机名。发布为 actual 时禁止覆盖。
+	Capture string `json:"capture,omitzero"`
 }
 
 func validFingerprint(value string) bool {
@@ -99,7 +101,14 @@ func (d *Data) readReplacement(id string) (replacementRecord, uint64, error) {
 	return r, snap.Revision, nil
 }
 
+func captureName(name string) bool {
+	return strings.HasPrefix(name, "B") && len(name) >= 27 && allowedName(name)
+}
+
 func (r replacementRecord) validState(rev uint64) bool {
+	if rev < 3 && r.Capture != "" || r.Capture != "" && !captureName(r.Capture) {
+		return false
+	}
 	if rev == 1 {
 		return r.Pending == "" && r.State == ""
 	}
@@ -110,11 +119,11 @@ func (r replacementRecord) validState(rev uint64) bool {
 	case "":
 		return rev == 2
 	case "attempt":
-		return rev == 3
+		return rev == 3 && r.Capture != ""
 	case "stale", "frozen":
 		return rev == 3 || rev == 4
 	case "applied":
-		return rev == 4
+		return rev == 4 && r.Capture != ""
 	}
 	return false
 }
@@ -191,9 +200,15 @@ func (d *Data) checkHistory(ctx context.Context, owners map[string]bool) (err er
 		if err != nil {
 			return errors.Join(ErrDamaged, err)
 		}
-		err = errors.Join(missing(work, "pending"), missing(work, "actual"), work.Close())
-		if err != nil {
+		names, err := fs.ReadDir(work.FS(), ".")
+		if err = errors.Join(err, work.Close()); err != nil {
 			return errors.Join(ErrDamaged, err)
+		}
+		for _, item := range names {
+			// 包括系统已捕获旧版、还来不及发布为 actual 时的随机文件。
+			if item.Name() != "previous" && item.Name() != "proposal" {
+				return ErrDamaged
+			}
 		}
 	}
 	if len(owners) > 0 {

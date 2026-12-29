@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"golang.org/x/sys/windows"
 )
 
 func prepareChange(t *testing.T, root string) (*StagedReplacement, string) {
@@ -142,16 +144,34 @@ func TestLateExternalSaveFreezesNote(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		paths, pending, err := s.guardReplacement(ready.record)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.checkHandoff(ready.record); err != nil {
+			t.Fatal(err)
+		}
+		// 真实最后检查后，禁止原地改写，但外部编辑器可用新文件抢占旧名。
 		external := "保存发生在最后核对后"
 		if sameBytes {
 			external = draftNote
-			name := filepath.Join(v.dir.path, w.Path)
-			if err := os.Rename(name, name+".moved"); err != nil {
-				t.Fatal(err)
-			}
 		}
-		addFile(t, v.dir.path, w.Path, []byte(external))
-		after, err := ready.install(s)
+		name := filepath.Join(v.dir.path, w.Path)
+		if err := os.WriteFile(name, []byte("并发改写"), 0600); !errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
+			t.Fatal("原件未限制并发改写", err)
+		}
+		_, editor := isolatedPair(t)
+		putVersion(t, editor, "pending", external)
+		if err := replaceFile(s.parent, s.name, editor); err != nil {
+			_ = pending.Close()
+			_ = s.close()
+			t.Fatal("模拟外部编辑器替换原件失败", err)
+		}
+		assertContents(t, editor.Name(), "actual", draftNote)
+		if err := pending.Close(); err != nil {
+			t.Fatal(err)
+		}
+		after, err := ready.applyAndConfirm(s, paths)
 		if closeErr := s.close(); closeErr != nil {
 			t.Fatal(closeErr)
 		}
@@ -215,4 +235,196 @@ func TestReplacementRechecksAfterSharingViolation(t *testing.T) {
 			assertContents(t, v.dir.path, w.Path, revisedNote)
 		}
 	}
+}
+
+func TestRecheckFileAttributesAtSystemHandoff(t *testing.T) {
+	for _, change := range []string{"case", "access", "pending", "switch", "hidden", "pending-case", "target-hidden", "readonly", "lost-intent", "changed-intent", "hardlink", "pending-link", "previous"} {
+		t.Run(change, func(t *testing.T) {
+			ready, work := prepareChange(t, t.TempDir())
+			v, w := ready.vault, ready.record.Write
+			site, err := ready.start(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer site.close()
+			target := filepath.Join(v.dir.path, w.Path)
+			pending := filepath.Join(work, "pending")
+			changeAttrs := func(file string, attr uint32) {
+				name, err := windows.UTF16PtrFromString(file)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := windows.SetFileAttributes(name, attr); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = windows.SetFileAttributes(name, windows.FILE_ATTRIBUTE_NORMAL) })
+			}
+			switch change {
+			case "case":
+				err = os.Rename(target, target[:len(target)-2]+"MD")
+			case "access":
+				defer recordPermissions(t, target)()
+			case "pending":
+				addFile(t, work, "pending", []byte("未准许的内容"))
+			case "switch":
+				if err := os.Rename(pending, pending+".old"); err != nil {
+					t.Fatal(err)
+				}
+				addFile(t, work, "pending", []byte(revisedNote))
+			case "hidden":
+				changeAttrs(pending, windows.FILE_ATTRIBUTE_HIDDEN)
+			case "pending-case":
+				err = os.Rename(pending, filepath.Join(work, "Pending"))
+			case "lost-intent":
+				before := filepath.Join(v.dir.data.private.Name(), "replacements")
+				err = os.Rename(before, before+".moved")
+			case "changed-intent":
+				addFile(t, v.dir.data.private.Name(), "replacements/O1/1.json", []byte("损坏意图"))
+			case "previous":
+				addFile(t, work, "previous", []byte("修改过历史"))
+			case "pending-link":
+				err = os.Link(pending, pending+".linked")
+			case "hardlink":
+				err = os.Link(target, target+".linked")
+			case "target-hidden":
+				changeAttrs(target, windows.FILE_ATTRIBUTE_HIDDEN)
+			case "readonly":
+				changeAttrs(pending, windows.FILE_ATTRIBUTE_READONLY)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result, err := ready.install(t.Context(), site); err == nil || result != (Baseline{}) {
+				t.Error("末段属性或暂存有变仍记为成功")
+			}
+			assertContents(t, v.dir.path, w.Path, draftNote)
+			if _, err := os.Stat(filepath.Join(work, "actual")); !errors.Is(err, os.ErrNotExist) {
+				t.Error("条件已经失效仍执行替换")
+			}
+		})
+	}
+}
+
+func TestNTFSHoldCurrentDuringReplace(t *testing.T) {
+	target, work := isolatedPair(t)
+	note := "文件.md"
+	before := putVersion(t, target, note, draftNote)
+	after := putVersion(t, work, "pending", revisedNote)
+	path := filepath.Join(target.Name(), note)
+	name, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := windows.CreateFile(name, windows.GENERIC_READ, windows.FILE_SHARE_READ|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseHandle(h)
+	if err := os.WriteFile(path, []byte("并发写入"), 0600); !errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
+		t.Fatal("没有拒绝并发写入", err)
+	}
+	if err := replaceFile(target, note, work); err != nil {
+		t.Fatal("原件禁止共享写入时不能替换", err)
+	}
+	verifyVersion(t, work, "actual", draftNote, before)
+	verifyVersion(t, target, note, revisedNote, after)
+}
+
+func TestLastMomentChangesToNamePermissionsAndBackup(t *testing.T) {
+	for _, change := range []string{"acl", "case", "backup"} {
+		t.Run(change, func(t *testing.T) {
+			ready, work := prepareChange(t, t.TempDir())
+			v, w := ready.vault, ready.record.Write
+			site, err := ready.start(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer site.close()
+			paths, pending, err := site.guardReplacement(ready.record)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer pending.Close()
+			target := filepath.Join(v.dir.path, w.Path)
+			switch change {
+			case "acl":
+				defer recordPermissions(t, target)()
+			case "case":
+				if err := os.Rename(target, target[:len(target)-2]+"MD"); err != nil {
+					t.Fatal(err)
+				}
+			case "backup":
+				addFile(t, work, "actual", []byte("无关文件"))
+			}
+			if _, err := ready.swap(t.Context(), site, paths, pending); err == nil {
+				t.Error("末刻变化仍签回执")
+			}
+			assertContents(t, v.dir.path, w.Path, draftNote)
+			if change == "backup" {
+				assertContents(t, work, "actual", "无关文件")
+			}
+		})
+	}
+}
+
+func TestBackupNameTakenAfterAllChecks(t *testing.T) {
+	ready, work := prepareChange(t, t.TempDir())
+	w := ready.record.Write
+	s, err := ready.start(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.close()
+	paths, pending, err := s.guardReplacement(ready.record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pending.Close()
+	if err := s.checkHandoff(ready.record); err != nil {
+		t.Fatal(err)
+	}
+	addFile(t, work, "actual", []byte("先占用的无关文件"))
+	if err := pending.Close(); err != nil {
+		t.Fatal(err)
+	}
+	result, err := ready.applyAndConfirm(s, paths)
+	if !errors.Is(err, ErrReplacementFrozen) || result != (Baseline{}) {
+		t.Fatal("同名时没有保留现场", err)
+	}
+	assertContents(t, work, "actual", "先占用的无关文件")
+	assertContents(t, work, ready.record.Capture, draftNote)
+	assertContents(t, ready.vault.dir.path, w.Path, revisedNote)
+}
+
+func TestInterruptedCaptureWithoutReceiptStopsNewIntent(t *testing.T) {
+	ready, work := prepareChange(t, t.TempDir())
+	v, w := ready.vault, ready.record.Write
+	s, err := ready.start(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths, pending, err := s.guardReplacement(ready.record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pending.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := paths.captureOld(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.close(); err != nil {
+		t.Fatal(err)
+	}
+	from := filepath.Join(v.dir.data.private.Name(), "replacements")
+	if err := os.Rename(from, from+"-moved"); err != nil {
+		t.Fatal(err)
+	}
+	w.Operation, w.Decision = "O2", "P2"
+	w.Before = ready.record.after()
+	w.Digest = digest([]byte("补充"))
+	if _, err := v.StageReplacement(t.Context(), w, []byte("补充")); err == nil {
+		t.Fatal("系统已替换，不能忽略尚未定名的实际备份")
+	}
+	assertContents(t, work, ready.record.Capture, draftNote)
 }

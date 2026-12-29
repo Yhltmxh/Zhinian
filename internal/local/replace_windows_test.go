@@ -1,6 +1,7 @@
 package local
 
 import (
+	"crypto/rand"
 	"errors"
 	"os"
 	"path/filepath"
@@ -8,6 +9,15 @@ import (
 
 	"golang.org/x/sys/windows"
 )
+
+// 单独验证系统行为或构造恢复现场。应用侧只允许提交已经逐个锁定并核对的文件。
+func replaceFile(target *os.Root, name string, work *os.Root) error {
+	paths, err := replacementPaths(target, name, work, "B"+rand.Text())
+	if err != nil {
+		return err
+	}
+	return paths.apply()
+}
 
 // 临时副本和库外现场均由本次测试创建，仅允许当前用户访问。
 func isolatedPair(t *testing.T) (target, work *os.Root) {

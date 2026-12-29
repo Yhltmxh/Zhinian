@@ -2,7 +2,9 @@ package local
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
+	"os"
 
 	"golang.org/x/sys/windows"
 )
@@ -126,13 +128,11 @@ func (t *StagedReplacement) start(ctx context.Context) (result *editSite, err er
 	}
 	if rev == 2 {
 		r.State = "attempt"
+		r.Capture = "B" + rand.Text()
 		if err := d.saveReplacement(r, rev); err != nil {
 			return nil, err
 		}
 		t.record = r
-		if err := s.beforeReplacement(r); err != nil {
-			return nil, d.stopBeforeReplace(r, 3, err)
-		}
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -144,6 +144,9 @@ func (t *StagedReplacement) start(ctx context.Context) (result *editSite, err er
 func (s *editSite) confirm(r replacementRecord) (Baseline, error) {
 	d := s.vault.data
 	if err := s.historical(r); err != nil {
+		return Baseline{}, d.freeze(r, 3)
+	}
+	if err := missing(s.work, r.Capture); err != nil {
 		return Baseline{}, d.freeze(r, 3)
 	}
 	if err := missing(s.work, "pending"); err != nil {
@@ -164,10 +167,33 @@ func (s *editSite) confirm(r replacementRecord) (Baseline, error) {
 	return after, nil
 }
 
+func (t *StagedReplacement) install(ctx context.Context, s *editSite) (Baseline, error) {
+	paths, pending, err := s.guardReplacement(t.record)
+	if err != nil {
+		return Baseline{}, s.vault.data.stopBeforeReplace(t.record, 3, err)
+	}
+	return t.swap(ctx, s, paths, pending)
+}
+
+// 逐一核对最终路径和权限，尤其防止保留着原件句柄时，原名已指向另一份文件。
+func (t *StagedReplacement) swap(ctx context.Context, s *editSite, paths swapPaths, pending *os.File) (Baseline, error) {
+	if err := ctx.Err(); err != nil {
+		return Baseline{}, errors.Join(err, pending.Close())
+	}
+	if err := s.checkHandoff(t.record); err != nil {
+		return Baseline{}, errors.Join(s.vault.data.stopBeforeReplace(t.record, 3, err), pending.Close())
+	}
+	// ReplaceFileW 必须独占待移入文件。此处释放后不再执行其他文件检查或上下文回调。
+	if err := pending.Close(); err != nil {
+		return Baseline{}, s.vault.data.freeze(t.record, 3)
+	}
+	return t.applyAndConfirm(s, paths)
+}
+
 // 返回码不能代替现场证据。只有明确的共享冲突且两端仍原样可核对时，才允许稍后复查。
-func (t *StagedReplacement) install(s *editSite) (Baseline, error) {
+func (t *StagedReplacement) applyAndConfirm(s *editSite, paths swapPaths) (Baseline, error) {
 	r := t.record
-	err := replaceFile(s.parent, s.name, s.work)
+	err := paths.apply()
 	if err != nil {
 		if sharingError(err) && s.beforeReplacement(r) == nil {
 			return Baseline{}, ErrReplacementBusy
@@ -178,7 +204,7 @@ func (t *StagedReplacement) install(s *editSite) (Baseline, error) {
 }
 
 // Commit 只供 library 在同一提交锁内、复查本次许可、取消和确认后调用，禁止并发。
-// 成功表示已核对备份和新目标并保存回执。只有占用可释放锁再核对，其他失败均不得重放。
+// 成功表示已核对备份和新目标并保存回执。只有占用可释放锁后用原指针再核对，其他失败均不得重放。
 func (t *StagedReplacement) Commit(ctx context.Context) (b Baseline, err error) {
 	if t == nil || t.used == nil || t.used.Swap(true) {
 		return Baseline{}, ErrReplacementChanged
@@ -198,5 +224,5 @@ func (t *StagedReplacement) Commit(ctx context.Context) (b Baseline, err error) 
 			err = errors.Join(err, ErrReplacementUncertain, closeErr)
 		}
 	}()
-	return t.install(s)
+	return t.install(ctx, s)
 }

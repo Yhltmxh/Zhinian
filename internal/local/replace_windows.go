@@ -12,40 +12,60 @@ import (
 
 var replaceFileW = windows.NewLazySystemDLL("kernel32.dll").NewProc("ReplaceFileW")
 
-// replaceFile 只执行一次已有文件替换。调用方持有目标沿途目录及本次独占的同卷私有现场，
-// 已核对授权、目标和暂存版本。即使返回成功也须另行复读目标和实际备份，出错不能重放。
-func replaceFile(target *os.Root, name string, work *os.Root) error {
-	if !visibleName(name) || !strings.EqualFold(filepath.Ext(name), ".md") || filepath.Base(name) != name {
-		return errUnsafe
+// 在释放暂存文件的读锁前备好系统参数。目录句柄由同一次提交持有。
+type swapPaths struct {
+	to, from, backup *uint16
+	work             *os.Root
+	capture          string
+}
+
+func replacementPaths(target *os.Root, name string, work *os.Root, capture string) (swapPaths, error) {
+	if !captureName(capture) || !visibleName(name) || !strings.EqualFold(filepath.Ext(name), ".md") || filepath.Base(name) != name {
+		return swapPaths{}, errUnsafe
 	}
 	if err := checkParent(work); err != nil {
-		return err
+		return swapPaths{}, err
 	}
 	if err := missing(work, "actual"); err != nil {
-		return err
+		return swapPaths{}, err
 	}
 	to, err := windows.UTF16PtrFromString(`\\?\` + filepath.Join(target.Name(), name))
 	if err != nil {
-		return err
+		return swapPaths{}, err
 	}
 	from, err := windows.UTF16PtrFromString(`\\?\` + filepath.Join(work.Name(), "pending"))
 	if err != nil {
-		return err
+		return swapPaths{}, err
 	}
-	backup, err := windows.UTF16PtrFromString(`\\?\` + filepath.Join(work.Name(), "actual"))
+	if err := missing(work, capture); err != nil {
+		return swapPaths{}, err
+	}
+	backup, err := windows.UTF16PtrFromString(`\\?\` + filepath.Join(work.Name(), capture))
 	if err != nil {
-		return err
+		return swapPaths{}, err
 	}
 	// 不忽略 ACL 合并错误。ReplaceFileW 不支持写穿标志，暂存文件在此前已执行 Sync。
 	if err := replaceFileW.Find(); err != nil {
-		return err
+		return swapPaths{}, err
 	}
-	ok, _, err := replaceFileW.Call(uintptr(unsafe.Pointer(to)), uintptr(unsafe.Pointer(from)), uintptr(unsafe.Pointer(backup)), 0, 0, 0)
-	runtime.KeepAlive(to)
-	runtime.KeepAlive(from)
-	runtime.KeepAlive(backup)
+	return swapPaths{to, from, backup, work, capture}, nil
+}
+
+// 只尝试一次。即使返回成功也须复读目标和实际备份，出错不能重放。
+func (p swapPaths) captureOld() error {
+	ok, _, err := replaceFileW.Call(uintptr(unsafe.Pointer(p.to)), uintptr(unsafe.Pointer(p.from)), uintptr(unsafe.Pointer(p.backup)), 0, 0, 0)
+	runtime.KeepAlive(p)
 	if ok == 0 {
 		return err
 	}
 	return nil
+}
+
+// 系统可能替换已有的备份名。先捕获到每次提交独有的随机位置，再用同卷
+// 禁止覆盖的改名发布为 actual。若有人抢占固定名称，两份原样保留。
+func (p swapPaths) apply() error {
+	if err := p.captureOld(); err != nil {
+		return err
+	}
+	return moveNew(p.work, p.capture, p.work, "actual")
 }
