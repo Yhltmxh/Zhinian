@@ -596,14 +596,33 @@ try {
     join(libraryDir, "索引.md"),
     "---\nzn_id: N4\naliases: [连接过程]\n---\n# TCP 笔记\n\n[连接说明](计算机网络/连接.md) ![图](图.png) [[同名]] [[还没有]] ![空白](%C2%A0) [外站](https://example.invalid)",
   );
+  const dnsPath = join(libraryDir, "解析.md");
+  const dnsText =
+    "---\ndomain: 计算机网络\ntags: [DNS, 网络]\n---\n# 域名解析\n";
+  await writeFile(dnsPath, dnsText);
   await writeFile(join(libraryDir, "图.png"), "合成附件");
   await button(observer, "刷新归档").click();
   await button(observer, "允许读取主库").click();
   await button(observer, "检查主库").click();
   const network = diskList.getByRole("button", { name: /TCP 连接管理/ });
   await network.waitFor();
-  assert.equal(await diskList.getByRole("button").count(), 2);
+  assert.equal(await diskList.getByRole("button").count(), 3);
   assert.equal(await observer.getByText(/不应列出的配置/).count(), 0);
+  stage = "按领域与标签交叉定位主题，不生成索引或改写原件";
+  const domain = observer.getByRole("combobox", { name: "领域", exact: true });
+  const tag = observer.getByRole("combobox", { name: "标签", exact: true });
+  await domain.selectOption({ label: "计算机网络（2）" });
+  await diskList.getByText("域名解析", { exact: true }).waitFor();
+  assert.equal(await diskList.getByRole("button").count(), 2);
+  await tag.selectOption({ label: "#网络（2）" });
+  await tag.focus();
+  await tag.selectOption({ label: "#TCP（1）" });
+  assert.equal(await diskList.getByRole("button").count(), 1);
+  assert.equal(await readFile(dnsPath, "utf8"), dnsText);
+  assert.deepEqual(
+    (await readdir(libraryDir)).sort(),
+    [".obsidian", "图.png", "索引.md", "解析.md", "计算机网络"].sort(),
+  );
   assert.equal(await diskPage.count(), 0);
   await network.focus();
   await observer.keyboard.press("Enter");
@@ -625,6 +644,14 @@ try {
   await network.click();
   await diskPage.getByText("检测到外改，整份保护").waitFor();
   await diskPage.getByText("计算机网络/连接.md", { exact: true }).waitFor();
+  assert.equal(
+    await tag.getByRole("option", { name: "#协议（1）" }).count(),
+    1,
+  );
+  assert.equal(
+    await domain.getByRole("option", { name: "计算机网络（1）" }).count(),
+    1,
+  );
   assert.equal(await diskPage.locator("pre").textContent(), edited);
   await observer.setViewportSize({ width: 350, height: 740 });
   assert.ok(
@@ -638,12 +665,24 @@ try {
   for (const name of ["A B.md", "A  B.md"]) {
     await writeFile(
       join(libraryDir, name),
-      "---\naliases: [同名]\n---\n# 同题",
+      `---\naliases: [同名]\ndomain: '${name}'\ntags: ['${name}']\n---\n# 同题`,
     );
   }
+  await writeFile(
+    join(libraryDir, "同名领域.md"),
+    "---\ndomain: '未分类 · 无领域'\n---\n# 同名领域",
+  );
   await button(observer, "重新检查").click();
   const double = diskList.locator('small[title="A  B.md"]');
   await double.waitFor();
+  for (const menu of [domain, tag]) {
+    const labels = await menu
+      .locator("option")
+      .evaluateAll((items) =>
+        items.map((o) => o.label.replace(/（\d+）$/u, "")),
+      );
+    assert.equal(labels.length, new Set(labels).size);
+  }
   assert.equal(await double.innerText(), "A  B.md");
   assert.equal(
     await diskList.locator('small[title="A B.md"]').innerText(),

@@ -1,6 +1,7 @@
 /** 按显式阅读许可检查磁盘目录。清单、正文和跳转随挂载或策略修订一起失效。 */
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { feedback, request, SessionExpired } from "../api.ts";
+import { choiceText, matches, topics } from "./topics.ts";
 import { FileLinks } from "./FileLinks.tsx";
 import { useDecision } from "../LocalDecisions.tsx";
 import { useAction } from "../action.ts";
@@ -13,7 +14,6 @@ import {
   type DirectoryView,
   type Kind,
   type Query,
-  type Note,
 } from "./directories.ts";
 
 /** 父页用当前权限修订和库的用途作为本组件的键。 */
@@ -158,6 +158,8 @@ function Files({ token, kind, id, name, grant, expire, original }: FilesProps) {
   const action = useAction(expire);
   const [view, setView] = useState<DirectoryView | null>(null);
   const [filter, setFilter] = useState("");
+  const [domain, setDomain] = useState<string>();
+  const [tag, setTag] = useState<string>();
   const [limit, setLimit] = useState(60);
   // 仅在本次挂载内记住最近访问的选择号，不保留上一份原文。
   const [trail, setTrail] = useState<string[]>([]);
@@ -166,6 +168,21 @@ function Files({ token, kind, id, name, grant, expire, original }: FilesProps) {
   const list = useRef<HTMLElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const selected = view?.notes.find((n) => n.id === view.page?.id);
+  const groups = useMemo(
+    () =>
+      kind === "vault" && view ? topics(view.notes, filter, domain, tag) : null,
+    [view, kind, filter, domain, tag],
+  );
+  const term = filter.trim().toLowerCase();
+  const matching =
+    groups?.notes ?? view?.notes.filter((n) => matches(n, term)) ?? [];
+
+  function resetFilters() {
+    setFilter("");
+    setDomain(undefined);
+    setTag(undefined);
+    setLimit(60);
+  }
 
   // 等本轮选中文件挂载后再转移焦点，不能用下一帧猜测 React 提交时机。
   useLayoutEffect(() => {
@@ -188,10 +205,7 @@ function Files({ token, kind, id, name, grant, expire, original }: FilesProps) {
       (result) => {
         setView(result);
         setTrail(history);
-        if (!chosen) {
-          setLimit(60);
-          setFilter("");
-        }
+        if (!chosen) resetFilters();
       },
       (err) => {
         setView(null);
@@ -207,7 +221,6 @@ function Files({ token, kind, id, name, grant, expire, original }: FilesProps) {
     );
     (previous ?? input.current)?.focus();
   }
-  const matching = view?.notes.filter((n) => matches(n, filter)) ?? [];
   return (
     <>
       <header className="panel row spread directory-heading">
@@ -243,6 +256,66 @@ function Files({ token, kind, id, name, grant, expire, original }: FilesProps) {
             {view.skipped} 项
             {view.missing > 0 && " · " + view.missing + " 份旧记录本次未能确认"}
           </p>
+          {groups && view.notes.length > 0 && (
+            <section className="topic-filters" aria-label="领域索引">
+              <label>
+                领域
+                <select
+                  value={domain === undefined ? "" : ":" + domain}
+                  onChange={(e) => {
+                    const value = e.currentTarget.value;
+                    setDomain(value ? value.slice(1) : undefined);
+                    setTag(undefined);
+                    setLimit(60);
+                  }}
+                >
+                  <option value="">全部领域</option>
+                  {[...groups.domains].map(([name, count]) => (
+                    <option key={name} value={":" + name}>
+                      {choiceText(name)}（{count}）
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                标签
+                <select
+                  value={tag ?? ""}
+                  onChange={(e) => {
+                    setTag(e.currentTarget.value || undefined);
+                    setLimit(60);
+                  }}
+                >
+                  <option value="">全部标签</option>
+                  {[...groups.tags].map(([label, count]) => (
+                    <option key={label} value={label}>
+                      #{choiceText(label)}（{count}）
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <div className="row spread">
+                <span role="status">{matching.length} 份笔记</span>
+                <button
+                  className="quiet"
+                  disabled={
+                    domain === undefined && tag === undefined && !filter
+                  }
+                  onClick={() => {
+                    resetFilters();
+                    input.current?.focus();
+                  }}
+                >
+                  清除筛选
+                </button>
+              </div>
+              {groups.limited && (
+                <small>
+                  标签较多，请在「查找文件」输入完整标签名，省略开头的 #。
+                </small>
+              )}
+            </section>
+          )}
           {view.notes.length === 0 ? (
             <div className="panel empty">
               <h2>未发现可读的 Markdown</h2>
@@ -342,6 +415,9 @@ function Files({ token, kind, id, name, grant, expire, original }: FilesProps) {
                         回到文件列表
                       </button>
                     </header>
+                    {!matching.includes(selected) && (
+                      <small>这份笔记在当前筛选范围外。</small>
+                    )}
                     <h2>
                       <bdi>{selected.properties.title}</bdi>
                     </h2>
@@ -416,16 +492,5 @@ function Files({ token, kind, id, name, grant, expire, original }: FilesProps) {
         </>
       )}
     </>
-  );
-}
-
-function matches(n: Note, filter: string) {
-  const term = filter.trim().toLowerCase();
-  const p = n.properties;
-  return (
-    !term ||
-    [p.title, p.domain ?? "", n.path, ...p.aliases, ...p.tags].some((v) =>
-      v.toLowerCase().includes(term),
-    )
   );
 }

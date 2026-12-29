@@ -945,6 +945,42 @@ small {
 .directory-counts {
   font-size: 0.92rem;
 }
+.topic-filters {
+  margin-top: 8px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr)) auto;
+  align-items: center;
+  gap: 8px 22px;
+  padding: 12px 18px;
+  border-radius: 12px;
+  background: var(--soft);
+}
+.topic-filters label {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 10px;
+  font-weight: 600;
+}
+.topic-filters select {
+  min-width: 0;
+  font-weight: 400;
+  text-overflow: ellipsis;
+  white-space: pre;
+}
+.topic-filters span,
+.topic-filters small {
+  color: var(--dark);
+}
+.topic-filters small {
+  grid-column: 1/-1;
+}
+@media (max-width: 760px) {
+  .topic-filters {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 12px 16px 6px;
+  }
+}
 .directory-grid .task-list label {
   display: block;
   margin: 4px 5px 10px;
