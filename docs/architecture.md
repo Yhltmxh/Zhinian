@@ -199,13 +199,23 @@ A-03 实现内置 `example / sample` 的单路径样本。`archive.Identify` 用
 5. **审阅。** 首次只预览。`httpui` 按 ID 读取进度、原文、证据、候选、拟写位置和费用。用户可暂缓、拒绝或明确结束本批。关页和重启均不代替用户决定。部分完成时按[任务状态](#42-任务结果与决定各记一份)展示剩余阻塞和可审阅项。
 6. **写入。** 用户选出候选，`library` 按目标文件生成最终差异。用户核对后确认，`app` 才签收关联的 `apply` 任务。`library.Apply` 从私有区取回确认的字节，按第 6、7 节逐文件复核和提交。仅成功项生效，无须重新提炼。继续处理要新建范围任务，自动写入另设授权。
 
-HTTP 路径统一以 `/api` 开头，下表省略此前缀和会话认证信息。A-02 已接入 `POST /jobs/demo`、任务列表、单项查询和取消。演示接单只收 `requestKey, slow`，返回 `202` 和完整进度视图。取消成功返回 `200` 和最新视图，旧修订、命令冲突或记录损坏返回 `409`。其余流程按对应任务接入。
+HTTP 路径统一以 `/api` 开头，下表省略此前缀和会话认证信息。A-02 已接入 `POST /jobs/demo`、任务列表、单项查询和取消。演示接单只收 `requestKey, slow`，返回 `202` 和完整进度视图。取消成功返回 `200` 和最新视图，旧修订、命令冲突或记录损坏返回 `409`。A-03 加入 `POST /jobs/{id}/resume` 和下列本地入口。其余流程按对应任务接入。
+
+| 本机入口 | 请求与响应 |
+|---|---|
+| `GET /permissions` | 当前策略身份、修订和仍可撤销的许可。作决定须明确提交 `requestKey, expectedIdentity, expectedRevision`，首次修订为 0 |
+| `POST /imports/examples` | 只提交临时接收决定。返回 `id, expires, options, duplicates, invalid`，不返回消息正文 |
+| `POST /imports` | 永久保存决定另含 `previewId, selected`。只接受后台清单内的版本编号，签收后返回 `202` 和任务视图 |
+| `GET /archive`、`GET /archive/{id}` | 先列可选择的本机编号。按当前阅读许可展示标题和消息数、取回当时原话及阅读版相对位置 |
+| `POST /permissions/read`、`POST /permissions/revoke` | 阅读决定另含 `selected` 清单编号，撤销另含 `grant`。返回原决定回执及当前修订 |
+
+本机命令只接受 JSON 对象，单条上限 4 KiB，提交归档或阅读清单为 96 KiB，最多 1000 项。无权返回 `403`，选择失效返回 `410`，决定冲突返回 `409`。错误响应只有原因码。
 
 下表是试提炼路径所需的最小边界。字段由后台解析或重建。前端不能提交一个任意路径、整份新正文或“已获准”布尔值来触发写入。
 
 | 调用方与入口 | 主要输入 | 可观察输出与失败行为 |
 |---|---|---|
-| 数据源页 → `POST /imports/inspect`、`POST /imports` | 已允许暂存的文件流，随后提交 `inspectionId, selectedIDs, requestKey` | 统计与诊断，随后是 `jobId`。过期清单必须重选 |
+| 数据源页 → `POST /imports/inspect`、`POST /imports` | 已允许暂存的文件流，随后提交 `previewId, selected` 和保存决定 | 统计与诊断，随后是 `jobId`。过期清单必须重选 |
 | 归档页 → `POST /scopes`、`POST /approvals` | 先选样核价。批准时交 `scopeId, scopeHash`、用途、服务、额度、`requestKey, expectedRevision` | 报价带范围摘要和策略修订号。`policy` 返回批准 ID 和新修订号 |
 | 设置或任务页 → `POST /approvals/{id}/revoke`、`POST /budgets/{id}/increase` | `requestKey, expectedRevision`、目标，追加另含层级、适用对象或周期、币种和金额 | 返回撤销或追加回执及修订号。追加只改指定额度，不续办 |
 | 归档页 → `POST /trials` | `scopeId, scopeHash, approvalId, requestKey` | `jobId, revision`。范围已变返回 `409`，不排入运行 |

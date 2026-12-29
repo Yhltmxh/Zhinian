@@ -254,6 +254,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.jobs(w, r)
 		return
 	}
+	if r.URL.Path == "/api/imports" || strings.HasPrefix(r.URL.Path, "/api/imports/") ||
+		r.URL.Path == "/api/archive" || strings.HasPrefix(r.URL.Path, "/api/archive/") ||
+		r.URL.Path == "/api/permissions" || strings.HasPrefix(r.URL.Path, "/api/permissions/") {
+		s.archive(w, r)
+		return
+	}
 	if r.Method == "POST" && r.URL.Path == "/api/demo" {
 		data, ok := readBody(w, r, 1<<20)
 		if !ok {

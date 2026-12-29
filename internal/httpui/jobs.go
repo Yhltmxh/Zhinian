@@ -10,9 +10,15 @@ import (
 	"github.com/Yhltmxh/Zhinian/internal/app"
 )
 
-// taskCommand 接受已在入口检查过会话的扁平任务命令。交给业务层之前再查一次会话。
-func (s *Server) taskCommand(w http.ResponseWriter, r *http.Request, dst any) bool {
-	data, ok := readBody(w, r, 4096)
+// command 接受已在入口检查过会话的扁平操作命令。交给业务层之前再查一次会话。
+func (s *Server) command(w http.ResponseWriter, r *http.Request, dst any) bool {
+	limit := int64(4096)
+	switch dst.(type) {
+	case *app.ImportCommand, *app.ReadCommand:
+		// 最多 1000 个选项，留出 JSON 分隔符与决定字段的空间。
+		limit = 96 << 10
+	}
+	data, ok := readBody(w, r, limit)
 	if !ok {
 		return false
 	}
@@ -21,6 +27,14 @@ func (s *Server) taskCommand(w http.ResponseWriter, r *http.Request, dst any) bo
 	if json.Unmarshal(data, &fields) != nil || fields == nil || (fields["item"] != nil && fields["all"] != nil) {
 		fail(w, 400, "invalid")
 		return false
+	}
+	switch dst.(type) {
+	case *app.Decision, *app.ImportCommand, *app.ReadCommand, *app.RevokeCommand:
+		// 修订 0 也必须明确提交，不能把漏传当成同意首次授权。
+		if fields["expectedRevision"] == nil || fields["expectedIdentity"] == nil {
+			fail(w, 400, "invalid")
+			return false
+		}
 	}
 	for _, v := range fields {
 		if v.Kind() == 'n' {
@@ -53,7 +67,7 @@ func (s *Server) jobs(w http.ResponseWriter, r *http.Request) {
 		return
 	case path == "/api/jobs/demo" && r.Method == "POST":
 		var cmd app.DemoCommand
-		if !s.taskCommand(w, r, &cmd) {
+		if !s.command(w, r, &cmd) {
 			return
 		}
 		job, err := s.App.Submit(r.Context(), cmd)
@@ -67,9 +81,18 @@ func (s *Server) jobs(w http.ResponseWriter, r *http.Request) {
 			businessReply(w, 200, job, err)
 			return
 		}
+		if r.Method == "POST" && action == "resume" {
+			var cmd app.ResumeCommand
+			if !s.command(w, r, &cmd) {
+				return
+			}
+			job, err := s.App.Resume(r.Context(), id, cmd)
+			businessReply(w, 200, job, err)
+			return
+		}
 		if r.Method == "POST" && action == "cancel" {
 			var cmd app.CancelCommand
-			if !s.taskCommand(w, r, &cmd) {
+			if !s.command(w, r, &cmd) {
 				return
 			}
 			job, err := s.App.Cancel(r.Context(), id, cmd)
@@ -87,6 +110,12 @@ func businessReply(w http.ResponseWriter, status int, value any, err error) {
 		reply(w, status, value)
 	case errors.Is(err, app.ErrInvalid):
 		fail(w, 400, "invalid")
+	case errors.Is(err, app.ErrDenied):
+		fail(w, 403, "denied")
+	case errors.Is(err, app.ErrExpired):
+		fail(w, 410, "expired")
+	case errors.Is(err, app.ErrCapacity):
+		fail(w, 409, "capacity")
 	case errors.Is(err, app.ErrNotFound):
 		fail(w, 404, "missing")
 	case errors.Is(err, app.ErrConflict):
