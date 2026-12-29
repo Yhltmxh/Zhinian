@@ -44,6 +44,12 @@ type Option struct {
 	Title string `json:"title"`
 	// Messages 是本项可保留的消息数。
 	Messages int `json:"messages"`
+	// Created 是导出明确提供的会话时间。
+	Created string `json:"created,omitzero"`
+	// Project 仅展示可核实的来源项目名称。
+	Project string `json:"project,omitzero"`
+	// Location 为原文件内的序号，不含个人路径或文件名。
+	Location string `json:"location,omitzero"`
 }
 
 // Preview 仅在获准接收后短期有效，不能作为永久保存回执。
@@ -58,6 +64,16 @@ type Preview struct {
 	Duplicates int `json:"duplicates"`
 	// Invalid 是无法归档的记录数，与可选项分开。
 	Invalid int `json:"invalid"`
+	// Collection 为此次 ChatGPT 上传选择的本机集合号，内置样本不带编号。
+	Collection int `json:"collection,omitzero"`
+	// Unrecognized 是无法确认属于会话的记录数。
+	Unrecognized int `json:"unrecognized,omitzero"`
+	// Unmatched 是资料或路径关系尚待核实的会话数。
+	Unmatched int `json:"unmatched,omitzero"`
+	// Unsupported 是暂不支持附件等内容的会话数。
+	Unsupported int `json:"unsupported,omitzero"`
+	// Ignored 是未按 JSON 处理的文件数，不混入会话统计。
+	Ignored int `json:"ignored,omitzero"`
 }
 
 // selection 持有临时输入，只在当前进程的受控窗口内可见。页面接收清单副本。
@@ -116,6 +132,9 @@ func (a *App) Revoke(ctx context.Context, cmd RevokeCommand) (policy.Receipt, er
 
 // 调用方持有 a.mu。撤销和停服立即清空待选正文，不等待定时器。
 func (a *App) dropPreview(id string) {
+	if a.upload.grant == id && a.upload.cancel != nil {
+		a.upload.cancel()
+	}
 	if p := a.previews[id]; p != nil {
 		p.timer.Stop()
 		delete(a.previews, id)

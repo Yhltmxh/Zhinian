@@ -41,6 +41,7 @@ type App struct {
 	policy   *policy.Policy
 	archive  *archive.Archive
 	previews map[string]*selection
+	upload   activeUpload
 	mu       sync.Mutex
 	worker   context.CancelFunc
 	stopped  bool

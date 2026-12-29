@@ -66,6 +66,9 @@ func (a *App) Stop() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.stopped = true
+	if a.upload.cancel != nil {
+		a.upload.cancel()
+	}
 	for id := range a.previews {
 		a.dropPreview(id)
 	}

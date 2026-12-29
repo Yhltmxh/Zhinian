@@ -13,6 +13,9 @@ import (
 	"github.com/Yhltmxh/Zhinian/internal/archive"
 )
 
+// InspectTimeout 是本机接收和解析的时间上限，输入提供方须据此中断阻塞读取。
+const InspectTimeout = 20 * time.Second
+
 // MaxUpload 是原始上传的最大字节数。
 const MaxUpload = 32 << 20
 
@@ -48,7 +51,7 @@ func Inspect(ctx context.Context, source io.Reader, number int) (Report, error) 
 	if err != nil || source == nil {
 		return Report{}, ErrFormat
 	}
-	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, InspectTimeout)
 	defer cancel()
 	limited := &io.LimitedReader{R: checkedReader{ctx, source}, N: MaxUpload + 1}
 	input := bufio.NewReader(limited)
