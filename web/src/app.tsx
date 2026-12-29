@@ -3,7 +3,7 @@ import { StrictMode, useCallback, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { pair, ticket } from "./api.ts";
 import { useAction } from "./action.ts";
-import { Demo } from "./sources/Demo.tsx";
+import { Sources } from "./sources/Sources.tsx";
 import { Tasks } from "./tasks/Tasks.tsx";
 
 function Brand() {
@@ -127,6 +127,11 @@ function App() {
     window.addEventListener("pagehide", clear);
     return () => window.removeEventListener("pagehide", clear);
   }, []);
+  // 只把不透明的任务号放入当前导航记录。刷新或返回均须等配对后再读。
+  function openTask(id: string) {
+    history.pushState({ task: id }, "", "#tasks");
+    setPage("tasks");
+  }
   if (!token) return <Pair reason={reason} onPair={setToken} />;
   return (
     <>
@@ -154,7 +159,7 @@ function App() {
         {page === "tasks" ? (
           <Tasks token={token} expire={expire} />
         ) : (
-          <Demo token={token} expire={expire} />
+          <Sources token={token} expire={expire} openTask={openTask} />
         )}
       </main>
     </>

@@ -16,6 +16,9 @@ const args = ["-data", root, "-no-browser"];
 const env = {
   HOME: root,
   USERPROFILE: root,
+  LOCALAPPDATA: root,
+  TEMP: root,
+  TMP: root,
   SystemRoot: process.env.SystemRoot,
 };
 let stage = "读取启动窗口";
@@ -353,6 +356,44 @@ try {
     .getByRole("button", { name: new RegExp(lostID.slice(-8)) })
     .waitFor();
   assert.equal(await idOf(observer), interrupted);
+  stage = "本地授权与临时接收";
+  const goTo = async (p, name) =>
+    p.getByRole("link", { name, exact: true }).click();
+  const button = (p, name) => p.getByRole("button", { name, exact: true });
+  await goTo(observer, "数据源");
+  const inspect = button(observer, "允许临时接收并预检");
+  await inspect.focus();
+  await observer.keyboard.press("Enter");
+  await observer.getByText("3 条可选", { exact: true }).waitFor();
+  const save = button(observer, "确认保存所选");
+  assert.ok(await save.isDisabled());
+  await observer
+    .getByRole("checkbox", { name: new RegExp(example.title) })
+    .check();
+  await observer
+    .getByRole("checkbox", { name: /排错 · 本地预览端口被占用/ })
+    .check();
+  await observer.getByText("已选 2 条", { exact: true }).waitFor();
+  assert.equal((await readdir(root)).includes("sources"), false);
+  stage = "归档签收丢响应后按原选择核对";
+  let acceptedId;
+  await observer.route(
+    "**/api/imports",
+    async (route) => {
+      const response = await route.fetch();
+      assert.equal(response.status(), 202);
+      acceptedId = (await response.json()).id;
+      await route.abort();
+    },
+    { times: 1 },
+  );
+  await save.click();
+  await button(observer, "核对本次签收").click();
+  await button(observer, "查看归档任务").click();
+  await stateOf(observer, "已结束").waitFor();
+  assert.equal(await idOf(observer), acceptedId);
+  assert.equal(await stateOf(observer, "已归档").count(), 2);
+  console.log("临时接收、逐项归档和丢响应后核对原签收通过");
   await observer.close();
   stage = "会话过期移除任务与凭据";
   await restart.route("**/api/jobs", (route) =>

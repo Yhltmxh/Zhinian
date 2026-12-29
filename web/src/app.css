@@ -505,3 +505,88 @@ small {
     max-height: 162px;
   }
 }
+
+/* 临时接收和永久保存分两步，选择始终与所见标题同一行。 */
+.import-panel h3:focus {
+  outline: none;
+}
+.import-panel .stats h3,
+.import-panel .notice {
+  color: var(--accent);
+}
+.import-panel .notice,
+.import-panel > [role="status"] {
+  margin-top: 16px;
+}
+.confirmation {
+  border-top: 1px solid var(--line);
+  margin-top: 18px;
+  padding-top: 18px;
+}
+.options {
+  border: 0;
+  min-width: 0;
+  margin: 16px 0 20px;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+.options legend {
+  color: var(--muted);
+  font-size: 0.9rem;
+  padding: 0 0 8px;
+}
+.options label {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) max-content;
+  align-items: center;
+  gap: 12px;
+  border-radius: 8px;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  cursor: pointer;
+}
+.options label:hover {
+  background: #f6faf8;
+}
+.options label:has(:checked) {
+  background: var(--soft);
+  border-color: #91c2b4;
+}
+.options input {
+  min-height: 0;
+  margin: 0;
+  height: 17px;
+  width: 17px;
+  accent-color: var(--accent);
+}
+.commit-area {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.commit-area > div:first-child {
+  flex: 1 1 340px;
+}
+.commit-area > div:last-child {
+  margin-left: auto;
+}
+.commit-area p,
+.confirmation p {
+  font-size: 0.92rem;
+  margin-top: 4px;
+}
+@media (max-width: 520px) {
+  .commit-area .row,
+  .commit-area button {
+    width: 100%;
+  }
+  .options label {
+    grid-template-columns: 18px 1fr;
+    gap: 2px 12px;
+  }
+  .options small {
+    grid-column: 2;
+  }
+}

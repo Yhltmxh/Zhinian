@@ -1,19 +1,22 @@
-/** 数据源的内存预检。演示格式独立于 ChatGPT 导出。 */
+/** 数据源入口。可持久归档的内置样本与仅在内存预检的 8.1 演示各自独立。 */
 import { useEffect, useRef, useState } from "react";
+import { ImportPanel } from "./ImportPanel.tsx";
 import { useAction } from "../action.ts";
 import { inspection, request, type Inspection } from "../api.ts";
 import example from "../../../internal/app/testdata/example.json" with { type: "json" };
 
 /** 会话只由外壳持有，私有查询使用同一认证入口。 */
-interface DemoProps {
+interface SourcesProps {
   /** 本页面刚换得的短会话，刷新后失效。 */
   token: string;
   /** 读权失效时清除已展示内容并回到配对页。 */
   expire: () => void;
+  /** 跳转到已经签收的后台任务。 */
+  openTask: (id: string) => void;
 }
 
-/** 用户主动预检后才展示本批统计，结果均未写入磁盘。 */
-export function Demo({ token, expire }: DemoProps) {
+/** 数据源把可确认的归档与纯内存演示分开，两个入口均由用户主动触发。 */
+export function Sources({ token, expire, openTask }: SourcesProps) {
   const [result, setResult] = useState<Inspection | null>(null);
   const action = useAction(expire);
   const title = useRef<HTMLHeadingElement>(null);
@@ -26,19 +29,20 @@ export function Demo({ token, expire }: DemoProps) {
         <h1 ref={title} tabIndex={-1}>
           数据源
         </h1>
-        <p>先在本机检查会话。演示不会保存资料或调用模型。</p>
+        <p>先检查，再决定保留哪些会话。全程在本机处理，不调用模型。</p>
       </div>
+      <ImportPanel token={token} expire={expire} openTask={openTask} />
       <section className="panel">
         <div className="row spread">
           <div>
             <h2>
               需求讨论 <span className="tag">合成演示</span>
             </h2>
-            <p>样本包含原会话、精确副本和缺字段记录。</p>
+            <p>查看讨论原话和重复、异常统计，不保存会话。</p>
           </div>
           <button
             type="button"
-            className="primary"
+            className="secondary"
             disabled={action.pending}
             onClick={() => {
               setResult(null);
