@@ -2,6 +2,7 @@ package archive
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json/v2"
 	"slices"
 	"strconv"
@@ -212,5 +213,48 @@ func TestConversationWithoutUpstreamKey(t *testing.T) {
 		if r := mustRef(t, other); r.ID == ref.ID || r.Scope() == ref.Scope() {
 			t.Fatal("按近似内容或另一个集合错误认领同一会话")
 		}
+	}
+}
+
+// DEL 在 JSON 中占一字节，带引号的原样输出却占四字节。把合法证据填到边界，
+// 第二份仅改标题，各条都沿用，需要为出处和版本另留空间。
+func TestDeltaWithLargeEscapedKeys(t *testing.T) {
+	in := chatInput()
+	in.Title = strings.Repeat("~", 4096)
+	in.Key, in.ProjectKey, in.ProjectName = in.Title, in.Title, in.Title
+	in.Branch = &Branch{}
+	in.Messages = in.Messages[:1]
+	for i := range 500 {
+		in.Messages = append(in.Messages, Message{Key: "k" + strconv.Itoa(i), Parent: "m1", Position: i + 2, Role: "user", Text: "x"})
+	}
+	size := in
+	size.Location = ""
+	encoded, err := json.Marshal(size)
+	if err != nil {
+		t.Fatal(err)
+	}
+	left := maxEvidence - len(encoded)
+	for i := 1; i < len(in.Messages); i++ {
+		n := min(left, 4096-len(in.Messages[i].Key))
+		in.Messages[i].Key += strings.Repeat("\x7f", n)
+		left -= n
+	}
+	base := mustRef(t, in)
+	more := in
+	more.Title = "x" + in.Title[1:]
+	ref := mustRef(t, more)
+	c := compareVersions(ref, more)
+	c.plan.First = base.Version
+	c.consider(base, in, nil)
+	if left != 0 || len(readingCopy(more, ref, 3, &c.plan)) <= local.SnapshotLimit {
+		t.Fatal("未覆盖旧版增量超限的边界")
+	}
+	raw := more.Messages[1].Key
+	want := "（Base64URL）`" + base64.RawURLEncoding.EncodeToString([]byte(raw)) + "`"
+	if !validSchema(3, &c.plan) || messageKey(currentSchema, raw) != want || messageKey(3, raw) == want {
+		t.Fatal("无法辨认原键编码，或旧回执格式已变化")
+	}
+	if body := readingCopy(more, ref, currentSchema, &c.plan); len(body) > local.SnapshotLimit {
+		t.Fatalf("阅读版超过写入上限，共 %d 字节", len(body))
 	}
 }

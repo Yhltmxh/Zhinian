@@ -2,6 +2,7 @@ package archive
 
 import (
 	"bytes"
+	"encoding/base64"
 	"fmt"
 	"strconv"
 	"strings"
@@ -56,7 +57,7 @@ func writeText(out *bytes.Buffer, text string) {
 	fmt.Fprintf(out, "%stext\n%s\n%s\n\n", wrap, text, wrap)
 }
 
-const currentSchema = 3
+const currentSchema = 4
 
 // 消息键可占据大部分证据空间。按字符写实体会让合法输入超出发布上限，
 // 新格式用带引号的单行代码保留空白差异，界符长于键内的反引号串。
@@ -65,7 +66,12 @@ func messageKey(schema int, key string) string {
 		return inline(key)
 	}
 	wrap := fence(key, '`', 1)
-	return wrap + strconv.Quote(key) + wrap
+	quoted := strconv.Quote(key)
+	// 单个 DEL 会展开成四字节。超过三倍再用标明格式的可逆编码，给增量出处留空间。
+	if schema >= 4 && len(quoted)+2*len(wrap) > 3*len(key)+4 {
+		return "（Base64URL）`" + base64.RawURLEncoding.EncodeToString([]byte(key)) + "`"
+	}
+	return wrap + quoted + wrap
 }
 
 // 文件字节必须由登记意图时的格式决定，避免升级令已确认或仅暂存的阅读版失效。

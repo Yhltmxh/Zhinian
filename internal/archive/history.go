@@ -141,7 +141,7 @@ func (a *Archive) stored(s local.Snapshot, key string) (evidence, error) {
 }
 
 func validSchema(schema int, d *delta) bool {
-	return schema == currentSchema || (schema == 1 || schema == 2) && d == nil
+	return schema == currentSchema || schema == 3 || (schema == 1 || schema == 2) && d == nil
 }
 
 // 读权只覆盖请求中的版本。按内容版本从正文所在的已完成记录取回精确匹配项，
