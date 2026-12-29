@@ -1,5 +1,5 @@
 /** 按显式阅读许可检查磁盘目录。清单、正文和跳转随挂载或策略修订一起失效。 */
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { feedback, request, SessionExpired } from "../api.ts";
 import { useDecision } from "../LocalDecisions.tsx";
 import { useAction } from "../action.ts";
@@ -7,6 +7,7 @@ import { receipt, type Permissions } from "../permissions.ts";
 import {
   checkedView,
   location,
+  listPath,
   type Directory,
   type DirectoryView,
   type Kind,
@@ -60,7 +61,9 @@ function Offline({ kind }: { /** 提示本次未能连接的用途。 */ kind: K
           指定已有目录。
         </p>
       )}
-      <p>已指定的库请检查位置和占用情况。就绪后刷新归档。</p>
+      <p>
+        已指定过目录时，请核对两库的位置、名称和占用情况。若其中一个库失联，另一个也可能暂停读取。恢复原位置或改用可辨认的名称后，重启知年。
+      </p>
     </section>
   );
 }
@@ -109,12 +112,7 @@ export function DirectoryPane(props: DirectoryProps) {
           await request("/api/permissions/directory", token, cmd, signal),
           cmd,
         ),
-      (result) =>
-        changed(
-          result.revoked
-            ? "原许可已撤销。"
-            : "已允许读取" + name + "，现在可以检查文件。",
-        ),
+      (result) => changed(result.revoked ? "原许可已撤销。" : ""),
       (err) => changed(feedback(err) + " 已重新核对目录权限。"),
     );
   }
@@ -123,7 +121,9 @@ export function DirectoryPane(props: DirectoryProps) {
       <small>
         {name} · 目录 #{target.id.slice(-8)}
       </small>
-      <h2>{target.name}</h2>
+      <h2>
+        <bdi>{target.name}</bdi>
+      </h2>
       <p>
         允许知年在本机读取这个目录下的全部 Markdown
         和附件名称，包括以后新增的文件。许可持续到你在「管理本机权限」中撤销。
@@ -164,6 +164,13 @@ function Files({ token, kind, id, name, grant, expire, original }: FilesProps) {
   const input = useRef<HTMLInputElement>(null);
   const selected = view?.notes.find((n) => n.id === view.page?.id);
 
+  // 等本轮选中文件挂载后再转移焦点，不能用下一帧猜测 React 提交时机。
+  useLayoutEffect(() => {
+    if (!view || action.pending) return;
+    if (view.page) panel.current?.focus();
+    else input.current?.focus();
+  }, [view, action.pending]);
+
   function scan(chosen?: string) {
     const cmd: Query = { kind, id, grant };
     if (chosen) cmd.selected = chosen;
@@ -180,10 +187,6 @@ function Files({ token, kind, id, name, grant, expire, original }: FilesProps) {
           setLimit(60);
           setFilter("");
         }
-        requestAnimationFrame(() => {
-          if (chosen) panel.current?.focus();
-          else input.current?.focus();
-        });
       },
       (err) => {
         setView(null);
@@ -203,10 +206,10 @@ function Files({ token, kind, id, name, grant, expire, original }: FilesProps) {
     <>
       <header className="panel row spread directory-heading">
         <div>
-          <h2>{name}</h2>
-          <small>
-            {names[kind]} · 本机只读 · 许可 #{grant.slice(-8)}
-          </small>
+          <h2>
+            {names[kind]} · <bdi>{name}</bdi>
+          </h2>
+          <small>本机只读 · 许可 #{grant.slice(-8)}</small>
         </div>
         <button
           className={view ? "" : "primary"}
@@ -275,8 +278,12 @@ function Files({ token, kind, id, name, grant, expire, original }: FilesProps) {
                             selected?.id === n.id ? "true" : undefined
                           }
                         >
-                          <strong>{n.properties.title}</strong>
-                          <small>{n.path}</small>
+                          <strong>
+                            <bdi>{n.properties.title}</bdi>
+                          </strong>
+                          <small title={n.path}>
+                            <bdi>{listPath(kind, n.path)}</bdi>
+                          </small>
                           <span className="row">
                             {n.previous && <span className="tag">已移动</span>}
                             {n.issue && (
@@ -321,20 +328,26 @@ function Files({ token, kind, id, name, grant, expire, original }: FilesProps) {
                         回到文件列表
                       </button>
                     </header>
-                    <h2>{selected.properties.title}</h2>
-                    <p>{selected.path}</p>
+                    <h2>
+                      <bdi>{selected.properties.title}</bdi>
+                    </h2>
+                    <p>
+                      <bdi>{selected.path}</bdi>
+                    </p>
                     {selected.previous && (
                       <p>
-                        原位置 <span>{selected.previous}</span>
+                        原位置 <bdi>{selected.previous}</bdi>
                       </p>
                     )}
                     <div className="row file-labels">
-                      {selected.properties.domain && (
-                        <b>{selected.properties.domain}</b>
+                      {kind === "vault" && selected.properties.domain && (
+                        <b>
+                          <bdi>{selected.properties.domain}</bdi>
+                        </b>
                       )}
                       {selected.properties.tags.map((tag) => (
                         <span key={tag} className="tag">
-                          #{tag}
+                          #<bdi>{tag}</bdi>
                         </span>
                       ))}
                     </div>

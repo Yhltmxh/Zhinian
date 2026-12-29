@@ -1,7 +1,7 @@
 /** 页面在展示目录或原话前必须核实许可、路径、正文归属和计数。 */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { location, checkedView } from "../src/archive/directories.ts";
+import { location, checkedView, listPath } from "../src/archive/directories.ts";
 import { request } from "../src/api.ts";
 
 const id = "a".repeat(64);
@@ -154,4 +154,21 @@ test("扫描失败提示实际可做的操作，不回显文件信息", async (t
     );
     mock.mock.restore();
   }
+});
+
+test("归档阅读版只在列表压缩位置，完整路径与人工同名文件仍可核对", () => {
+  const folder = "example/C" + id;
+  const suffix = "V" + selected + ".md";
+  const raw = folder + "/对话.md";
+  assert.equal(listPath("sources", raw), "内置样本 · #aaaaaaaa · 对话.md");
+  assert.equal(
+    listPath("sources", "chatgpt/C" + id + "/" + suffix),
+    "ChatGPT · #aaaaaaaa · Vcccccccc.md",
+  );
+  assert.equal(listPath("vault", raw), raw);
+  assert.equal(listPath("sources", "分类/原件.md"), "分类/原件.md");
+  assert.equal(
+    listPath("sources", folder + "/手工笔记.md"),
+    folder + "/手工笔记.md",
+  );
 });

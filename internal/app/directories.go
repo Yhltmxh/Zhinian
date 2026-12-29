@@ -3,6 +3,9 @@ package app
 import (
 	"context"
 	"errors"
+	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/Yhltmxh/Zhinian/internal/library"
 	"github.com/Yhltmxh/Zhinian/internal/local"
@@ -92,6 +95,11 @@ func (a *App) location(kind, namespace string) (Directory, string) {
 		}
 		root, name = s.Identity(), s.Name()
 	default:
+		return Directory{}, ""
+	}
+	// 授权前必须能辨认末级名。单库无法显示时不提供选择号，也不影响另一库。
+	visible := func(r rune) bool { return unicode.IsGraphic(r) && !unicode.IsSpace(r) }
+	if !utf8.ValidString(name) || strings.ContainsAny(name, "/\\") || strings.IndexFunc(name, unicode.IsControl) >= 0 || strings.IndexFunc(name, visible) < 0 {
 		return Directory{}, ""
 	}
 	id := checksum([]byte("directory\x00" + namespace + "\x00" + kind + "\x00" + root))

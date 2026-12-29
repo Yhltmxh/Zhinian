@@ -233,3 +233,16 @@ export function checkedView(value: unknown, query: Query): DirectoryView {
   }
   return view;
 }
+
+/** 只缩写标准资料库长文件名，详情仍显示完整路径。 */
+export function listPath(kind: Kind, file: string) {
+  if (kind === "vault") return file;
+  const parts =
+    /^(example|chatgpt)\/C([a-f0-9]{64})\/(?:对话|V([a-f0-9]{64}))\.md$/u.exec(
+      file,
+    );
+  if (!parts) return file;
+  const source = parts[1] === "example" ? "内置样本" : "ChatGPT";
+  const name = parts[3] ? "V" + parts[3].slice(0, 8) + ".md" : "对话.md";
+  return source + " · #" + parts[2]?.slice(0, 8) + " · " + name;
+}

@@ -923,6 +923,12 @@ small {
 .file-page small {
   color: var(--muted);
 }
+.directory-consent bdi,
+.directory-heading bdi,
+.directory-grid bdi {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .directory-consent h2 {
   margin: 4px 0 12px;
 }

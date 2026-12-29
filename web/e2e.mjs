@@ -559,6 +559,13 @@ try {
   await original.getByText(example.title, { exact: true }).waitFor();
   assert.equal(await original.getByText(/人工补充的合成批注/).count(), 0);
   stage = "查看磁盘批注并跳到单独获准的原始版本";
+  // 先选另一条，只有确实用阅读版的归档编号跳转才能再次看到第一条原话。
+  await observer
+    .getByRole("region", { name: "归档列表" })
+    .getByRole("button", { name: /所选会话 2/ })
+    .click();
+  await allowRead.waitFor();
+  assert.equal(await original.count(), 0);
   await observer.setViewportSize({ width: 1180, height: 880 });
   await button(observer, "资料库文件").click();
   await button(observer, "允许读取资料库").click();
@@ -625,10 +632,29 @@ try {
       () => document.documentElement.scrollWidth <= innerWidth,
     ),
   );
+  stage = "相似文件位置和空白属性独立展示";
+  await writeFile(join(libraryDir, " .md"), "---\ntags: ['#  ']\n---\n无标题");
+  for (const name of ["A B.md", "A  B.md"]) {
+    await writeFile(join(libraryDir, name), "# 同题");
+  }
+  await button(observer, "重新检查").click();
+  const double = diskList.locator('small[title="A  B.md"]');
+  await double.waitFor();
+  assert.equal(await double.innerText(), "A  B.md");
+  assert.equal(
+    await diskList.locator('small[title="A B.md"]').innerText(),
+    "A B.md",
+  );
+  await double.click();
+  assert.ok((await diskPage.innerText()).includes("A  B.md"));
+  await network.click();
+  await diskPage.getByText("检测到外改，整份保护").waitFor();
   stage = "跨页面撤销主库，旧磁盘显示撤下";
   await restart.bringToFront();
   await goTo(restart, "归档");
-  if (!(await grants.count())) await button(restart, "管理本机权限").click();
+  const manage = restart.getByRole("button", { name: /^(管理|收起)本机权限$/ });
+  if ((await manage.getAttribute("aria-expanded")) === "false")
+    await manage.click();
   const cancelVault = grants
     .getByRole("listitem")
     .filter({ hasText: "主库全部 Markdown" })

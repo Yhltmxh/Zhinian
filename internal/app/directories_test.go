@@ -181,3 +181,24 @@ func TestScanCapacityAndStop(t *testing.T) {
 		t.Fatal("停止服务时没有中止目录扫描")
 	}
 }
+
+func TestUnclearDirectoryNameIsolated(t *testing.T) {
+	t.Setenv("LOCALAPPDATA", t.TempDir())
+	root := t.TempDir()
+	a := openApp(t, root)
+	defer closeApp(t, a)
+	defer a.Stop()
+	bad := filepath.Join(t.TempDir(), "\u00a0")
+	for _, n := range []string{bad, filepath.Join(root, "vault")} {
+		if err := os.Mkdir(n, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := a.data.OpenSources(bad, false); err != nil {
+		t.Fatal(err)
+	}
+	loc, err := a.Directories(t.Context())
+	if err != nil || loc.Vault.Name != "vault" || loc.Sources != (Directory{}) {
+		t.Fatal("不可辨认的名称影响正常授权范围或仍可选择", err)
+	}
+}
