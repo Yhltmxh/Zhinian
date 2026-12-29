@@ -149,3 +149,44 @@ class DocumentTests(unittest.TestCase):
         self.reject(COMMENTS, "```go\n", "````go\n", "未闭合")
         example = "\n~~~text\n[A-99](absent.md)\n~~~\n"
         validate({**self.docs, GUIDE: self.docs[GUIDE] + example})
+
+class ProductTests(unittest.TestCase):
+    def test_go_integration(self):
+        # 合法工程不再被旧的“出现产品代码就失败”兜底拦截。
+        import shutil
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            shutil.copy("go.mod", root)
+            shutil.copytree("internal/app", root / "internal/app")
+            check_product_scope(root)
+
+    def test_go_dependencies(self):
+        from product import check_imports
+        module = "example.org/demo"
+        graph = {"app": [], "httpui": ["app"], "local": [], "distill": [],
+                 "model": [], "library": ["archive"], "archive": []}
+
+        def package(name, target):
+            return {"ImportPath": f"{module}/internal/{name}", "Module": {"Path": module},
+                    "Imports": [f"{module}/internal/{target}", "time"],
+                    "TestImports": [f"{module}/internal/model"]}
+
+        check_imports([package("httpui", "app"), package("library", "archive")], graph)
+        for source, dest in [("local", "app"), ("distill", "model"), ("other", "app")]:
+            with self.subTest(source=source), self.assertRaisesRegex(ValueError, f"ARCH-01.*{source}"):
+                check_imports([package(source, dest)], graph)
+        with self.assertRaisesRegex(ValueError, "未发现"):
+            check_imports([], graph)
+
+    def test_missing_tool(self):
+        from product import run
+        with self.assertRaisesRegex(ValueError, "absent-tool"):
+            run("zhinian-absent-tool")
+
+    def test_go_unexecuted(self):
+        from product import check_tests
+        passed = '{"Action":"pass","Test":"TestRequired"}'
+        check_tests(passed)
+        for events in ("", '{"Action":"pass"}', passed + '\n{"Action":"skip","Test":"TestMissing"}'):
+            with self.assertRaisesRegex(ValueError, "未执行|跳过"):
+                check_tests(events)

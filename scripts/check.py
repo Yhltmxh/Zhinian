@@ -8,13 +8,15 @@ import sys
 import unittest
 from pathlib import Path
 
-from lint_docs import LIMITS, validate
+from lint_docs import ARCHITECTURE, LIMITS, validate
+from product import check_go
 
 TOKEN = re.compile(
     r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----|\b(?:sk-|gh[pousr]_|github_pat_)[\w-]{24,}",
     re.ASCII,
 )
-FILES = ("*.md", "docs/**/*.md", "scripts/**/*.py", ".github/workflows/*.yml", ".github/workflows/*.yaml")
+FILES = ("*.md", "docs/**/*.md", "scripts/**/*.py", ".github/workflows/*.yml", ".github/workflows/*.yaml",
+         "go.mod", "*.go", "cmd/**/*.go", "internal/**/*.go", "scripts/**/*.go", "internal/**/testdata/*.json")
 
 
 def read_source(path):
@@ -48,13 +50,13 @@ def lint_source(path, text):
 
 def check_product_scope(root):
     """产品代码出现时，防止仅靠文档检查报绿。"""
-    patterns = (
-        "go.mod", "*.go", "cmd/**/*.go", "internal/**/*.go",
-        "web/package.json", "web/tsconfig.json", "web/src/**/*.ts", "web/src/**/*.tsx",
-    )
-    for pattern in patterns:
+    markers = ("go.mod", "*.go", "cmd/**/*.go", "internal/**/*.go")
+    if any(any(root.glob(pattern)) for pattern in markers):
+        if not (root / "go.mod").is_file() or not any(root.glob("internal/**/*.go")):
+            raise ValueError("Go 工程不完整，请按 checks.md 接入检查")
+    for pattern in ("web/package.json", "web/tsconfig.json", "web/src/**/*.ts", "web/src/**/*.tsx"):
         if any(root.glob(pattern)):
-            raise ValueError(f"发现 {pattern}，请按 checks.md 接入相应代码检查和构建")
+            raise ValueError(f"发现 {pattern}，请按 checks.md 接入 Web 检查和构建")
 
 
 def run_tests(suite):
@@ -84,8 +86,9 @@ def main():
     for path, (target, _) in LIMITS.items():
         if len(documents[path]) > target:
             print(f"警告 {path} 超出 {target} 字目标，先精简", flush=True)
+    check_product_scope(Path("."))
+    check_go(mode, documents[ARCHITECTURE])
     if mode != "quick":
-        check_product_scope(Path("."))
         run_tests(unittest.defaultTestLoader.discover("scripts"))
     if mode == "full":
         # 独立解释器才能验证 -O 移除 assert 后，违规样本仍被拒绝。
@@ -93,7 +96,7 @@ def main():
         result = subprocess.run([sys.executable, "-B", "-O", __file__, "ci"])
         if result.returncode:
             sys.exit(result.returncode)
-    print(f"{mode} 通过，仅覆盖工程文档和检查工具。Go、Web 与 Windows 产品验证未执行。")
+    print(f"{mode} 通过。覆盖范围见 checks.md，未验证 Windows 实机。")
 
 
 if __name__ == "__main__":

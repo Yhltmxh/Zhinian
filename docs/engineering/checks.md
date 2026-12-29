@@ -6,19 +6,19 @@
 
 ## 统一检查入口
 
-在仓库根按需选一条。只需 Python 3.9 或更新版本的标准库，Windows 可将 `python3` 换为 `py -3`。本地和 [CI](../../.github/workflows/ci.yml) 使用[同一入口](../../scripts/check.py)。检查脚本不安装依赖、不联网、不自动修复。
+在仓库根按需选一条。准备 Python 3.9+ 和 [go.mod](../../go.mod) 指定的 Go 补丁版，Windows 可将 `python3` 换为 `py -3`。本地和 [CI](../../.github/workflows/ci.yml) 使用[同一入口](../../scripts/check.py)。检查脚本不安装依赖、不联网、不自动修复。
 
 | 命令 | 使用时机 | 当前执行内容 |
 |---|---|---|
-| `python3 -B scripts/check.py quick` | 编辑中 | 格式、疑似凭据、Python 语法和[文档检查](#文档阶段的检查) |
-| `python3 -B scripts/check.py ci` | 交付、PR 与主分支 | 包含 `quick`，检查产品代码是否已接入验证，运行检查工具的全部自测 |
+| `python3 -B scripts/check.py quick` | 编辑中 | 格式、疑似凭据、Python 语法、[文档检查](#文档阶段的检查)、`gofmt` 及 `go vet` |
+| `python3 -B scripts/check.py ci` | 交付、PR 与主分支 | 包含 `quick`，本机及 Windows amd64 的 `vet`、生产依赖与声明检查，Go 测试及检查工具自测 |
 | `python3 -B scripts/check.py full` | 改检查逻辑、整体验证或手动 CI | 包含 `ci`，再以 `python3 -O` 复跑，防止断言被优化掉后放过违规 |
 
-格式和凭据检查覆盖根目录和 `docs/` 的 Markdown、`scripts/` 的 Python 及 `.github/workflows/` 的 YAML。检查对象须是普通文件，避免经符号链接读入个人资料。核对 UTF-8、末尾换行、行尾空白，保留 Markdown 双空格换行。凭据仅查私钥头和部分长令牌前缀，命中只报位置。提交前仍要核新增文件、个人资料、本地配置和凭据。YAML 文本检查不验证 Actions 语法。
+格式和凭据检查覆盖根目录和 `docs/` 的 Markdown、`scripts/` 的 Python、Go 源码与合成样本及 `.github/workflows/` 的 YAML。检查对象须是普通文件，避免经符号链接读入个人资料。核对 UTF-8、末尾换行、行尾空白，保留 Markdown 双空格换行。凭据仅查私钥头和部分长令牌前缀，命中只报位置。提交前仍要核新增文件、个人资料、本地配置和凭据。YAML 文本检查不验证 Actions 语法。
 
 检查失败返回非零。先查首个诊断，修正后用同一命令复跑。零用例、跳过和预期失败均不算自测通过。既有问题单列，新警告说明原因和影响。禁止删除或弱化用例、降阈值、隐藏退出码，或用 `continue-on-error`、改触发条件绕过失败。例外按[工程规范](standards.md)处理。
 
-目前通过只覆盖工程文档和检查工具。`ci` 和 `full` 发现根 `go.mod`、根或 `cmd/`、`internal/` 的 Go 文件，或 `web/` 的包清单、TypeScript 配置或 `web/src/` 的 TS、TSX 时，提示补齐检查并失败。首次引入对应代码时，按[下表](#代码出现后如何接入)用实际检查替换对应的阻断条件，保留另一端的检测。
+[产品检查](../../scripts/product.py)从架构表读取依赖上限。Go 包说明和公开声明由[语法树检查](../../scripts/godoc/main.go)按目标核对。Web 检查接入前，出现前端代码仍会阻断交付。
 
 ## TDD 实施与验收
 

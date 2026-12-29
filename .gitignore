@@ -4,3 +4,11 @@
 
 # 本地运行检查脚本产生的缓存。
 __pycache__/
+
+# 构建机本地工具、缓存与可再生资源。
+/.tools/
+/web/node_modules/
+/internal/httpui/dist/
+/build/
+/zhinian
+/zhinian.exe
