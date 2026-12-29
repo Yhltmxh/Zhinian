@@ -360,8 +360,16 @@ export async function sampleView(v: unknown, q: SampleQuery) {
       items.some((x) => picks.get(x.id) !== x.level)
     )
       return invalid();
-  } else if (items.length > q.count || items.some((x) => x.level !== 2))
-    return invalid();
+  } else {
+    // 排名由后台给出。按这个顺序每个会话只取第一个可选版本，避免清单与候选行矛盾。
+    const chosen = new Set<string>();
+    for (const r of rows) {
+      const pick =
+        r.state === "ready" && chosen.size < q.count && !chosen.has(r.ref.id);
+      if (r.level !== (pick ? 2 : 1)) return invalid();
+      if (pick) chosen.add(r.ref.id);
+    }
+  }
   const expected = items.length
     ? await hash(
         "local-sample-v1\0" + JSON.stringify([{ identity, revision }, items]),

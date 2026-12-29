@@ -57,7 +57,7 @@ function fixture() {
     unavailable: 0,
     isolated: 0,
   };
-  const query = { ...initialQuery(head), mode: "recommend" };
+  const query = { ...initialQuery(head), mode: "recommend", count: 1 };
   return { value, query };
 }
 
@@ -81,6 +81,36 @@ test("可核实本地范围，手选切版本会换出旧版，临时排除按�
   assert.equal((await sampleView(value, check)).digest, check.check);
   await assert.rejects(sampleView(value, { ...check, selected: [] }));
   await assert.rejects(sampleView(value, { ...check, check: "c".repeat(64) }));
+});
+
+test("推荐须按给出的可选顺序逐个会话入选，不得漏选、跳过或换到低排位的版本", async () => {
+  const { value, query } = fixture();
+  await assert.rejects(sampleView(value, { ...query, count: 2 }));
+  const both = structuredClone(value);
+  const second = both.rows[2];
+  second.level = 2;
+  both.items.push({ ...both.items[0], id: second.id, ref: second.ref });
+  both.items.sort((a, b) => (a.id < b.id ? -1 : 1));
+  both.digest = sha("local-sample-v1\0" + JSON.stringify([head, both.items]));
+  assert.equal(
+    (await sampleView(both, { ...query, count: 5 })).items.length,
+    2,
+  );
+  for (const i of [1, 2]) {
+    const swapped = structuredClone(value);
+    const [first] = swapped.rows.splice(i, 1);
+    swapped.rows.unshift(first);
+    await assert.rejects(sampleView(swapped, query));
+  }
+  value.rows[0].level = 1;
+  value.items = [];
+  value.digest = "";
+  await assert.rejects(sampleView(value, query));
+  for (const r of value.rows) {
+    r.state = "branch";
+    r.characters = 0;
+  }
+  assert.equal((await sampleView(value, query)).items.length, 0);
 });
 
 test("拒绝错修订、错版本、夹带步骤、伪造编号、失真摘要和只归档项入选", async () => {

@@ -578,7 +578,8 @@ try {
     await priorityDomain.locator("option").nth(1).textContent(),
     '"合成␣␣领域"',
   );
-  await priorityDomain.selectOption("合成  领域");
+  await priorityDomain.selectOption({ value: "合成  领域" });
+  assert.equal(await priorityDomain.inputValue(), "合成  领域");
   await button(observer, "推荐样本").click();
   await countSample(0);
   await listSamples
