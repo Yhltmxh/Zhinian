@@ -2,7 +2,7 @@
 import { useEffect, useState } from "react";
 import { sourceLabel } from "../permissions.ts";
 import { request } from "../api.ts";
-import { original, type Row } from "./records.ts";
+import { leaves, original, pathTo, type Row } from "./records.ts";
 
 /** 一次查询只对应一项，调用者在切换版本和权限时重新挂载。 */
 interface ReaderProps {
@@ -21,6 +21,8 @@ export function Reader({ token, selected, failed }: ReaderProps) {
   const [detail, setDetail] = useState<ReturnType<typeof original> | null>(
     null,
   );
+  // 切换分支只作用于此次阅读，不能替导出选择路径或授权新的处理。
+  const [position, setPosition] = useState(0);
   useEffect(() => {
     const active = new AbortController();
     void request("/api/archive/" + selected.id, token, undefined, active.signal)
@@ -34,6 +36,14 @@ export function Reader({ token, selected, failed }: ReaderProps) {
   }, [token, selected, failed]);
   if (!detail) return <p role="status">正在读取原文…</p>;
   const { input } = detail;
+  const { branch, messages } = input;
+  const ends = branch ? leaves(messages) : [];
+  const tip =
+    ends.find((m) => m.position === position)?.key ||
+    branch?.tip ||
+    (ends.length === 1 ? ends[0]?.key : "") ||
+    "";
+  const visible = branch ? pathTo(messages, tip) : messages;
   return (
     <article className="original">
       <div className="row spread">
@@ -54,7 +64,54 @@ export function Reader({ token, selected, failed }: ReaderProps) {
           )}
         </p>
       )}
-      {input.messages.map((m) => (
+      {branch && (
+        <div className="branch">
+          {ends.length > 1 && (
+            <label>
+              查看分支
+              <select
+                value={ends.find((m) => m.key === tip)?.position ?? 0}
+                onChange={(event) =>
+                  setPosition(Number(event.currentTarget.value))
+                }
+              >
+                {!branch.tip && <option value={0}>请选择一条路径</option>}
+                {ends.map((m, index) => (
+                  <option key={m.key} value={m.position}>
+                    分支 {index + 1} · 止于第 {m.position} 条
+                    {m.key === branch.tip ? "（导出所选）" : ""}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          <small role="status">
+            {!branch.tip
+              ? "分支未知，待核对。仅供查看，不补全缺失的上文。"
+              : "沿上文显示 " +
+                visible.length +
+                " 条消息。切换仅影响本次阅读。"}
+          </small>
+          {branch.gaps && (
+            <details>
+              <summary>查看 {branch.gaps.length} 处缺口</summary>
+              {branch.gaps.map((g, i) => (
+                <p key={i}>
+                  {g.message && "消息 " + g.message + " · "}
+                  {g.relation === "parent"
+                    ? "上文"
+                    : g.relation === "current"
+                      ? "导出所选"
+                      : "后续"}
+                  无法核实
+                  <code>{g.node}</code>
+                </p>
+              ))}
+            </details>
+          )}
+        </div>
+      )}
+      {visible.map((m) => (
         <section key={m.key} className="message">
           <div className="row">
             <h3 className={m.role}>{roleName[m.role]}</h3>

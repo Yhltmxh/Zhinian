@@ -107,12 +107,12 @@ export interface Message {
   at: string;
 }
 
-function message(v: unknown, n: number, parentKey: string): Message {
+function message(v: unknown, n: number): Message {
   if (!record(v)) return invalid();
   const { key, parent, position, role, text, at } = v;
   if (
     !nonempty(key) ||
-    parent !== parentKey ||
+    typeof parent !== "string" ||
     position !== n ||
     (role !== "user" && role !== "assistant" && role !== "unknown") ||
     !nonempty(text) ||
@@ -121,6 +121,71 @@ function message(v: unknown, n: number, parentKey: string): Message {
     return invalid();
   if (at && !sourceInstant(at)) return invalid();
   return { key, parent, position, role, text, at };
+}
+
+/** 可见末端只供用户切换阅读。在输入顺序中彼此相邻的末端可能是互斥回复。 */
+export function leaves(messages: Message[]) {
+  const parents = new Set(messages.map((m) => m.parent));
+  return messages.filter((m) => !parents.has(m.key));
+}
+
+/** 调用方先校验每个父消息都在子消息之前。只向前查选定路径，保留原序号。 */
+export function pathTo(messages: Message[], tip: string) {
+  const path: Message[] = [];
+  for (let i = messages.length - 1; i >= 0 && tip; i--) {
+    const m = messages[i];
+    if (m?.key === tip) {
+      path.push(m);
+      tip = m.parent;
+    }
+  }
+  return path.reverse();
+}
+
+// 已经不能双向核实的关系只作断点展示。节点编号不能当成消息键去补全路径。
+function gap(v: unknown, seen: Map<string, string>) {
+  if (!record(v)) return invalid();
+  const { message, relation, node } = v;
+  if (
+    typeof message !== "string" ||
+    (message !== "" && !seen.has(message)) ||
+    !nonempty(node)
+  )
+    return invalid();
+  if (relation !== "parent" && relation !== "child" && relation !== "current")
+    return invalid();
+  if (
+    (relation === "parent" && seen.get(message) !== "") ||
+    (relation === "current" && message !== "")
+  )
+    return invalid();
+  return { message, relation, node } as const;
+}
+
+function checkedBranch(value: unknown, messages: Message[], source: string) {
+  let previous = "";
+  let linear = true;
+  const seen = new Map<string, string>();
+  for (const m of messages) {
+    if (seen.has(m.key) || (m.parent !== "" && !seen.has(m.parent)))
+      return invalid();
+    if (m.parent !== previous) linear = false;
+    seen.set(m.key, m.parent);
+    previous = m.key;
+  }
+  if (value === undefined && linear) return undefined;
+  if (source !== "chatgpt" || !record(value) || typeof value.tip !== "string")
+    return invalid();
+  const tip = value.tip;
+  if (value.gaps !== undefined) {
+    if (tip || !Array.isArray(value.gaps) || value.gaps.length === 0)
+      return invalid();
+    const gaps = value.gaps.map((v: unknown) => gap(v, seen));
+    return { tip, gaps };
+  }
+  if (linear || (tip && !leaves(messages).some((m) => m.key === tip)))
+    return invalid();
+  return { tip };
 }
 
 /** 详情必须对应已获阅读许可的选择编号，原文位置只作展示，不生成文件或外站链接。 */
@@ -154,15 +219,10 @@ export function original(value: unknown, selected: Row) {
     value.input.messages.length !== selected.messages
   )
     return invalid();
-  let parent = "";
-  const seen = new Set<string>();
-  const messages = value.input.messages.map((v: unknown, index: number) => {
-    const item = message(v, index + 1, parent);
-    if (seen.has(item.key)) return invalid();
-    seen.add(item.key);
-    parent = item.key;
-    return item;
-  });
+  const messages = value.input.messages.map((v: unknown, index: number) =>
+    message(v, index + 1),
+  );
+  const branch = checkedBranch(value.input.branch, messages, scope.source);
   return {
     id: selected.id,
     ref: { id, version, ...scope },
@@ -172,6 +232,7 @@ export function original(value: unknown, selected: Row) {
       title,
       location,
       messages,
+      ...(branch ? { branch } : {}),
       ...(sourceInstant(created) ? { created } : {}),
       ...(nonempty(projectName) && nonempty(projectKey)
         ? { projectName, projectKey }
