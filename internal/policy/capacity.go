@@ -15,7 +15,7 @@ const revokeBytes = 512
 func (d decisions) fits(size int) bool {
 	active := 0
 	for _, e := range d.Entries {
-		if e.Command.Action == Revoke {
+		if e.Command.Action.ends() {
 			active--
 		} else {
 			active++

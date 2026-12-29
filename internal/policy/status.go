@@ -34,6 +34,8 @@ type Status struct {
 	Head Head `json:"head"`
 	// Grants 按修订倒序列出有效决定，不含被后来阅读决定完全取代的条目。
 	Grants []Grant `json:"grants"`
+	// Restrictions 不属于允许执行的权限，只能通过专门的选样入口处理。
+	Restrictions []Restriction `json:"-"`
 	// 只在进程内关联清单与阅读许可，不能把版本指纹序列化给页面。
 	reads map[string]string
 }
@@ -65,11 +67,17 @@ func (p *Policy) status(d decisions) Status {
 		if c.Action == Backup {
 			continue
 		}
-		if c.Action == Revoke {
+		if c.Action.ends() {
 			revoked[c.Grant] = true
 			continue
 		}
 		id := d.grantID(c.RequestKey)
+		if c.Action == ArchiveOnly {
+			if !revoked[id] {
+				result.Restrictions = append(result.Restrictions, Restriction{ID: id, Rule: *c.Rule})
+			}
+			continue
+		}
 		count := len(c.Records)
 		if c.Action == Read {
 			// 即使新许可已撤销，也不能重新展示旧许可覆盖同一版本。

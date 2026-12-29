@@ -20,6 +20,12 @@ func TestReserveRoomForRevocations(t *testing.T) {
 	if len(b)+1 > revokeBytes {
 		t.Fatal("预留不足以写入一次完整撤销")
 	}
+	drop := revoke
+	drop.Action = DropRule
+	raw, err := json.Marshal(entry{Command: drop, Hash: drop.hash(), Time: time.Date(9999, 12, 31, 23, 59, 59, 999999999, time.UTC)})
+	if err != nil || len(raw)+1 > revokeBytes {
+		t.Fatal("移除拒绝规则的预留不足", err)
+	}
 	d := decisions{Entries: []entry{{Command: decision(Store, 0, '1')}, {Command: decision(Read, 1, '2')}}}
 	room := local.SnapshotLimit - 2*revokeBytes
 	if !d.fits(room) || d.fits(room+1) || d.fits(local.SnapshotLimit-110) {

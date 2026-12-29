@@ -83,7 +83,9 @@ type LocalCommand struct {
 	Intake string `json:"intake,omitzero"`
 	// Backup 只在批准本次手动备份时给出，和普通材料清单互斥。
 	Backup *BackupScope `json:"backup,omitzero"`
-	// Grant 仅在撤销时给出要停止的原授权 ID。
+	// Rule 仅限从已读版本设定的始终只归档范围。
+	Rule *Rule `json:"rule,omitzero"`
+	// Grant 在撤销或移除规则时给出对应的原决定号。
 	Grant string `json:"grant,omitzero"`
 }
 
@@ -165,10 +167,13 @@ func (c LocalCommand) valid() bool {
 	if c.Intake != "" && c.Action != Store {
 		return false
 	}
+	if c.Action == ArchiveOnly || c.Rule != nil {
+		return c.Action == ArchiveOnly && c.Rule != nil && c.Rule.valid(c.Source, c.Collection) && c.Backup == nil && c.Grant == "" && len(c.Records) == 1 && versionPattern.MatchString(c.Records[0])
+	}
 	if c.Backup != nil || c.Action == Backup {
 		return c.Action == Backup && c.Backup != nil && c.Backup.valid() && c.Source == "" && c.Collection == "" && len(c.Records) == 0 && c.Grant == ""
 	}
-	if c.Action == Revoke {
+	if c.Action.ends() {
 		return c.Source == "" && c.Collection == "" && len(c.Records) == 0 && c.Grant != ""
 	}
 	if c.Source == "markdown" {
@@ -197,17 +202,17 @@ func (c LocalCommand) valid() bool {
 // 有效性按决定顺序计算。撤销目标必须真实存在且未撤销，不能撤销一条撤销来复活授权。
 func (d decisions) revoked(id string) bool {
 	for _, e := range d.Entries {
-		if e.Command.Action == Revoke && e.Command.Grant == id {
+		if e.Command.Action.ends() && e.Command.Grant == id {
 			return true
 		}
 	}
 	return false
 }
 
-func (d decisions) canRevoke(id string) bool {
+func (d decisions) canRevoke(id string, action Action) bool {
 	for _, e := range d.Entries {
 		if d.grantID(e.Command.RequestKey) == id {
-			return e.Command.Action != Revoke && !d.revoked(id)
+			return action.canEnd(e.Command.Action) && !d.revoked(id)
 		}
 	}
 	return false
@@ -237,7 +242,7 @@ func (p *Policy) load() (decisions, error) {
 	if markerErr != nil || marker.Revision != 1 || json.Unmarshal(marker.Body, &namespace) != nil || namespace != d.Namespace {
 		return decisions{}, ErrUnverified
 	}
-	active := make(map[string]bool, len(d.Entries))
+	active := make(map[string]Action, len(d.Entries))
 	intakes := make(map[string]LocalCommand)
 	for i, e := range d.Entries {
 		c := e.Command
@@ -247,7 +252,7 @@ func (p *Policy) load() (decisions, error) {
 		}
 		if c.Intake != "" {
 			origin, ok := intakes[c.Intake]
-			if !ok || !active[c.Intake] || origin.Source != c.Source || origin.Collection != c.Collection {
+			if !ok || active[c.Intake] != Collect || origin.Source != c.Source || origin.Collection != c.Collection {
 				return decisions{}, ErrUnverified
 			}
 			delete(intakes, c.Intake)
@@ -255,13 +260,13 @@ func (p *Policy) load() (decisions, error) {
 		if c.Action == Collect {
 			intakes[id] = c
 		}
-		if c.Action == Revoke {
-			if !active[c.Grant] {
+		if c.Action.ends() {
+			if !c.Action.canEnd(active[c.Grant]) {
 				return decisions{}, ErrUnverified
 			}
-			active[c.Grant] = false
+			active[c.Grant] = ""
 		}
-		active[id] = c.Action != Revoke
+		active[id] = c.Action
 	}
 	return d, nil
 }
@@ -331,6 +336,10 @@ func (p *Policy) head(d decisions) Head {
 // Decide 将本机决定、修订与去重回执同时持久化。布尔值只在本次新决定落盘时为真。
 // 保存不明时重交原键原参，返回原修订与最新撤销状态。身份缺失或变更须重新查看并决定，不能换身份重交。
 func (p *Policy) Decide(ctx context.Context, c LocalCommand) (Receipt, bool, error) {
+	if c.Rule != nil {
+		rule := *c.Rule
+		c.Rule = &rule
+	}
 	if c.Backup != nil {
 		scope := *c.Backup
 		c.Backup = &scope
@@ -366,8 +375,19 @@ func (p *Policy) Decide(ctx context.Context, c LocalCommand) (Receipt, bool, err
 	if rev != c.ExpectedRevision || c.ExpectedIdentity != p.head(d).Identity {
 		return Receipt{}, false, ErrConflict
 	}
-	if hash == "" || !c.valid() || (c.Action == Revoke && !d.canRevoke(c.Grant)) {
+	if hash == "" || !c.valid() || (c.Action.ends() && !d.canRevoke(c.Grant, c.Action)) {
 		return Receipt{}, false, ErrDenied
+	}
+	if c.Action == ArchiveOnly {
+		status := p.status(d)
+		if status.ReadGrant(c.Source, c.Collection, c.Records[0]) == "" {
+			return Receipt{}, false, ErrDenied
+		}
+		for _, limit := range status.Restrictions {
+			if limit.Rule == *c.Rule {
+				return Receipt{}, false, ErrConflict
+			}
+		}
 	}
 	if c.Backup != nil && !c.Backup.readable(p.status(d)) {
 		return Receipt{}, false, ErrDenied
@@ -391,7 +411,7 @@ func (p *Policy) Decide(ctx context.Context, c LocalCommand) (Receipt, bool, err
 		return Receipt{}, false, err
 	}
 	// 重交与撤销始终优先于容量拒绝，不允许新决定占用其余许可的撤销空间。
-	if c.Action != Revoke && !d.fits(len(b)) {
+	if !c.Action.ends() && !d.fits(len(b)) {
 		return Receipt{}, false, ErrCapacity
 	}
 	// 即使落盘报错，也不能假定旧范围继续有效。先令正在枚举的调用停在下一项。
@@ -429,7 +449,7 @@ func (p *Policy) Acquire(ctx context.Context, want Access) (func(), error) {
 }
 
 func (p *Policy) authorize(ctx context.Context, want Access) error {
-	if want.Action == Backup || want.Source == "markdown" && want.Grant == "" {
+	if (want.Action != Collect && want.Action != Store && want.Action != Read) || want.Source == "markdown" && want.Grant == "" {
 		return ErrDenied
 	}
 	if err := ctx.Err(); err != nil {
