@@ -1,0 +1,37 @@
+package local
+
+import (
+	"encoding/base64"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
+)
+
+// 仅限当前 Windows 用户，不指定整机范围。禁止弹窗或在保护失败时写明文。
+func sealContact(key string) (string, error) {
+	in := windows.DataBlob{Size: uint32(len(key)), Data: unsafe.StringData(key)}
+	var out windows.DataBlob
+	if err := windows.CryptProtectData(&in, nil, nil, 0, nil, windows.CRYPTPROTECT_UI_FORBIDDEN, &out); err != nil {
+		return "", err
+	}
+	result := base64.StdEncoding.EncodeToString(unsafe.Slice(out.Data, out.Size))
+	_, err := windows.LocalFree(windows.Handle(unsafe.Pointer(out.Data)))
+	return result, err
+}
+
+func unsealContact(value string) (string, error) {
+	b, err := base64.StdEncoding.DecodeString(value)
+	if err != nil || len(b) == 0 {
+		return "", errUnsafe
+	}
+	in := windows.DataBlob{Size: uint32(len(b)), Data: &b[0]}
+	var out windows.DataBlob
+	if err := windows.CryptUnprotectData(&in, nil, nil, 0, nil, windows.CRYPTPROTECT_UI_FORBIDDEN, &out); err != nil {
+		return "", errUnsafe
+	}
+	data := unsafe.Slice(out.Data, out.Size)
+	key := string(data)
+	clear(data)
+	_, err = windows.LocalFree(windows.Handle(unsafe.Pointer(out.Data)))
+	return key, err
+}

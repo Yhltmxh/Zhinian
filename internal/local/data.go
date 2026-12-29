@@ -47,7 +47,7 @@ func OpenData(path string) (*Data, error) {
 	return &Data{root: parent, private: private, lock: lock}, nil
 }
 
-func dataPath(path string) (string, error) {
+func absoluteRoot(path string) (string, error) {
 	if path == "" || (filepath.VolumeName(path) != "" && !filepath.IsAbs(path)) {
 		return "", errUnsafe
 	}
@@ -62,6 +62,14 @@ func dataPath(path string) (string, error) {
 		return "", err
 	}
 	if err := checkLocation(dir); err != nil {
+		return "", err
+	}
+	return dir, nil
+}
+
+func dataPath(path string) (string, error) {
+	dir, err := absoluteRoot(path)
+	if err != nil {
 		return "", err
 	}
 	// 先核最近的现存目录，防止经联接在不支持的卷上创建子目录。
