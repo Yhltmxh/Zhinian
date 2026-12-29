@@ -126,3 +126,13 @@ func (p *Policy) BackupHistory(ctx context.Context, permit BackupPermit) ([]byte
 	}
 	return json.Marshal(history)
 }
+
+// CheckBackup 在一项慢读取或复制前核实实际范围，返回时不持锁。不能代替发布用的 AcquireBackup。
+func (p *Policy) CheckBackup(ctx context.Context, permit BackupPermit) error {
+	unlock, err := p.AcquireBackup(ctx, permit)
+	if err != nil {
+		return err
+	}
+	unlock()
+	return nil
+}
