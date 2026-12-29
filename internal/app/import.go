@@ -90,8 +90,12 @@ func (r jobRecord) validInput() bool {
 		len(b.Records) != len(r.Items) || len(b.Command.Selected) != len(r.Items) {
 		return false
 	}
+	first := b.Records[0].Ref
+	if !policy.KnownSource(first.Source, first.Collection) {
+		return false
+	}
 	for i, record := range b.Records {
-		if record.Ref.Source != "example" || record.Ref.Collection != "sample" || record.Ref.Scope() != b.Command.Selected[i] || !digestID.MatchString(record.Store) {
+		if record.Ref.Source != first.Source || record.Ref.Collection != first.Collection || record.Ref.Scope() != b.Command.Selected[i] || !digestID.MatchString(record.Store) {
 			return false
 		}
 		in := r.Material[i]
