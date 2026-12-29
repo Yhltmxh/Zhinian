@@ -172,3 +172,63 @@ test("归档阅读版只在列表压缩位置，完整路径与人工同名文�
     folder + "/手工笔记.md",
   );
 });
+
+test("链接须出自选中文本且只定位到当前清单唯一目标", () => {
+  const link = { text: "[[网络]]", state: "note", id: selected, moved: true };
+  const attachment = {
+    text: "![图](图.png)",
+    state: "attachment",
+    path: "笔记/图.png",
+  };
+  const links = [
+    link,
+    attachment,
+    { text: "[[重名]]", state: "ambiguous" },
+    { text: "[[缺失]]", state: "missing" },
+  ];
+  const info = { ...page, text: links.map((l) => l.text).join("\n"), links };
+  const value = { ...raw, page: info };
+  assert.deepEqual(checkedView(value, cmd).page, info);
+  for (const bad of [
+    { ...link, id },
+    { ...link, id: undefined },
+    { ...link, state: "guessed" },
+    { ...link, text: "[[别的文件]]" },
+    { ...link, path: "file.md" },
+    { ...link, moved: 1 },
+    { ...attachment, path: "../private/policy" },
+    { ...attachment, path: "C:\\资料" },
+    { ...attachment, path: ".obsidian/a" },
+    { ...attachment, path: "a.md" },
+    { ...attachment, id: selected },
+    { ...link, state: "ambiguous" },
+    { ...link, state: "missing" },
+  ])
+    assert.throws(
+      () => checkedView({ ...value, page: { ...info, links: [bad] } }, cmd),
+      /格式/,
+    );
+  for (const patch of [
+    { page: { ...info, links: [attachment, link] } },
+    { page: { ...info, links: null } },
+    { page: { ...info, linksLimited: true } },
+    {
+      page: {
+        ...info,
+        links: Array(129).fill(link),
+        text: link.text.repeat(129),
+      },
+    },
+    { notes: [{ ...row, issue: "duplicate" }] },
+    { notes: [{ ...row, previous: undefined }] },
+    { attachments: 0 },
+  ])
+    assert.throws(() => checkedView({ ...value, ...patch }, cmd), /格式/);
+  const limit = {
+    ...info,
+    links: Array(128).fill(link),
+    text: link.text.repeat(128),
+    linksLimited: true,
+  };
+  assert.deepEqual(checkedView({ ...value, page: limit }, cmd).page, limit);
+});

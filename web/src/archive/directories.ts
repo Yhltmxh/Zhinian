@@ -100,11 +100,10 @@ export interface Note {
   issue?: "identity" | "duplicate" | "uncertain" | "possible";
 }
 
-function path(value: unknown): value is string {
+function position(value: unknown): value is string {
   return (
     nonempty(value) &&
     value.length <= 4096 &&
-    /\.md$/iu.test(value) &&
     value
       .split("/")
       .every(
@@ -114,6 +113,10 @@ function path(value: unknown): value is string {
           !/[<>:"\\|?*\p{Cc}]|[ .]$/u.test(p),
       )
   );
+}
+
+function path(value: unknown): value is string {
+  return position(value) && /\.md$/iu.test(value);
 }
 
 function labels(value: unknown): value is string[] {
@@ -156,6 +159,66 @@ function validNote(value: unknown): value is Note {
   );
 }
 
+/** 同库链接只返回可验证的位置或当前选择号，本文不解析为可执行地址。 */
+export interface FileLink {
+  /** 选中正文中的一处原始写法。 */
+  text: string;
+  /** 重名和缺失均不能自动跳转。 */
+  state: "note" | "attachment" | "missing" | "ambiguous";
+  /** 只有可定位的笔记才有同一清单内的选择号。 */
+  id?: string;
+  /** 只展示附件相对位置。 */
+  path?: string;
+  /** 仅在原位置仍可核实时提供。 */
+  moved?: boolean;
+}
+
+// 按出现顺序核对，避免把别处的路径叠在当前正文上。附件不接收可点击的版本号。
+function fileLinks(
+  value: unknown,
+  view: DirectoryView,
+  text: string,
+): value is FileLink[] {
+  if (!Array.isArray(value) || value.length > 128) return false;
+  const targets = new Map(view.notes.map((n) => [n.id, n]));
+  const files = new Set<string>();
+  let offset = 0;
+  for (const item of value) {
+    if (
+      !record(item) ||
+      !nonempty(item.text) ||
+      item.text.length > 4096 ||
+      /\p{Cc}/u.test(item.text)
+    )
+      return false;
+    const start = text.indexOf(item.text, offset);
+    if (start < 0) return false;
+    offset = start + item.text.length;
+    const { id, path: file, state, moved } = item;
+    if (state === "note") {
+      if (!digest(id) || file !== undefined) return false;
+      const note = targets.get(id);
+      if (
+        !note ||
+        note.issue ||
+        (moved !== undefined && (moved !== true || !note.previous))
+      )
+        return false;
+      continue;
+    }
+    if (id !== undefined || moved !== undefined) return false;
+    if (state === "attachment") {
+      if (!position(file) || path(file)) return false;
+      files.add(file);
+    } else if (
+      (state !== "missing" && state !== "ambiguous") ||
+      file !== undefined
+    )
+      return false;
+  }
+  return files.size <= view.attachments;
+}
+
 /** 已核实的目录视图。许可变化、重扫失败或离页后立即丢弃。 */
 export interface DirectoryView {
   /** 执行时核实的目录与许可只用来确认响应归属。 */
@@ -176,6 +239,10 @@ export interface DirectoryView {
     id: string;
     /** 未改写的 UTF-8 文本，可为空。 */
     text: string;
+    /** 同库可核实的目标和定位提示。 */
+    links?: FileLink[];
+    /** 只限制导航条数，不裁切正文。 */
+    linksLimited?: boolean;
   };
   /** 另有证据读权时才提供归档清单行。 */
   originalId?: string;
@@ -222,6 +289,15 @@ export function checkedView(value: unknown, query: Query): DirectoryView {
   )
     return invalid();
   view.page = { id: page.id, text: page.text };
+  if (page.links !== undefined) {
+    if (!fileLinks(page.links, view, page.text)) return invalid();
+    view.page.links = page.links;
+  }
+  if (page.linksLimited !== undefined) {
+    if (page.linksLimited !== true || view.page.links?.length !== 128)
+      return invalid();
+    view.page.linksLimited = true;
+  }
   if (originalId !== undefined) {
     if (
       query.kind !== "sources" ||
