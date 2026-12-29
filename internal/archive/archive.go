@@ -55,6 +55,18 @@ type Original struct {
 	Input Input `json:"input"`
 	// Path 是资料库内的相对路径，不能当成打开任意文件的参数。
 	Path string `json:"path"`
+	// Relation 是首份、可确认的追加或先后待核对的并列版本。
+	Relation string `json:"relation"`
+	// Marks 按消息序号给出同一版本内的证据标识，不包含其他版本的正文出处。
+	Marks []Mark `json:"marks"`
+}
+
+// Mark 定位当时的消息版本与它相对比照版的变化。
+type Mark struct {
+	// Version 与消息序号和分支无关。
+	Version string `json:"version"`
+	// Change 在首份记录中为 original，此后按同键消息比较。
+	Change string `json:"change"`
 }
 
 type evidence struct {
@@ -254,19 +266,74 @@ func (a *Archive) publish(ctx context.Context, e evidence, want policy.Access, b
 	return Result{Ref: e.Ref, Reused: current.CompletedBy != want.Grant}, nil
 }
 
-// Read 在核对当前读权后取得指定的原文证据，不修改任何文件。
-func (a *Archive) Read(ctx context.Context, ref Ref) (Original, error) {
+// 每次查清单或取全文都在当前读权内核对精确版本，不修改任何文件。
+func (a *Archive) readable(ctx context.Context, ref Ref) (evidence, error) {
 	unlock, err := a.acquire(ctx, policy.Access{Action: policy.Read, Source: ref.Source, Collection: ref.Collection, Record: ref.Scope()})
 	if err != nil {
-		return Original{}, err
+		return evidence{}, err
 	}
 	defer unlock()
 	e, err := a.load(ctx, ref)
 	if err != nil {
-		return Original{}, err
+		return evidence{}, err
 	}
 	if e.CompletedBy == "" {
-		return Original{}, ErrPending
+		return evidence{}, ErrPending
 	}
-	return Original{Ref: ref, Input: e.Input, Path: e.Write.Path}, nil
+	return e, nil
+}
+
+func (e evidence) relation() string {
+	if e.Delta == nil {
+		return "initial"
+	}
+	return e.Delta.Relation
+}
+
+// Description 是一次获准阅读后可展示的清单信息，不持有原话。
+type Description struct {
+	// Title 是本次导出使用的标题。
+	Title string
+	// Messages 计入所有可见路径的消息。
+	Messages int
+	// Relation 与对应详情一致。
+	Relation string
+	basis    Ref
+}
+
+// ComparedID 仅从调用方本次已核实可读的清单中取比照编号。
+func (d Description) ComparedID(readable map[Ref]string) string {
+	return readable[d.basis]
+}
+
+// Describe 核对与读取原话相同的证据，只保留本次列清单需要的字段。
+func (a *Archive) Describe(ctx context.Context, ref Ref) (Description, error) {
+	e, err := a.readable(ctx, ref)
+	if err != nil {
+		return Description{}, err
+	}
+	d := Description{Title: e.Input.Title, Messages: len(e.Input.Messages), Relation: e.relation()}
+	if e.Delta != nil {
+		d.basis = ref
+		d.basis.Version = e.Delta.Basis
+	}
+	return d, nil
+}
+
+// Read 在核对当前读权后取得指定原文和逐条证据，不交出其他视图的标识。
+func (a *Archive) Read(ctx context.Context, ref Ref) (Original, error) {
+	e, err := a.readable(ctx, ref)
+	if err != nil {
+		return Original{}, err
+	}
+	result := Original{Ref: ref, Input: e.Input, Path: e.Write.Path, Relation: e.relation(), Marks: make([]Mark, len(e.Input.Messages))}
+	for i, m := range e.Input.Messages {
+		if e.Delta == nil {
+			result.Marks[i] = Mark{Version: messageVersion(ref.ID, m), Change: "original"}
+		} else {
+			part := e.Delta.Order[i]
+			result.Marks[i] = Mark{Version: part.Version, Change: part.Change}
+		}
+	}
+	return result, nil
 }

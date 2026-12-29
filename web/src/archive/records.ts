@@ -11,6 +11,31 @@ import {
 import { digest, sourceScope } from "../permissions.ts";
 import { jobID } from "../tasks/jobs.ts";
 
+function reference(value: unknown) {
+  if (!record(value) || Object.keys(value).length !== 4) return invalid();
+  const { source, collection, id, version } = value;
+  const scope = sourceScope(source, collection);
+  if (
+    typeof id !== "string" ||
+    !/^C[0-9a-f]{64}$/u.test(id) ||
+    !digest(version)
+  )
+    return invalid();
+  return { ...scope, id, version };
+}
+
+/** 同一标题可以属于不同的会话、集合或账号，切换版本时逐项核对。 */
+export function sameConversation(
+  left: ReturnType<typeof reference>,
+  right: ReturnType<typeof reference>,
+) {
+  return (
+    left.id === right.id &&
+    left.source === right.source &&
+    left.collection === right.collection
+  );
+}
+
 /** 后台清单行，未授权或原文异常时都不能带标题和消息数。 */
 export type Row = {
   /** 本机策略身份与会话版本组合出的阅读编号。 */
@@ -41,6 +66,12 @@ export type Row = {
       title: string;
       /** 当前版原话数量，应与详情一致。 */
       messages: number;
+      /** 已核实的会话与视图版本。 */
+      ref: ReturnType<typeof reference>;
+      /** 首份、完整追加或先后待核对的并列关系。 */
+      relation: "initial" | "append" | "parallel";
+      /** 仅在比照版本也可读时给出对应清单编号。 */
+      comparedTo?: string;
     }
 );
 
@@ -70,15 +101,33 @@ function row(value: unknown): Row {
   if (!grantID(readGrant)) return invalid();
   if (state === "unavailable" && Object.keys(value).length === 6)
     return { id, jobId, number, submitted, state, readGrant };
+  const { relation, comparedTo } = value;
   if (
     state === "available" &&
-    Object.keys(value).length === 8 &&
+    (relation === "initial" ||
+      relation === "append" ||
+      relation === "parallel") &&
+    (comparedTo === undefined ||
+      (relation !== "initial" && digest(comparedTo))) &&
+    Object.keys(value).length === (comparedTo ? 11 : 10) &&
     nonempty(title) &&
     count(messages) &&
     messages > 0 &&
     messages <= 4096
   )
-    return { id, jobId, number, submitted, state, title, messages, readGrant };
+    return {
+      id,
+      jobId,
+      number,
+      submitted,
+      state,
+      title,
+      messages,
+      readGrant,
+      ref: reference(value.ref),
+      relation,
+      ...(comparedTo ? { comparedTo } : {}),
+    };
   return invalid();
 }
 
@@ -87,7 +136,24 @@ export function catalog(value: unknown): Catalog {
   if (!record(value) || !Array.isArray(value.rows) || !count(value.isolated))
     return invalid();
   const rows = value.rows.map(row);
-  if (new Set(rows.map((r) => r.id)).size !== rows.length) return invalid();
+  const index = new Map(rows.map((r) => [r.id, r]));
+  if (index.size !== rows.length) return invalid();
+  const versions = new Set<string>();
+  for (const r of rows) {
+    if (r.state !== "available") continue;
+    const key = r.ref.id + r.ref.version;
+    if (versions.has(key)) return invalid();
+    versions.add(key);
+    if (r.comparedTo) {
+      const other = index.get(r.comparedTo);
+      if (
+        other?.state !== "available" ||
+        other.id === r.id ||
+        !sameConversation(other.ref, r.ref)
+      )
+        return invalid();
+    }
+  }
   return { rows, isolated: value.isolated };
 }
 
@@ -199,6 +265,41 @@ function checkedBranch(value: unknown, messages: Message[], source: string) {
   return choice;
 }
 
+function mark(v: unknown) {
+  if (!record(v) || Object.keys(v).length !== 2 || !digest(v.version))
+    return invalid();
+  const { change, version } = v;
+  if (
+    change !== "original" &&
+    change !== "same" &&
+    change !== "revised" &&
+    change !== "added" &&
+    change !== "moved"
+  )
+    return invalid();
+  return { change, version } as const;
+}
+
+// 消息标记与消息清单一一对齐。追加必须先有完整旧段，后有新增段。
+function evidence(value: unknown, count: number, relation: string) {
+  if (!Array.isArray(value) || value.length !== count) return invalid();
+  const marks = value.map(mark);
+  if (
+    new Set(marks.map((m) => m.version)).size !== count ||
+    marks.some((m) => (relation === "initial") !== (m.change === "original"))
+  )
+    return invalid();
+  if (relation === "append") {
+    const start = marks.findIndex((m) => m.change === "added");
+    if (
+      start < 1 ||
+      marks.some((m, i) => m.change !== (i < start ? "same" : "added"))
+    )
+      return invalid();
+  }
+  return marks;
+}
+
 /** 详情必须对应已获阅读许可的选择编号，原文位置只作展示，不生成文件或外站链接。 */
 export function original(value: unknown, selected: Row) {
   if (
@@ -209,8 +310,11 @@ export function original(value: unknown, selected: Row) {
     !record(value.input)
   )
     return invalid();
-  const { id, version, source, collection } = value.ref;
+  const ref = reference(value.ref);
+  const { id, version, source, collection } = ref;
   const scope = sourceScope(source, collection);
+  const relation = selected.relation;
+  const file = relation === "initial" ? "对话.md" : "V" + version + ".md";
   const { title, key, location, created, projectName, projectKey } =
     value.input;
   if (
@@ -219,10 +323,10 @@ export function original(value: unknown, selected: Row) {
       (!nonempty(projectName) || !nonempty(projectKey))) ||
     value.input.source !== source ||
     value.input.collection !== collection ||
-    typeof id !== "string" ||
-    !/^C[0-9a-f]{64}$/u.test(id) ||
-    !digest(version) ||
-    value.path !== scope.source + "/" + id + "/对话.md" ||
+    !sameConversation(ref, selected.ref) ||
+    selected.ref.version !== version ||
+    value.relation !== relation ||
+    value.path !== source + "/" + id + "/" + file ||
     title !== selected.title ||
     !nonempty(key) ||
     !nonempty(location) ||
@@ -234,9 +338,12 @@ export function original(value: unknown, selected: Row) {
     message(v, index + 1),
   );
   const branch = checkedBranch(value.input.branch, messages, scope.source);
+  if (branch && relation === "append") return invalid();
   return {
     id: selected.id,
-    ref: { id, version, ...scope },
+    ref,
+    relation,
+    marks: evidence(value.marks, selected.messages, relation),
     input: {
       key,
       ...scope,

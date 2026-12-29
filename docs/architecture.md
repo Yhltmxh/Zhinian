@@ -221,7 +221,7 @@ HTTP 路径统一以 `/api` 开头，下表省略此前缀和会话认证信息�
 | `POST /imports/preview` | 以 `grant, collection` 核对尚有效的导出清单，不重传。条目只含选择信息，已知版本、同批副本、未知结构、缺少关系、不支持、损坏、跳过文件分别统计 |
 | `POST /imports/examples` | 只提交临时接收决定。返回 `id, expires, options, duplicates, invalid`，不返回消息正文 |
 | `POST /imports` | 永久保存决定另含 `previewId, selected`。只接受后台清单内的版本编号，签收后返回 `202` 和任务视图 |
-| `GET /archive`、`GET /archive/{id}` | 先列可选择的本机编号。按当前阅读许可展示标题和消息数、取回当时原话及阅读版相对位置，详情返回同一清单编号供核对 |
+| `GET /archive`、`GET /archive/{id}` | 先列可选择的本机编号。获准后列标题、消息数、`ref` 和 `relation`（首份、追加或并列），比照版也可读时才列其编号 `comparedTo`。详情返回同一编号、版本、原话、阅读版相对位置及逐条 `marks`（消息版本和变化），不返回私有复用出处 |
 | `POST /permissions/read`、`POST /permissions/revoke` | 阅读决定另含 `selected` 清单编号，撤销另含 `grant`。返回原决定回执及当前修订 |
 
 除文件流外，本机命令只接受 JSON 对象，单条上限 4 KiB，提交归档或阅读清单为 96 KiB，最多 1000 项。无权返回 `403`，选择失效返回 `410`，决定冲突返回 `409`。错误响应只有原因码。

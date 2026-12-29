@@ -37,6 +37,12 @@ type ArchiveRow struct {
 	Title string `json:"title,omitzero"`
 	// Messages 是获准展示的消息条数。
 	Messages int `json:"messages,omitzero"`
+	// Ref 只在获准阅读后返回，用于在同会话的不同版本之间切换。
+	Ref *archive.Ref `json:"ref,omitzero"`
+	// Relation 说明首份、追加或并列，不能据此判断新旧。
+	Relation string `json:"relation,omitzero"`
+	// ComparedTo 仅在比照版也可读时给出清单编号。
+	ComparedTo string `json:"comparedTo,omitzero"`
 }
 
 // Catalog 按最近签收顺序列出原文版本，原样重导不重复展示。
@@ -116,6 +122,8 @@ func (a *App) Archives(ctx context.Context) (Catalog, error) {
 		return Catalog{}, err
 	}
 	result := Catalog{Isolated: count}
+	readable := make(map[archive.Ref]string)
+	descriptions := make(map[string]archive.Description)
 	for _, e := range index {
 		row := e.row
 		row.ReadGrant = before.ReadGrant(e.ref.Source, e.ref.Collection, e.ref.Scope())
@@ -123,10 +131,12 @@ func (a *App) Archives(ctx context.Context) (Catalog, error) {
 			result.Rows = append(result.Rows, row)
 			continue
 		}
-		detail, err := a.archive.Read(ctx, e.ref)
+		detail, err := a.archive.Describe(ctx, e.ref)
 		switch {
 		case err == nil:
-			row.State, row.Title, row.Messages = "available", detail.Input.Title, len(detail.Input.Messages)
+			row.State, row.Title, row.Messages = "available", detail.Title, detail.Messages
+			row.Ref, row.Relation = &e.ref, detail.Relation
+			readable[e.ref], descriptions[row.ID] = row.ID, detail
 		case ctx.Err() != nil:
 			return Catalog{}, ctx.Err()
 		case errors.Is(err, policy.ErrDenied):
@@ -137,6 +147,12 @@ func (a *App) Archives(ctx context.Context) (Catalog, error) {
 			row.State = "unavailable"
 		}
 		result.Rows = append(result.Rows, row)
+	}
+	// 仅在两份原文都可核实且有当前读权时，才把比照关系交给清单。
+	for i, row := range result.Rows {
+		if row.State == "available" {
+			result.Rows[i].ComparedTo = descriptions[row.ID].ComparedID(readable)
+		}
 	}
 	slices.SortFunc(result.Rows, func(x, y ArchiveRow) int {
 		return cmp.Or(y.Submitted.Compare(x.Submitted), cmp.Compare(x.JobID, y.JobID), cmp.Compare(x.Number, y.Number))

@@ -12,18 +12,20 @@ const locked = {
   submitted: "2026-12-20T09:34:56Z",
   state: "locked",
 };
-const opened = {
-  ...locked,
-  state: "available",
-  readGrant: "G" + "c".repeat(64),
-  title: "合成资料",
-  messages: 2,
-};
 const ref = {
   source: "example",
   collection: "sample",
   id: "C" + "b".repeat(64),
   version: "d".repeat(64),
+};
+const opened = {
+  ref,
+  relation: "initial",
+  ...locked,
+  state: "available",
+  readGrant: "G" + "c".repeat(64),
+  title: "合成资料",
+  messages: 2,
 };
 const first = {
   key: "1",
@@ -49,7 +51,19 @@ const input = {
   key: "合成键",
   messages: [first, next],
 };
-const data = { id, ref, input, path: "example/" + ref.id + "/对话.md" };
+const initial = (messages) =>
+  messages.map((m) => ({
+    version: m.position.toString().repeat(64),
+    change: "original",
+  }));
+const data = {
+  id,
+  ref,
+  input,
+  relation: "initial",
+  marks: initial(input.messages),
+  path: "example/" + ref.id + "/对话.md",
+};
 
 test("未读清单不含敏感字段，异常记录与可读会话分开", () => {
   for (const row of [
@@ -116,7 +130,9 @@ test("ChatGPT 的项目和会话开始时间属于已授权原文，集合与路
     },
     path: "chatgpt/" + ref.id + "/对话.md",
   };
-  assert.deepEqual(original(chat, opened), chat);
+  const selected = { ...opened, ref: chat.ref };
+  assert.deepEqual(original(chat, selected), chat);
+  assert.throws(() => original(chat, opened), /格式/);
   for (const extra of [
     { projectKey: "" },
     { projectName: " " },
@@ -124,11 +140,11 @@ test("ChatGPT 的项目和会话开始时间属于已授权原文，集合与路
     { collection: "set-1" },
   ]) {
     assert.throws(
-      () => original({ ...chat, input: { ...chat.input, ...extra } }, opened),
+      () => original({ ...chat, input: { ...chat.input, ...extra } }, selected),
       /格式/,
     );
   }
-  assert.throws(() => original({ ...chat, path: data.path }, opened), /格式/);
+  assert.throws(() => original({ ...chat, path: data.path }, selected), /格式/);
 });
 
 test("分叉只能沿父消息回溯，不能把互斥的选项合在一起", () => {
@@ -143,12 +159,13 @@ test("分叉只能沿父消息回溯，不能把互斥的选项合在一起", ()
   const read = (source) =>
     original(
       {
-        id,
+        ...data,
         ref: { ...ref, ...chat },
+        marks: initial(source.messages),
         input: source,
         path: "chatgpt/" + ref.id + "/对话.md",
       },
-      { ...opened, messages: source.messages.length },
+      { ...opened, ref: { ...ref, ...chat }, messages: source.messages.length },
     ).input;
   const saved = read(tree);
   assert.deepEqual(saved, tree);
@@ -190,7 +207,7 @@ test("缺口处的已知末条只供核对，不能替换可核实的路径", ()
         ref: { ...ref, ...chat },
         input: { ...input, ...chat, branch },
       },
-      opened,
+      { ...opened, ref: { ...ref, ...chat } },
     ).input.branch;
   const partial = { tip: "", declared: "2", gaps };
   assert.deepEqual(read(partial), partial);
@@ -209,4 +226,53 @@ test("缺口处的已知末条只供核对，不能替换可核实的路径", ()
   ]) {
     assert.throws(() => read({ ...partial, ...changes }), /格式/);
   }
+});
+
+test("增量能直接定位原话，只有同会话的可读条目可用作比照", () => {
+  const later = {
+    ...opened,
+    id: "5".repeat(64),
+    ref: { ...ref, version: "6".repeat(64) },
+    relation: "append",
+    comparedTo: opened.id,
+  };
+  const catalogOf = (rows) => catalog({ rows, isolated: 0 }).rows;
+  assert.deepEqual(catalogOf([later, opened]), [later, opened]);
+  const { comparedTo, ...independent } = later;
+  assert.deepEqual(catalogOf([independent, locked]), [independent, locked]);
+  for (const rows of [
+    [later, locked],
+    [later],
+    [later, { ...opened, ref: { ...ref, id: "C" + "f".repeat(64) } }],
+    [later, { ...opened, ref: later.ref }],
+    [{ ...independent, relation: "maybe" }],
+    [{ ...locked, ref }],
+    [{ ...opened, comparedTo: later.id }, independent],
+  ])
+    assert.throws(() => catalogOf(rows), /格式/);
+  const same = { ...data.marks[0], change: "same" };
+  const added = { ...data.marks[1], change: "added" };
+  const detail = {
+    ...data,
+    id: later.id,
+    ref: later.ref,
+    relation: "append",
+    marks: [same, added],
+    path: "example/" + ref.id + "/V" + later.ref.version + ".md",
+  };
+  assert.deepEqual(original(detail, later), detail);
+  for (const changes of [
+    { ref },
+    { path: data.path },
+    { path: "example/" + ref.id + "/V" + ref.version + ".md" },
+    { marks: [] },
+    { marks: [same, { ...added, change: "revised" }] },
+    { marks: [same, { ...added, version: "changed" }] },
+    { marks: [same, { ...added, version: same.version }] },
+    { marks: [added, same] },
+    { marks: [same, { ...added, from: ref.version }] },
+    { relation: "parallel" },
+    { marks: initial(input.messages) },
+  ])
+    assert.throws(() => original({ ...detail, ...changes }, later), /格式/);
 });
