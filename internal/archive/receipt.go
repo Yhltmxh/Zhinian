@@ -23,7 +23,7 @@ type confirmation struct {
 	CompletedBy string `json:"completedBy"`
 }
 
-// Confirmed 只回答这次签收是否已经完成归档映射，不触碰资料库或返回原文。
+// Confirmed 核对这次签收的文件回执，必要时只补齐私有归档映射，不触碰资料库或返回原文。
 // 已有其他决定的归档不能代替当前任务的进度。未确认不代表文件一定不存在。
 func (a *Archive) Confirmed(ctx context.Context, r SaveRequest) (bool, error) {
 	if !a.policy.BoundTo(a.data) {
@@ -41,6 +41,9 @@ func (a *Archive) Confirmed(ctx context.Context, r SaveRequest) (bool, error) {
 	if err != nil || json.Unmarshal(s.Body, &c) != nil || c.Schema != 1 || c.Ref.ID != ref.ID {
 		return false, ErrUnverified
 	}
+	if c.CompletedBy == "" && s.Revision == 1 && c.Ref == ref && c.Write.Root == r.Root {
+		return a.completeReceipt(ctx, r, c)
+	}
 	if c.CompletedBy != r.Grant {
 		return false, nil
 	}
@@ -51,6 +54,50 @@ func (a *Archive) Confirmed(ctx context.Context, r SaveRequest) (bool, error) {
 	if s.Revision != 2 || c.Ref != ref || c.Write.Operation != ref.operation() || c.Write.Path != ref.path() ||
 		c.Write.Root != r.Root || c.Write.Record != ref.Scope() || !hashID.MatchString(c.File.Identity) || !a.data.MatchesPublication(c.Write, c.File, markdown(r.Input, ref)) {
 		return false, ErrUnverified
+	}
+	return true, nil
+}
+
+// 文件已确认、映射尚未更新时，只能按文件回执的原决定补记。撤销不抹去已发生的交接，
+// 也不能据旧许可查看资料库、暂存文件或发起一次新的发布。
+func (a *Archive) completeReceipt(ctx context.Context, r SaveRequest, c confirmation) (bool, error) {
+	ref := c.Ref
+	if c.Write.Operation != ref.operation() || c.Write.Path != ref.path() || c.Write.Record != ref.Scope() || c.File != (local.Baseline{}) {
+		return false, ErrUnverified
+	}
+	body := markdown(r.Input, ref)
+	base, grant, err := a.data.Publication(c.Write, body)
+	if err != nil {
+		return false, ErrUnverified
+	}
+	if grant == "" || grant != r.Grant {
+		return false, nil
+	}
+	exists, err := a.policy.RecordedStore(ctx, ref.store(grant, r.Input.Location))
+	if err != nil || !exists {
+		return false, err
+	}
+
+	lock := a.data.CommitLock()
+	lock.Lock()
+	defer lock.Unlock()
+	current, err := a.load(ref)
+	if err != nil || current.Write != c.Write || !hashID.MatchString(base.Identity) {
+		return false, ErrUnverified
+	}
+	if current.CompletedBy != "" {
+		return current.CompletedBy == grant, nil
+	}
+	verified, original, err := a.data.Publication(current.Write, body)
+	if err != nil || verified != base || original != grant {
+		return false, ErrUnverified
+	}
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	current.File, current.CompletedBy = base, grant
+	if err := a.persist(current, 1); err != nil {
+		return false, err
 	}
 	return true, nil
 }

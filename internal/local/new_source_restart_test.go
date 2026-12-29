@@ -113,7 +113,7 @@ func TestNewSourceKillAndRepair(t *testing.T) {
 			if err := s.StageNew(w, originalText); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := s.PublishNew(w, originalText); err != nil {
+			if _, err := s.PublishNew(w, originalText, "G1"); err != nil {
 				t.Fatal(err)
 			}
 			assertText(t, file, originalText)

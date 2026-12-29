@@ -252,7 +252,7 @@ func TestRecoveryOfEvidence(t *testing.T) {
 						unlock()
 						t.Fatal(err)
 					}
-					_, err = s.PublishNew(e.Write, body)
+					_, err = s.PublishNew(e.Write, body, r.Grant)
 					unlock()
 					if err != nil {
 						t.Fatal(err)
@@ -440,21 +440,98 @@ func TestConfirmationOnlyForOriginalDecision(t *testing.T) {
 	}
 }
 
-func TestConfirmationRequiresCorrectDigest(t *testing.T) {
-	a := openArchive(t, t.TempDir())
-	r := request(t, a, exampleInput(), "1")
+// 真实发布至文件回执，特意停在归档映射更新前。
+func beforeMapping(t *testing.T, a *Archive, r SaveRequest) evidence {
+	t.Helper()
+	ctx := t.Context()
 	ref := mustRef(t, r.Input)
-	e, err := a.reserve(t.Context(), r, ref)
+	e, err := a.reserve(ctx, r, ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := ref.store(r.Grant, r.Input.Location)
+	body := markdown(e.Input, ref)
+	if err := a.stage(ctx, e, want, body); err != nil {
+		t.Fatal(err)
+	}
+	unlock, err := a.acquire(ctx, want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	s, err := a.destination(r.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.File, err = s.PublishNew(e.Write, body, r.Grant)
 	if err != nil {
 		t.Fatal(err)
 	}
 	e.CompletedBy = r.Grant
-	e.File = local.Baseline{Identity: strings.Repeat("e", 64), Digest: strings.Repeat("b", 64)}
-	if err := a.persist(e, 1); err != nil {
+	return e
+}
+
+func TestConfirmAfterFileReceipt(t *testing.T) {
+	dir := t.TempDir()
+	ctx := t.Context()
+	var r SaveRequest
+	var published evidence
+	t.Run("文件回执已落盘", func(t *testing.T) {
+		a := openArchive(t, dir)
+		r = request(t, a, exampleInput(), "1")
+		published = beforeMapping(t, a, r)
+	})
+	a := openArchive(t, dir)
+	rescind(t, a, r.Grant, "2")
+	other := request(t, a, r.Input, "3")
+	if ok, err := a.Confirmed(ctx, other); err != nil || ok {
+		t.Fatal("其他决定冒领了已发布的文件", err)
+	}
+	path := filepath.Join(dir, "sources", published.Write.Path)
+	if err := os.WriteFile(path, []byte("我的批注"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := a.Confirmed(t.Context(), r); !errors.Is(err, ErrUnverified) || got {
-		t.Fatal("错误的文件摘要被当成已归档", err)
+	for range 2 {
+		if ok, err := a.Confirmed(ctx, r); err != nil || !ok {
+			t.Fatal("不能用原决定补齐归档映射", err)
+		}
+	}
+	if _, err := a.Read(ctx, published.Ref); !errors.Is(err, policy.ErrDenied) {
+		t.Fatal("补记不能带来阅读许可")
+	}
+	permit(t, a, policy.Read, published.Ref, "4")
+	if got, err := a.Read(ctx, published.Ref); err != nil || got.Ref != published.Ref {
+		t.Fatal("补记后仍不可读", err)
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != "我的批注" {
+		t.Fatal("补记时错误重写原文", err)
+	}
+}
+
+func TestConfirmationRequiresCorrectDigest(t *testing.T) {
+	for _, change := range []string{"none", "digest", "identity"} {
+		t.Run(change, func(t *testing.T) {
+			a := openArchive(t, t.TempDir())
+			r := request(t, a, exampleInput(), "1")
+			e := beforeMapping(t, a, r)
+			switch change {
+			case "digest":
+				e.File.Digest = strings.Repeat("b", 64)
+			case "identity":
+				e.File.Identity = strings.Repeat("e", 64)
+			}
+			if err := a.persist(e, 1); err != nil {
+				t.Fatal(err)
+			}
+			got, err := a.Confirmed(t.Context(), r)
+			if change == "none" {
+				if err != nil || !got {
+					t.Fatal("真实基线被拒绝", err)
+				}
+			} else if !errors.Is(err, ErrUnverified) || got {
+				t.Fatal("错误的文件基线被当成已归档", err)
+			}
+		})
 	}
 }
 

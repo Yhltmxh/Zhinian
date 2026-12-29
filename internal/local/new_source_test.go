@@ -38,7 +38,7 @@ func TestNewSourcePublishedOnce(t *testing.T) {
 	t.Run("只登记意图并暂存", func(t *testing.T) {
 		s, write := openForWrite(t, dir)
 		w = write
-		if _, err := s.PublishNew(w, originalText); err == nil {
+		if _, err := s.PublishNew(w, originalText, "G1"); err == nil {
 			t.Fatal("没有意图就新建了文件")
 		}
 		if err := s.StageNew(w, originalText); err != nil {
@@ -60,7 +60,7 @@ func TestNewSourcePublishedOnce(t *testing.T) {
 		if err := s.StageNew(w, originalText); err != nil {
 			t.Fatal(err)
 		}
-		b, err := s.PublishNew(w, originalText)
+		b, err := s.PublishNew(w, originalText, "G1")
 		if err != nil || len(b.Identity) != 64 || b.Digest != digest(originalText) {
 			t.Fatal("未取得发布基线", err)
 		}
@@ -74,8 +74,11 @@ func TestNewSourcePublishedOnce(t *testing.T) {
 	if err := s.StageNew(w, originalText); err != nil {
 		t.Fatal(err)
 	}
-	if again, err := s.PublishNew(w, originalText); err != nil || again != first {
+	if again, err := s.PublishNew(w, originalText, "G2"); err != nil || again != first {
 		t.Fatal("重复写入或未取得同一回执", err)
+	}
+	if base, grant, err := s.data.Publication(w, originalText); err != nil || grant != "G1" || base != first {
+		t.Fatal("重放改变了实际决定", err)
 	}
 	if err := os.Remove(target); err != nil {
 		t.Fatal(err)
@@ -83,7 +86,7 @@ func TestNewSourcePublishedOnce(t *testing.T) {
 	if err := s.StageNew(w, originalText); !errors.Is(err, ErrSourceConflict) {
 		t.Fatal("已发布后删除的文件又被当成半成品", err)
 	}
-	if _, err := s.PublishNew(w, originalText); !errors.Is(err, ErrSourceConflict) {
+	if _, err := s.PublishNew(w, originalText, "G1"); !errors.Is(err, ErrSourceConflict) {
 		t.Fatal("用户删除后自动补写", err)
 	}
 	if _, err := os.Stat(target); !errors.Is(err, os.ErrNotExist) {
@@ -151,7 +154,7 @@ func TestNewSourceRejectsChange(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if _, err := s.PublishNew(w, originalText); !errors.Is(err, ErrSourceConflict) {
+			if _, err := s.PublishNew(w, originalText, "G1"); !errors.Is(err, ErrSourceConflict) {
 				t.Fatal("没有识别现场冲突", err)
 			}
 			if err := s.StageNew(w, originalText); !errors.Is(err, ErrSourceConflict) {
@@ -195,11 +198,11 @@ func TestNewSourceScope(t *testing.T) {
 		if err := s.StageNew(other, originalText); err == nil {
 			t.Fatal("按原意图改参暂存")
 		}
-		if _, err := s.PublishNew(other, originalText); err == nil {
+		if _, err := s.PublishNew(other, originalText, "G1"); err == nil {
 			t.Fatal("按原意图改参发布")
 		}
 	}
-	if _, err := s.PublishNew(w, []byte("另一份")); err == nil {
+	if _, err := s.PublishNew(w, []byte("另一份"), "G1"); err == nil {
 		t.Fatal("内容与当初不一致")
 	}
 }

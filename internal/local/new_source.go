@@ -56,6 +56,8 @@ type creation struct {
 	File string `json:"file"`
 	// Done 只在复读目标并核对暂存已消失后置为真。
 	Done bool `json:"done"`
+	// Decision 绑定复读发布现场时使用的决定，重放不得换成另一个决定。
+	Decision string `json:"decision,omitzero"`
 }
 
 func (c creation) baseline() Baseline { return Baseline{Identity: c.File, Digest: c.Digest} }
@@ -80,6 +82,18 @@ func (s *Sources) creation(w SourceWrite, body []byte) (creation, error) {
 	return s.data.readCreation(w, body)
 }
 
+// Publication 只复核私有回执，不打开资料库。空决定表示尚无完整回执，不能据此重写目标。
+func (d *Data) Publication(w SourceWrite, body []byte) (Baseline, string, error) {
+	c, err := d.readCreation(w, body)
+	if errors.Is(err, os.ErrNotExist) || err == nil && !c.Done {
+		return Baseline{}, "", nil
+	}
+	if err != nil {
+		return Baseline{}, "", err
+	}
+	return c.baseline(), c.Decision, nil
+}
+
 // MatchesPublication 仅核对已登记的发布回执和业务基线，不打开用户文件。
 // 改名或删除阅读版不影响曾经完成的事实，缺失或矛盾的回执不能据此补写。
 func (d *Data) MatchesPublication(w SourceWrite, baseline Baseline, body []byte) bool {
@@ -97,6 +111,9 @@ func (d *Data) readCreation(w SourceWrite, body []byte) (creation, error) {
 	if json.Unmarshal(snap.Body, &saved, json.RejectUnknownMembers(true)) != nil ||
 		saved.Create != w || saved.Schema != c.Schema || saved.Digest != c.Digest || saved.Size != c.Size {
 		return creation{}, ErrSourceConflict
+	}
+	if saved.Done && !allowedName(saved.Decision) || !saved.Done && saved.Decision != "" {
+		return creation{}, ErrDamaged
 	}
 	switch snap.Revision {
 	case 1:
@@ -150,7 +167,7 @@ func (s *Sources) StageNew(w SourceWrite, body []byte) (err error) {
 		return err
 	}
 	if c.File != "" {
-		_, err = s.finish(c, false)
+		_, err = s.finish(c, "")
 		return err
 	}
 	dir, id, err := s.folder(w, c.Folder == "")
@@ -195,7 +212,10 @@ func (s *Sources) StageNew(w SourceWrite, body []byte) (err error) {
 
 // PublishNew 只在归档方重核授权、取消及版本后调用。不得替换已存在的文件。
 // 返回错误时重读意图与现场，不能据错误码判定目标没有发布。
-func (s *Sources) PublishNew(w SourceWrite, body []byte) (Baseline, error) {
+func (s *Sources) PublishNew(w SourceWrite, body []byte, decision string) (Baseline, error) {
+	if !allowedName(decision) {
+		return Baseline{}, errUnsafe
+	}
 	c, err := s.creation(w, body)
 	if err != nil {
 		return Baseline{}, err
@@ -203,11 +223,11 @@ func (s *Sources) PublishNew(w SourceWrite, body []byte) (Baseline, error) {
 	if c.File == "" {
 		return Baseline{}, ErrDamaged
 	}
-	return s.finish(c, true)
+	return s.finish(c, decision)
 }
 
 // finish 在暂存复核与实际发布时执行同一套核对。已改名但尚未落回执的操作只补记录。
-func (s *Sources) finish(c creation, publish bool) (b Baseline, err error) {
+func (s *Sources) finish(c creation, decision string) (b Baseline, err error) {
 	dir, id, err := s.folder(c.Create, false)
 	if err != nil {
 		return b, errors.Join(ErrSourceConflict, err)
@@ -218,7 +238,7 @@ func (s *Sources) finish(c creation, publish bool) (b Baseline, err error) {
 	}
 	name := path.Base(c.Create.Path)
 	if c.Done {
-		return s.confirm(c, dir, name, false)
+		return s.confirm(c, dir, name, "")
 	}
 	area, err := s.data.area("staging", false)
 	if err != nil {
@@ -230,7 +250,7 @@ func (s *Sources) finish(c creation, publish bool) (b Baseline, err error) {
 		if missing(area, c.Temp) != nil {
 			return b, ErrSourceConflict
 		}
-		return s.confirm(c, dir, name, publish)
+		return s.confirm(c, dir, name, decision)
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return b, err
 	}
@@ -239,7 +259,7 @@ func (s *Sources) finish(c creation, publish bool) (b Baseline, err error) {
 	if err != nil || ready != c.baseline() {
 		return b, errors.Join(ErrSourceConflict, err)
 	}
-	if !publish {
+	if decision == "" {
 		return b, nil
 	}
 	if err := s.verify(); err != nil {
@@ -254,11 +274,11 @@ func (s *Sources) finish(c creation, publish bool) (b Baseline, err error) {
 	if err := errors.Join(syncDirectory(dir), syncDirectory(area), missing(area, c.Temp)); err != nil {
 		return b, err
 	}
-	return s.confirm(c, dir, name, true)
+	return s.confirm(c, dir, name, decision)
 }
 
 // 写回执前再次从库根进入，确保同名目录没有被交换，且目标就是当时核准的暂存文件。
-func (s *Sources) confirm(c creation, dir *os.Root, name string, record bool) (Baseline, error) {
+func (s *Sources) confirm(c creation, dir *os.Root, name, decision string) (Baseline, error) {
 	target, err := proofOf(dir, name, c.Size, false)
 	if err != nil || target != c.baseline() {
 		return Baseline{}, errors.Join(ErrSourceConflict, err)
@@ -273,8 +293,9 @@ func (s *Sources) confirm(c creation, dir *os.Root, name string, record bool) (B
 	if id != c.Folder {
 		return Baseline{}, ErrSourceConflict
 	}
-	if record {
+	if decision != "" {
 		c.Done = true
+		c.Decision = decision
 		if err := s.saveCreation(c, 2); err != nil {
 			return Baseline{}, err
 		}

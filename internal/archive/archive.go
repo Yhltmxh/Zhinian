@@ -92,7 +92,7 @@ func (r Ref) operation() string { return "O" + fingerprint([]byte("first-source\
 
 func (r Ref) path() string { return r.Source + "/" + r.ID + "/对话.md" }
 
-// 读取证据须已持有对应的存储或阅读许可。只有完全不存在才允许首次保存。
+// 业务读取须有当前存储或阅读许可。中断后对账仅核对原决定与回执，不能向调用者返回证据。
 func (a *Archive) load(ref Ref) (evidence, error) {
 	s, err := a.data.ReadSnapshot("archive", ref.ID)
 	if errors.Is(err, os.ErrNotExist) {
@@ -260,7 +260,7 @@ func (a *Archive) publish(ctx context.Context, e evidence, want policy.Access, b
 	if err := ctx.Err(); err != nil {
 		return Result{}, err
 	}
-	current.File, err = s.PublishNew(e.Write, body)
+	current.File, err = s.PublishNew(e.Write, body, want.Grant)
 	if err != nil {
 		return Result{}, fileError(err)
 	}
