@@ -94,11 +94,11 @@ func (d *Data) Publication(w SourceWrite, body []byte) (Baseline, string, error)
 	return c.baseline(), c.Decision, nil
 }
 
-// MatchesPublication 仅核对已登记的发布回执和业务基线，不打开用户文件。
+// MatchesPublication 仅核对已登记的发布回执、完成决定和业务基线，不打开用户文件。
 // 改名或删除阅读版不影响曾经完成的事实，缺失或矛盾的回执不能据此补写。
-func (d *Data) MatchesPublication(w SourceWrite, baseline Baseline, body []byte) bool {
+func (d *Data) MatchesPublication(w SourceWrite, baseline Baseline, decision string, body []byte) bool {
 	c, err := d.readCreation(w, body)
-	return err == nil && c.Done && c.baseline() == baseline
+	return err == nil && c.Done && c.Decision == decision && c.baseline() == baseline
 }
 
 func (d *Data) readCreation(w SourceWrite, body []byte) (creation, error) {

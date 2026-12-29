@@ -116,7 +116,7 @@ func (a *Archive) load(ref Ref) (evidence, error) {
 			return evidence{}, ErrUnverified
 		}
 	case 2:
-		if !grantID.MatchString(e.CompletedBy) || !hashID.MatchString(e.File.Identity) || !a.data.MatchesPublication(w, e.File, markdown(e.Input, actual)) {
+		if !grantID.MatchString(e.CompletedBy) || !hashID.MatchString(e.File.Identity) || !a.data.MatchesPublication(w, e.File, e.CompletedBy, markdown(e.Input, actual)) {
 			return evidence{}, ErrUnverified
 		}
 	default:
@@ -190,6 +190,10 @@ func (a *Archive) reserve(ctx context.Context, r SaveRequest, ref Ref) (evidence
 	if err == nil && e.Write.Root != r.Root {
 		return evidence{}, ErrConflict
 	}
+	if err == nil && e.CompletedBy == "" {
+		// 另一批可能先于原任务恢复。即使本次有新许可，也只按已登记的决定补映射。
+		err = a.recordPublished(ctx, &e, markdown(e.Input, ref))
+	}
 	return e, err
 }
 
@@ -260,15 +264,14 @@ func (a *Archive) publish(ctx context.Context, e evidence, want policy.Access, b
 	if err := ctx.Err(); err != nil {
 		return Result{}, err
 	}
-	current.File, err = s.PublishNew(e.Write, body, want.Grant)
+	_, err = s.PublishNew(e.Write, body, want.Grant)
 	if err != nil {
 		return Result{}, fileError(err)
 	}
-	current.CompletedBy = want.Grant
-	if err := a.persist(current, 1); err != nil {
-		return Result{}, err
+	if err := a.recordPublished(ctx, &current, body); err != nil || current.CompletedBy == "" {
+		return Result{}, ErrUnverified
 	}
-	return Result{Ref: e.Ref}, nil
+	return Result{Ref: e.Ref, Reused: current.CompletedBy != want.Grant}, nil
 }
 
 // Read 在核对当前读权后取得指定的原文证据，不修改任何文件。

@@ -52,7 +52,7 @@ func (a *Archive) Confirmed(ctx context.Context, r SaveRequest) (bool, error) {
 		return false, err
 	}
 	if s.Revision != 2 || c.Ref != ref || c.Write.Operation != ref.operation() || c.Write.Path != ref.path() ||
-		c.Write.Root != r.Root || c.Write.Record != ref.Scope() || !hashID.MatchString(c.File.Identity) || !a.data.MatchesPublication(c.Write, c.File, markdown(r.Input, ref)) {
+		c.Write.Root != r.Root || c.Write.Record != ref.Scope() || !hashID.MatchString(c.File.Identity) || !a.data.MatchesPublication(c.Write, c.File, c.CompletedBy, markdown(r.Input, ref)) {
 		return false, ErrUnverified
 	}
 	return true, nil
@@ -88,8 +88,7 @@ func (a *Archive) completeReceipt(ctx context.Context, r SaveRequest, c confirma
 	if current.CompletedBy != "" {
 		return current.CompletedBy == grant, nil
 	}
-	verified, original, err := a.data.Publication(current.Write, body)
-	if err != nil || verified != base || original != grant {
+	if !a.data.MatchesPublication(current.Write, base, grant, body) {
 		return false, ErrUnverified
 	}
 	if err := ctx.Err(); err != nil {
@@ -100,4 +99,24 @@ func (a *Archive) completeReceipt(ctx context.Context, r SaveRequest, c confirma
 		return false, err
 	}
 	return true, nil
+}
+
+// 在已核对的提交锁内登记实际文件决定。即使当前操作者已换批，也不能把先前
+// 已成功发布的文件算作本次新建。暂无回执时保持未完成，交给持有当前许可的执行者。
+func (a *Archive) recordPublished(ctx context.Context, e *evidence, body []byte) error {
+	base, grant, err := a.data.Publication(e.Write, body)
+	if err != nil {
+		return ErrUnverified
+	}
+	if grant == "" {
+		return nil
+	}
+	if !grantID.MatchString(grant) || !hashID.MatchString(base.Identity) {
+		return ErrUnverified
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	e.File, e.CompletedBy = base, grant
+	return a.persist(*e, 1)
 }

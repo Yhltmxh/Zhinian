@@ -277,8 +277,8 @@ func TestRecoveryOfEvidence(t *testing.T) {
 			}
 			in.Location = "另一批 · 5"
 			r := request(t, a, in, "4")
-			if done, err := a.Save(ctx, r); err != nil || done.Reused {
-				t.Fatal("没有补齐未完成项", err)
+			if done, err := a.Save(ctx, r); err != nil || done.Reused != (step == "published") {
+				t.Fatal("没有区分续写与仅补原决定映射", err)
 			}
 			got, err := a.Read(ctx, ref)
 			if err != nil || got.Input.Location != exampleInput().Location || got.Input.Messages[0].At != in.Messages[0].At {
@@ -553,5 +553,53 @@ func TestConfirmationRequiresPublication(t *testing.T) {
 	}
 	if _, err := a.Save(t.Context(), r); !errors.Is(err, ErrUnverified) {
 		t.Fatal("虚构的映射被重复使用", err)
+	}
+}
+
+func TestOrphanReceiptCannotChangeOwner(t *testing.T) {
+	for _, mode := range []string{"reimport", "edit", "wrong-grant"} {
+		t.Run(mode, func(t *testing.T) {
+			dir := t.TempDir()
+			ctx := t.Context()
+			a := openArchive(t, dir)
+			r := request(t, a, exampleInput(), "1")
+			e := beforeMapping(t, a, r)
+			rescind(t, a, r.Grant, "2")
+			second := request(t, a, r.Input, "3")
+			if mode == "wrong-grant" {
+				e.CompletedBy = second.Grant
+				if err := a.persist(e, 1); err != nil {
+					t.Fatal(err)
+				}
+				if ok, err := a.Confirmed(ctx, second); ok || !errors.Is(err, ErrUnverified) {
+					t.Fatal("基线匹配但发布决定不符", err)
+				}
+				if _, err := a.Save(ctx, second); !errors.Is(err, ErrUnverified) {
+					t.Fatal("错配的映射被复用", err)
+				}
+				return
+			}
+			path := filepath.Join(dir, "sources", e.Write.Path)
+			if mode == "edit" {
+				if err := os.WriteFile(path, []byte("人工批注"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			result, err := a.Save(ctx, second)
+			if err != nil || !result.Reused {
+				t.Fatal("后来的保存决定接管了既有文件", err)
+			}
+			if ok, err := a.Confirmed(ctx, r); !ok || err != nil {
+				t.Fatal("原决定失去回执", err)
+			}
+			if ok, err := a.Confirmed(ctx, second); ok || err != nil {
+				t.Fatal("新决定冒领回执", err)
+			}
+			if mode == "edit" {
+				if got, err := os.ReadFile(path); err != nil || string(got) != "人工批注" {
+					t.Fatal("补记时改动了原文", err)
+				}
+			}
+		})
 	}
 }
