@@ -1,0 +1,85 @@
+package archive
+
+import (
+	"bytes"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func exampleInput() Input {
+	return Input{Source: "example", Collection: "sample", Key: "first", Location: "内置样本 · 1", Title: "一次合成操作", Messages: []Message{
+		{Key: "m1", Position: 1, Role: "user", Text: "前文\n    保留空白  \n", At: "2026-06-01T13:14:00+08:00"},
+		{Key: "m2", Parent: "m1", Position: 2, Role: "assistant", Text: "请检查配置。"},
+	}}
+}
+
+func mustRef(t *testing.T, in Input) Ref {
+	t.Helper()
+	r, err := Identify(in)
+	if err != nil || r.Source != in.Source || r.Collection != in.Collection || len(r.Version) != 64 || !strings.HasPrefix(r.ID, "C") {
+		t.Fatalf("原文标识不可用 %v", err)
+	}
+	return r
+}
+
+func TestIdentifyVersions(t *testing.T) {
+	a := exampleInput()
+	base := mustRef(t, a)
+	a.Location = "另一批 · 2"
+	if got := mustRef(t, a); got != base {
+		t.Fatal("按导出包装重复导入")
+	}
+	a.Key = "other"
+	other := mustRef(t, a)
+	if other.ID == base.ID || other.Version == base.Version {
+		t.Fatal("按标题或内容合并不同会话")
+	}
+	for _, change := range []func(*Input){
+		func(v *Input) { v.Title += "（改名）" },
+		func(v *Input) { v.Messages[0].Text = strings.TrimSpace(v.Messages[0].Text) },
+		func(v *Input) { v.Messages[1].Role = "user" },
+		func(v *Input) { v.Messages[1].At = "2026-06-02T00:00:00Z" },
+	} {
+		b := exampleInput()
+		change(&b)
+		ref := mustRef(t, b)
+		if ref.ID != base.ID || ref.Version == base.Version {
+			t.Fatal("未分开会话和内容身份")
+		}
+	}
+}
+
+func TestInvalidEvidence(t *testing.T) {
+	for _, change := range []func(*Input){
+		func(v *Input) { v.Source = "other" }, func(v *Input) { v.Collection = "" }, func(v *Input) { v.Key = "" }, func(v *Input) { v.Title = " " }, func(v *Input) { v.Location = "" },
+		func(v *Input) { v.Messages = nil }, func(v *Input) { v.Messages[1].Key = "m1" }, func(v *Input) { v.Messages[1].Parent = "missing" },
+		func(v *Input) { v.Messages[0].At = "昨天" }, func(v *Input) { v.Messages[0].Text = " " }, func(v *Input) { v.Messages[1].Role = "USER" },
+		func(v *Input) { v.Messages[1].Position = 1 }, func(v *Input) { v.Messages[1].Text = string([]byte{0xff}) },
+		func(v *Input) { v.Messages[0].Text = strings.Repeat("界", 1<<20) }, func(v *Input) { v.Messages = slices.Repeat(v.Messages, 3000) },
+	} {
+		in := exampleInput()
+		change(&in)
+		if ref, err := Identify(in); err == nil || ref != (Ref{}) {
+			t.Fatal("异常会话获得可被保存的身份")
+		}
+	}
+}
+
+func TestReadableOriginal(t *testing.T) {
+	in := exampleInput()
+	in.Title = "# 标题\n![图](https://outside.invalid/)"
+	in.Key = "../标题"
+	in.Messages[1].Role = "unknown"
+	in.Messages[1].Text = "~~~\n~~~text\n<script>测试</script>\n~~~~~\n![[外部引用]]"
+	r := mustRef(t, in)
+	body := markdown(in, r)
+	for _, text := range []string{"用户", "未知角色", "未提供时间", "2026-06-01T13:14:00+08:00", "m1", "m2", r.ID, "内置样本", in.Messages[0].Text, in.Messages[1].Text} {
+		if !bytes.Contains(body, []byte(text)) {
+			t.Fatalf("阅读版遗漏合成信息 %q", text)
+		}
+	}
+	if strings.Contains(string(body), "\n![图]") || !strings.Contains(string(body), "~~~~~~text\n"+in.Messages[1].Text+"\n~~~~~~\n") {
+		t.Fatal("标题或原话能提前结束纯文本区域")
+	}
+}

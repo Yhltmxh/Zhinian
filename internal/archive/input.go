@@ -1,0 +1,101 @@
+// Package archive 保存获准的对话证据与资料库阅读版，维护两者的版本和定位关系。
+package archive
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json/v2"
+	"errors"
+	"strings"
+	"time"
+	"unicode/utf8"
+)
+
+// ErrInvalid 表示单条会话身份、内容或定位不完整，不应影响同批其他记录。
+var ErrInvalid = errors.New("会话身份、消息或位置无法核实")
+
+// Input 是来源解析后的一条会话。调用者须在处理期间保持内容不变。
+type Input struct {
+	// Source 为已支持的数据源标识。
+	Source string `json:"source"`
+	// Collection 是来源下稳定的本地集合标识。
+	Collection string `json:"collection"`
+	// Key 为来源可核实的会话键，不能由标题、时间或记录位置推测。
+	Key string `json:"key"`
+	// Location 保留此次输入的局部位置，不参加身份判断。
+	Location string `json:"location"`
+	// Title 是当时的标题，不能用来生成文件路径。
+	Title string `json:"title"`
+	// Messages 按来源中可核对的顺序排列。
+	Messages []Message `json:"messages"`
+}
+
+// Message 保存可定位到原话的最小证据。未知时间不补导入时间。
+type Message struct {
+	// Key 是上游消息标识。
+	Key string `json:"key"`
+	// Parent 指向本会话的父消息，起点为空。
+	Parent string `json:"parent"`
+	// Position 是本次会话内从 1 计数的局部位置。
+	Position int `json:"position"`
+	// Role 保留可判明的发言方，不明确时为 unknown。
+	Role string `json:"role"`
+	// Text 按原样保留代码缩进、前后空白和换行。
+	Text string `json:"text"`
+	// At 有值时使用包含时区的 RFC 3339，缺失时为空。
+	At string `json:"at"`
+}
+
+// Ref 只定位特定集合内的一次对话内容，不赋予读取许可。
+type Ref struct {
+	// Source 参与授权核实，禁止在数据源之间合并。
+	Source string `json:"source"`
+	// Collection 用于区分同一来源的多组数据。
+	Collection string `json:"collection"`
+	// ID 是持久会话标识，和标题、输入位置无关。
+	ID string `json:"id"`
+	// Version 是有序消息、角色与元数据的确定性指纹。
+	Version string `json:"version"`
+}
+
+// Identify 分开计算会话身份和版本。只检验输入，不读取磁盘或决定权限。
+func Identify(in Input) (Ref, error) {
+	if in.Source != "example" || in.Collection != "sample" || !label(in.Key) || !label(in.Location) || !label(in.Title) ||
+		len(in.Messages) == 0 || len(in.Messages) > 4096 {
+		return Ref{}, ErrInvalid
+	}
+	seen := make(map[string]bool, len(in.Messages))
+	for i, m := range in.Messages {
+		if m.Position != i+1 || !label(m.Key) || seen[m.Key] || i == 0 && m.Parent != "" || i > 0 && m.Parent != in.Messages[i-1].Key ||
+			speaker(m.Role) == "" || strings.TrimSpace(m.Text) == "" || strings.ContainsRune(m.Text, 0) {
+			return Ref{}, ErrInvalid
+		}
+		if m.At != "" {
+			if _, err := time.Parse(time.RFC3339Nano, m.At); err != nil {
+				return Ref{}, ErrInvalid
+			}
+		}
+		seen[m.Key] = true
+	}
+	identity, err := json.Marshal([]string{"conversation-v1", in.Source, in.Collection, in.Key})
+	if err != nil {
+		return Ref{}, ErrInvalid
+	}
+	// 包装位置变化不产生新版本。按固定结构编码，消息原文和有效元数据逐字参与。
+	in.Location = ""
+	encoded, err := json.Marshal(in)
+	if err != nil || len(encoded) > 2<<20 {
+		return Ref{}, ErrInvalid
+	}
+	return Ref{Source: in.Source, Collection: in.Collection, ID: "C" + fingerprint(identity),
+		Version: fingerprint(append([]byte("evidence-v1\x00"), encoded...))}, nil
+}
+
+func label(s string) bool {
+	return len(s) <= 4096 && utf8.ValidString(s) && !strings.ContainsRune(s, 0) && strings.TrimSpace(s) != ""
+}
+
+func fingerprint(data []byte) string {
+	h := sha256.Sum256(data)
+	return hex.EncodeToString(h[:])
+}
