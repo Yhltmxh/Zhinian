@@ -1,5 +1,6 @@
 /** 只展示已按当前读权取得的归档，核对供用户追溯的原话与位置。 */
 import {
+  grantID,
   sourceInstant,
   count,
   instant,
@@ -7,7 +8,7 @@ import {
   nonempty,
   record,
 } from "../api.ts";
-import { digest, grantID, sourceScope } from "../permissions.ts";
+import { digest, sourceScope } from "../permissions.ts";
 import { jobID } from "../tasks/jobs.ts";
 
 /** 后台清单行，未授权或原文异常时都不能带标题和消息数。 */

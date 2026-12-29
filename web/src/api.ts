@@ -126,6 +126,14 @@ export function requestKey() {
   return crypto.randomUUID().replaceAll("-", "");
 }
 
+/** 许可只接受后台生成的固定格式编号。 */
+export function grantID(v: unknown): v is string {
+  return typeof v === "string" && /^G[0-9a-f]{64}$/u.test(v);
+}
+
+/** 上传前先提示用户缩小范围，实际读入量仍由本机后台核实。 */
+export const maxUploadBytes = 32 << 20;
+
 /** 所有私有请求只发往本站固定路径。body 未传时只读，不自动重发命令。 */
 export async function request(
   path: string,
@@ -145,7 +153,27 @@ export async function request(
     credentials: "omit",
     signal,
   };
-  if (body !== undefined) {
+  if (path === "/api/imports/inspect") {
+    if (
+      !token ||
+      !record(body) ||
+      Object.keys(body).length !== 3 ||
+      !(body.file instanceof Blob) ||
+      !grantID(body.grant) ||
+      !count(body.collection) ||
+      body.collection === 0 ||
+      body.collection > 9999
+    )
+      return invalid();
+    if (body.file.size === 0 || body.file.size > maxUploadBytes)
+      throw new Rejected("请选择非空且不超过 32 MiB 的导出文件。");
+    headers["Content-Type"] = "application/octet-stream";
+    headers["X-Zhinian-Upload"] = body.grant;
+    headers["X-Zhinian-Collection"] = String(body.collection);
+    init.method = "POST";
+    // 正文只发字节，避免 multipart 表单一并传入文件名。
+    init.body = body.file;
+  } else if (body !== undefined) {
     headers["Content-Type"] = "application/json";
     init.method = "POST";
     init.body = JSON.stringify(body);
@@ -165,8 +193,14 @@ export async function request(
     if (res.status === 403)
       throw new Rejected("当前操作未获许可，请刷新并核对本机权限。");
     if (res.status === 410) throw new Rejected("临时选择已失效，请重新预检。");
+    if (res.status === 422)
+      throw new Rejected("导出不完整或格式不支持。请检查文件后重新预检。");
     if (res.status === 409) {
       const detail: unknown = await res.json();
+      if (record(detail) && detail.error === "upload_busy")
+        throw new RequestError(
+          "已有上传正在处理或临时清单已满，请稍后核对，或在归档页撤销不用的接收许可。",
+        );
       if (record(detail) && detail.error === "capacity")
         throw new Rejected(
           "本机授权记录已达容量上限，仍可查看和撤销原有许可。",

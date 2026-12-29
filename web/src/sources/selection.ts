@@ -1,6 +1,6 @@
 /** 预检选择与归档签收的本机接口。页面不持有待选的完整原文。 */
-import { count, instant, invalid, nonempty, record } from "../api.ts";
-import { digest, expectedID, grantID, type Decision } from "../permissions.ts";
+import { grantID, count, instant, invalid, nonempty, record } from "../api.ts";
+import { digest, expectedID, type Decision } from "../permissions.ts";
 import { job, type Job } from "../tasks/jobs.ts";
 
 /** 单个可选的预检结果。 */

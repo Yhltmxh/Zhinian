@@ -1,5 +1,5 @@
 /** 本机许可的边界校验。页面不推断授权范围，提交时带回决定当时的策略身份和修订。 */
-import { count, instant, invalid, record, requestKey } from "./api.ts";
+import { grantID, count, instant, invalid, record, requestKey } from "./api.ts";
 
 /** 一次用户确认所依据的本机策略状态。 */
 export interface Head {
@@ -55,11 +55,6 @@ export function decision(h: Head): Decision {
 /** 私有选项、版本及阅读编号使用小写十六进制，绝不按盘符或路径解释。 */
 export function digest(v: unknown): v is string {
   return typeof v === "string" && /^[0-9a-f]{64}$/u.test(v);
-}
-
-/** 许可只接受后台生成的固定格式编号。 */
-export function grantID(v: unknown): v is string {
-  return typeof v === "string" && /^G[0-9a-f]{64}$/u.test(v);
 }
 
 /** 只有来源与其本机集合同时成立才允许展示。 */
