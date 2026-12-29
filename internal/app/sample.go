@@ -96,13 +96,26 @@ func (a *App) Samples(ctx context.Context, q SampleQuery) (SampleView, error) {
 	if status.Head.Identity != q.ExpectedIdentity || status.Head.Revision != q.ExpectedRevision {
 		return SampleView{}, ErrConflict
 	}
-	sampler, err := distill.NewSampler(status, q.Options)
-	if err != nil {
-		return SampleView{}, ErrInvalid
-	}
 	index, isolated, err := a.archiveIndex(ctx)
 	if err != nil {
 		return SampleView{}, err
+	}
+	// 同一会话不同来源项目可能复用完全相同的原话，必须在排序前查全这一组。
+	var refs []archive.Ref
+	for _, e := range index {
+		if status.ChecksProject(e.ref.Source, e.ref.Collection) {
+			refs = append(refs, e.ref)
+		}
+	}
+	if len(refs) > 0 {
+		status, err = a.archive.ProjectHistory(ctx, status, refs)
+		if err != nil {
+			return SampleView{}, permissionError(err)
+		}
+	}
+	sampler, err := distill.NewSampler(status, q.Options)
+	if err != nil {
+		return SampleView{}, ErrInvalid
 	}
 	v := SampleView{Isolated: isolated}
 	for _, r := range status.Restrictions {

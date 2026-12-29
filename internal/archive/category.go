@@ -103,9 +103,7 @@ func (a *Archive) Grouped(ctx context.Context, ref Ref, head policy.Head) (Group
 	}
 	g := policy.Group{Source: ref.Source, Collection: ref.Collection, Conversation: ref.ID}
 	namespace := ref.Source + "\x00" + ref.Collection + "\x00"
-	if e.Input.ProjectKey != "" {
-		g.Project = fingerprint([]byte("project\x00" + namespace + e.Input.ProjectKey))
-	}
+	g.Project = projectFingerprint(ref, e.Input.ProjectKey)
 	if c.Category.Project != "" {
 		g.Manual = fingerprint([]byte("manual\x00" + namespace + c.Category.Project))
 	}

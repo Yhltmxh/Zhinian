@@ -39,6 +39,8 @@ type Status struct {
 	// 只在进程内关联清单与阅读许可，不能把版本指纹序列化给页面。
 	reads      map[string]string
 	categories map[string]string
+	// 仅由本次选样已核实的历史派生，不能跨修订保留。
+	projectBlocks map[string]string
 }
 
 // ReadGrant 只为清单标注同次快照中生效的阅读许可。读取仍须通过 Acquire。

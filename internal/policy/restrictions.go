@@ -96,7 +96,10 @@ func (s Status) Exclusion(g Group) string {
 	if !KnownSource(g.Source, g.Collection) {
 		return "unknown"
 	}
-	reason := ""
+	reason := s.projectBlocks[g.Conversation]
+	if reason == "only" {
+		return reason
+	}
 	for _, limit := range s.Restrictions {
 		r := limit.Rule
 		if actual, ok := g.RuleFor(r.By); ok && actual == r {
@@ -147,4 +150,40 @@ func (p *Policy) RuleReceipt(ctx context.Context, c LocalCommand, by string) (Re
 	}
 	id := d.grantID(c.RequestKey)
 	return Receipt{ID: id, Revision: c.ExpectedRevision + 1, Current: uint64(len(d.Entries)), Revoked: d.revoked(id)}, nil
+}
+
+// ChecksProject 指出本次是否须先核实该集合的各版来源项目，手动项目按会话另判。
+func (s Status) ChecksProject(source, collection string) bool {
+	for _, r := range s.Restrictions {
+		if r.Rule.By == "project" && r.Rule.Source == source && r.Rule.Collection == collection {
+			return true
+		}
+	}
+	return false
+}
+
+// WithProjectHistory 将同一会话的来源项目拒绝合并到本次选样快照，不改存档或许可。
+// 看不到某个版本的归属时传空项目，未知不能冲掉其他版本已证实的拒绝。
+func (s Status) WithProjectHistory(groups []Group) Status {
+	blocks := map[string]string{}
+	for _, g := range groups {
+		if blocks[g.Conversation] == "only" {
+			continue
+		}
+		for _, r := range s.Restrictions {
+			if r.Rule.By != "project" || r.Rule.Source != g.Source || r.Rule.Collection != g.Collection {
+				continue
+			}
+			if g.Project == "" {
+				blocks[g.Conversation] = "unknown"
+				break
+			}
+			if r.Rule.Key == g.Project {
+				blocks[g.Conversation] = "only"
+				break
+			}
+		}
+	}
+	s.projectBlocks = blocks
+	return s
 }

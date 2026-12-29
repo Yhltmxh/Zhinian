@@ -138,3 +138,41 @@ func TestMissingCategoryCannotBypassRestrictions(t *testing.T) {
 		t.Fatal("分类损坏影响原文", err)
 	}
 }
+
+func TestProjectHistoryCountsUnlistedVersionsWithoutReadingTheirText(t *testing.T) {
+	a := openArchive(t, t.TempDir())
+	ctx := t.Context()
+	in := chatInput()
+	in.ProjectKey, in.ProjectName = "design", "原始项目"
+	first, _ := saveVersion(t, a, in, "1")
+	permit(t, a, policy.Read, first, "2")
+	g, err := a.Grouped(ctx, first, currentHead(t, a))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, ok := g.Group.RuleFor("project")
+	if !ok {
+		t.Fatal("缺来源项目")
+	}
+	r.Key = strings.Repeat("9", 64)
+	s, err := a.policy.Status()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Restrictions = []policy.Restriction{{ID: "example", Rule: r}}
+	if before, err := a.ProjectHistory(ctx, s, []Ref{first}); err != nil || before.Exclusion(g.Group) != "" {
+		t.Fatal("无关项目影响首版", err)
+	}
+	later, _ := saveVersion(t, a, extend(in, "未授权原话"), "3")
+	s, err = a.policy.Status()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Restrictions = []policy.Restriction{{ID: "example", Rule: r}}
+	for _, refs := range [][]Ref{{first}, {first, later}} {
+		guarded, err := a.ProjectHistory(ctx, s, refs)
+		if err != nil || guarded.Exclusion(g.Group) != "unknown" || s.Exclusion(g.Group) != "" {
+			t.Fatal("忽略未交付或未授权的后续版本", err)
+		}
+	}
+}

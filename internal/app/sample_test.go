@@ -233,3 +233,65 @@ func TestBackupAndStopBlockCategoryDecisions(t *testing.T) {
 		t.Fatal("停服后交付清单", err)
 	}
 }
+
+func TestProjectRuleFollowsConversationAcrossChangedProject(t *testing.T) {
+	t.Setenv("LOCALAPPDATA", t.TempDir())
+	for _, which := range []string{"first", "later"} {
+		t.Run(which, func(t *testing.T) {
+			a := openApp(t, t.TempDir())
+			defer closeApp(t, a)
+			defer a.Stop()
+			ctx := t.Context()
+			first := sampleImport(t, a, exported, "123", 1)
+			next := sampleImport(t, a, strings.Replace(exported, `"project_id":"p"`, `"project_id":"p2"`, 1), "456", 1)
+			limited, other := first, next
+			if which == "later" {
+				limited, other = next, first
+			}
+			limit, err := a.Restrict(ctx, RestrictCommand{Decision: decide(t, a, "7"), ID: limited, By: "project"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, revoke := range []bool{false, true} {
+				if revoke {
+					l, err := a.Archives(ctx)
+					if err != nil {
+						t.Fatal(err)
+					}
+					for _, r := range l.Rows {
+						if r.ID == limited {
+							if _, err := a.Revoke(ctx, RevokeCommand{Decision: decide(t, a, "8"), Grant: r.ReadGrant}); err != nil {
+								t.Fatal(err)
+							}
+						}
+					}
+				}
+				q := sampleQuery(t, a)
+				q.Keyword = "甲的原话"
+				s, err := a.Samples(ctx, q)
+				if err != nil || len(s.Items) != 0 || len(s.Rules) != 1 || len(s.Rows) == 0 {
+					t.Fatal("同会话转项目后进入推荐", err)
+				}
+				if revoke && (s.Rules[0].Matches != 0 || s.Rules[0].Example != "" || s.Locked != 1) {
+					t.Fatal("泄漏被撤权版的分类")
+				}
+				for _, r := range s.Rows {
+					if r.Hit || r.Characters != 0 || r.State != "only" && !revoke || r.State != "unknown" && revoke {
+						t.Fatal("受限原话参与排序")
+					}
+				}
+				q.Mode = "manual"
+				q.Selected = []distill.Pick{{ID: other, Level: 3}}
+				if _, err := a.Samples(ctx, q); !errors.Is(err, ErrInvalid) {
+					t.Fatal("手选同会话其他版本绕过限制")
+				}
+			}
+			if _, err := a.RemoveRule(ctx, RemoveRuleCommand{Decision: decide(t, a, "9"), Grant: limit.ID}); err != nil {
+				t.Fatal(err)
+			}
+			if s, err := a.Samples(ctx, sampleQuery(t, a)); err != nil || len(s.Items) != 1 || s.Items[0].ID != other {
+				t.Fatal("未按决定移除", err)
+			}
+		})
+	}
+}
