@@ -31,6 +31,10 @@ jobs:
           package-manager-cache: false
       - name: 安装锁定的工作台依赖
         run: npm --prefix web ci --ignore-scripts --no-fund --no-audit
+      - name: 为完整检查准备 Chromium
+        if: github.event_name == 'workflow_dispatch'
+        working-directory: web
+        run: npm exec -- playwright install --with-deps --only-shell chromium
       - name: 运行仓库检查
         env:
           MODE: ${{ github.event_name == 'workflow_dispatch' && 'full' || 'ci' }}

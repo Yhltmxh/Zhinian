@@ -95,7 +95,7 @@ def main():
     check_go(mode, documents[ARCHITECTURE])
     if mode != "quick":
         run_tests(unittest.defaultTestLoader.discover("scripts"))
-        build_program()
+        build_program(mode)
     if mode == "full":
         # 独立解释器才能验证 -O 移除 assert 后，违规样本仍被拒绝。
         print("以 Python 优化模式复跑 CI 检查", flush=True)

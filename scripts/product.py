@@ -184,7 +184,7 @@ def check_web(mode):
     check_assets(Path("internal/httpui/dist"))
 
 
-def build_program():
+def build_program(mode):
     with tempfile.TemporaryDirectory() as tmp:
         local = str(Path(tmp) / ("zhinian.exe" if os.name == "nt" else "zhinian"))
         target = str(Path(tmp) / "zhinian-windows-amd64.exe")
@@ -192,3 +192,5 @@ def build_program():
         run("go", "build", "-trimpath", "-o", local, "./cmd/zhinian")
         run("go", "build", "-trimpath", "-o", target, "./cmd/zhinian",
             env={"GOOS": "windows", "GOARCH": "amd64", "CGO_ENABLED": "0"})
+        if mode == "full":
+            run("node", "web/e2e.mjs", local)

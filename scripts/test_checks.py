@@ -278,3 +278,11 @@ class ProductTests(unittest.TestCase):
         with patch("product.run", side_effect=commands), patch("builtins.print"):
             with self.assertRaisesRegex(ValueError, "未执行.*godoc"):
                 check_go("ci", read_source(ARCHITECTURE))
+
+    def test_full_executes_browser_on_built_program(self):
+        from product import build_program
+        with patch("product.run") as invoke, patch("builtins.print"):
+            build_program("full")
+        calls = [c.args for c in invoke.call_args_list]
+        native = next(cmd for cmd in calls if cmd[:2] == ("go", "build"))
+        self.assertIn(("node", "web/e2e.mjs", native[native.index("-o") + 1]), calls)
