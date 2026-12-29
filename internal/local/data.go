@@ -9,7 +9,7 @@ import (
 	"sync"
 )
 
-// ErrInUse 表示已有进程持有同一目录，只能请求原进程打开页面。
+// ErrInUse 表示已有进程持有同一目录。仅数据根冲突可以请求原实例打开工作台。
 var ErrInUse = errors.New("数据目录正在使用")
 
 var errUnsafe = errors.New("目录、文件身份或私有区权限不可靠")

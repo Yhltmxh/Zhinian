@@ -45,6 +45,7 @@ func containsDir(parent os.FileInfo, child string) bool {
 
 // OpenSources 按需打开数据根直接下的 sources。仅 create 为真才可创建，读取或恢复不得主动补目录。
 // 启动时可显式选择已存在的独立目录，允许其根本身为别名。成功后只接受原目录。
+// 即使只读打开，Windows 仍在库外持锁。ErrInUse 时停用此库，不能跨数据根唤醒其他进程。
 func (d *Data) OpenSources(path string, create bool) (*Sources, error) {
 	d.sourceMu.Lock()
 	defer d.sourceMu.Unlock()

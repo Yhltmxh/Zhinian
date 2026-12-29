@@ -1,0 +1,163 @@
+package local
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+// 直接在组件的真实落盘边界停下。特别覆盖改名已成功、还没机会写回执的窗口。
+func pausePublication(t *testing.T, dir, at string) {
+	t.Helper()
+	d := own(t, dir)
+	defer release(t, d)
+	s, err := d.OpenSources("", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := SourceWrite{Operation: "O1", Root: s.Identity(), Record: digest([]byte("合成记录")), Path: "example/C1/对话.md"}
+	if at == "plan" {
+		c, err := s.creation(w, originalText)
+		if !errors.Is(err, os.ErrNotExist) {
+			t.Fatal("现场意外存在")
+		}
+		if err = s.plan(&c); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		if err := s.StageNew(w, originalText); err != nil {
+			t.Fatal(err)
+		}
+		if at == "move" {
+			c, err := s.creation(w, originalText)
+			if err != nil {
+				t.Fatal(err)
+			}
+			area, err := d.area("staging", false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			target, _, err := s.folder(w, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := moveNew(area, c.Temp, target, path.Base(w.Path)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	fmt.Println("ready")
+	if _, err := io.ReadFull(os.Stdin, make([]byte, 1)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestNewSourceKillAndRepair(t *testing.T) {
+	if root := os.Getenv("ZHINIAN_TEST_CREATE"); root != "" {
+		pausePublication(t, root, os.Getenv("ZHINIAN_TEST_AT"))
+		return
+	}
+	for _, at := range []string{"plan", "stage", "move"} {
+		t.Run(at, func(t *testing.T) {
+			root := t.TempDir()
+			cache := t.TempDir()
+			exe, err := os.Executable()
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, exe, "-test.run=^TestNewSourceKillAndRepair$")
+			cmd.Env = []string{"ZHINIAN_TEST_CREATE=" + root, "ZHINIAN_TEST_AT=" + at, "LOCALAPPDATA=" + cache}
+			if _, err := cmd.StdinPipe(); err != nil {
+				t.Fatal(err)
+			}
+			out, err := cmd.StdoutPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if cmd.ProcessState == nil {
+					// 测试提前失败时尽力回收阻塞的子进程。
+					_ = cmd.Process.Kill()
+					_ = cmd.Wait()
+				}
+			})
+			scan := bufio.NewScanner(out)
+			if !scan.Scan() || scan.Text() != "ready" {
+				t.Fatal("子进程没有抵达指定边界")
+			}
+			if err := cmd.Process.Kill(); err != nil {
+				t.Fatal(err)
+			}
+			if err := cmd.Wait(); err == nil {
+				t.Fatal("子进程未被强停")
+			}
+			s, w := openForWrite(t, root)
+			file := filepath.Join(root, "sources", w.Path)
+			before, err := os.Stat(file)
+			if at == "move" && err != nil || at != "move" && !errors.Is(err, os.ErrNotExist) {
+				t.Fatal("中断位置与现场不符")
+			}
+			if err := s.StageNew(w, originalText); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.PublishNew(w, originalText); err != nil {
+				t.Fatal(err)
+			}
+			assertText(t, file, originalText)
+			after, err := os.Stat(file)
+			if err != nil || at == "move" && !os.SameFile(before, after) {
+				t.Fatal("重复发布了已经改名的原文")
+			}
+			snap, err := s.data.ReadSnapshot("writes", w.Operation)
+			if err != nil || snap.Revision != 3 {
+				t.Fatal("没有完整补齐回执")
+			}
+		})
+	}
+}
+
+// 绕过上层预检直接测试最后一步。系统调用本身必须拒绝覆盖，不能靠先查存在再改名。
+func TestNewSourceExclusiveMove(t *testing.T) {
+	dir := t.TempDir()
+	s, w := openForWrite(t, dir)
+	if err := s.StageNew(w, originalText); err != nil {
+		t.Fatal(err)
+	}
+	c, err := s.creation(w, originalText)
+	if err != nil {
+		t.Fatal(err)
+	}
+	area, err := s.data.area("staging", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target, _, err := s.folder(w, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manual := []byte("先到的人工版本")
+	if err := target.WriteFile(path.Base(w.Path), manual, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := moveNew(area, c.Temp, target, path.Base(w.Path)); err == nil {
+		t.Fatal("发生覆盖")
+	}
+	if err := errors.Join(area.Close(), target.Close()); err != nil {
+		t.Fatal(err)
+	}
+	assertText(t, filepath.Join(dir, "sources", w.Path), manual)
+	assertText(t, filepath.Join(dir, "private", "staging", c.Temp), originalText)
+}
