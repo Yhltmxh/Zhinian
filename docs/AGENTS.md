@@ -12,7 +12,7 @@
 | 工程约束和调用契约 | [工程规范](engineering/standards.md)和[注释标准](engineering/COMMENT-STANDARD.md) | 保留编号和锚点，[参考记录](engineering/references.md)写取舍 |
 | 任务交接、lint 和 CI | [开发流程](engineering/workflow.md)和[检查指南](engineering/checks.md) | 核对[统一入口](../scripts/check.py)、[自测](../scripts/test_checks.py)和[工作流](../.github/workflows/ci.yml)，分清当前能力与接入条件 |
 
-架构和计划待审，未实现的行为写成设计或验收目标。A-01 仅内存预检，A-02 才保存合成任务。
+架构和计划待审，原始[设计提示词](prompts/CODEX-DESIGN.md)供追溯。未实现的行为写成设计或验收目标。A-01 仅内存预检，A-02 才保存合成任务。
 
 ## 让读者知道下一步
 
