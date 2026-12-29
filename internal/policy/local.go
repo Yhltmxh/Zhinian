@@ -32,11 +32,12 @@ type Policy struct {
 	mu      *sync.Mutex
 	now     func() time.Time
 	collect map[string]time.Time
+	initial string
 }
 
 // New 只绑定当前数据根，不创建默认授权。实例中各业务模块共用同一个 Policy。
 func New(data *local.Data) *Policy {
-	return &Policy{data: data, mu: data.CommitLock(), now: time.Now, collect: make(map[string]time.Time)}
+	return &Policy{data: data, initial: sum([]byte(rand.Text())), mu: data.CommitLock(), now: time.Now, collect: make(map[string]time.Time)}
 }
 
 // Action 是已实现的本地用途。未知动作一律拒绝。
@@ -57,6 +58,8 @@ const (
 type LocalCommand struct {
 	// RequestKey 每个决定使用独立的 32 位小写十六进制值，重交时原样保留。
 	RequestKey string `json:"requestKey"`
+	// ExpectedIdentity 绑定查看修订时的策略身份。不能按提交时的最新身份补填。
+	ExpectedIdentity string `json:"expectedIdentity"`
 	// ExpectedRevision 是操作前看到的策略修订，尚无决定时为 0。
 	ExpectedRevision uint64 `json:"expectedRevision"`
 	// Action 只允许一个用途，保存不含读取或外发。
@@ -185,12 +188,17 @@ func (p *Policy) load() (decisions, error) {
 	snapshot, err := p.data.ReadSnapshot("policy", "local")
 	marker, markerErr := p.data.ReadSnapshot("identity", "policy")
 	if errors.Is(err, os.ErrNotExist) && errors.Is(markerErr, os.ErrNotExist) {
+		if p.initial == "" {
+			return decisions{}, ErrUnverified
+		}
 		return decisions{Schema: 1}, nil
 	}
 	var d decisions
 	if err != nil || json.Unmarshal(snapshot.Body, &d, json.RejectUnknownMembers(true)) != nil || d.Schema != 1 || !versionPattern.MatchString(d.Namespace) || uint64(len(d.Entries))+1 != snapshot.Revision {
 		return decisions{}, ErrUnverified
 	}
+	// 一旦见过落盘的授权表，当前进程便不再允许以空白身份接收决定。
+	p.initial = ""
 	// 初始化时先写空表，后写身份。只有尚无决定的空表允许在重启后补完初始化。
 	if len(d.Entries) == 0 && errors.Is(markerErr, os.ErrNotExist) {
 		return d, nil
@@ -203,7 +211,7 @@ func (p *Policy) load() (decisions, error) {
 	for i, e := range d.Entries {
 		c := e.Command
 		id := d.grantID(c.RequestKey)
-		if _, exists := active[id]; exists || c.ExpectedRevision != uint64(i) || e.Time.IsZero() || !c.valid() || e.Hash == "" || e.Hash != c.hash() {
+		if _, exists := active[id]; exists || c.ExpectedIdentity != d.Namespace || c.ExpectedRevision != uint64(i) || e.Time.IsZero() || !c.valid() || e.Hash == "" || e.Hash != c.hash() {
 			return decisions{}, ErrUnverified
 		}
 		if c.Action == Revoke {
@@ -220,7 +228,10 @@ func (p *Policy) load() (decisions, error) {
 // 第一条授权生效前，先把独立身份与空表落稳。任一部分丢失都不能据旧请求重建权限。
 func (p *Policy) initialize(d *decisions) error {
 	if d.Namespace == "" {
-		d.Namespace = sum([]byte(rand.Text()))
+		d.Namespace = p.initial
+		if d.Namespace == "" {
+			return ErrUnverified
+		}
 		b, err := json.Marshal(d)
 		if err != nil {
 			return ErrUnverified
@@ -228,6 +239,7 @@ func (p *Policy) initialize(d *decisions) error {
 		if _, err := p.data.SaveSnapshot("policy", "local", 0, b); err != nil {
 			return ErrUnverified
 		}
+		p.initial = ""
 	}
 	if marker, err := p.data.ReadSnapshot("identity", "policy"); err == nil {
 		var namespace string
@@ -248,12 +260,31 @@ func (p *Policy) initialize(d *decisions) error {
 	return nil
 }
 
-// Revision 返回已核实的当前修订，初始为零。读取失败不可当作空白策略。
-func (p *Policy) Revision() (uint64, error) {
+// Head 是提交一次决定的两个前置条件，调用方须一起取得和回传。
+type Head struct {
+	// Identity 区分不同数据根和完全丢失后重新初始化的授权表。
+	Identity string `json:"identity"`
+	// Revision 是当前身份下最后一次决定的序号。
+	Revision uint64 `json:"revision"`
+}
+
+// Head 返回当前已核实的策略身份与修订，首次决定前不落盘。
+func (p *Policy) Head() (Head, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	d, err := p.load()
-	return uint64(len(d.Entries)), err
+	if err != nil {
+		return Head{}, err
+	}
+	return p.head(d), nil
+}
+
+func (p *Policy) head(d decisions) Head {
+	identity := d.Namespace
+	if identity == "" {
+		identity = p.initial
+	}
+	return Head{Identity: identity, Revision: uint64(len(d.Entries))}
 }
 
 // Decide 将本机决定、修订与去重回执同时持久化。布尔值只在本次新决定落盘时为真。
@@ -287,7 +318,7 @@ func (p *Policy) Decide(ctx context.Context, c LocalCommand) (Receipt, bool, err
 		}
 		return Receipt{ID: id, Revision: uint64(i) + 1, Current: rev, Revoked: d.revoked(id)}, false, nil
 	}
-	if rev != c.ExpectedRevision {
+	if rev != c.ExpectedRevision || c.ExpectedIdentity != p.head(d).Identity {
 		return Receipt{}, false, ErrConflict
 	}
 	if hash == "" || !c.valid() || (c.Action == Revoke && !d.canRevoke(c.Grant)) {

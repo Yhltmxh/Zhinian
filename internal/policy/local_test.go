@@ -41,6 +41,9 @@ func decision(action Action, rev uint64, k byte) LocalCommand {
 
 func approve(t *testing.T, p *Policy, c LocalCommand) Receipt {
 	t.Helper()
+	if c.ExpectedIdentity == "" {
+		c.ExpectedIdentity = identity(t, p)
+	}
 	r, fresh, err := p.Decide(t.Context(), c)
 	if err != nil || !fresh || r.ID == "" || r.Revision != c.ExpectedRevision+1 || r.Current != r.Revision || r.Revoked {
 		t.Fatalf("授权未落稳 %s %v", c.Action, err)
@@ -64,6 +67,7 @@ func TestSeparateLocalUses(t *testing.T) {
 	want := Access{Action: Read, Source: "example", Collection: "sample", Record: sample}
 	allowed(t, p, want, false)
 	input := decision(Collect, 0, '1')
+	input.ExpectedIdentity = identity(t, p)
 	once := approve(t, p, input)
 	receive := Access{Grant: once.ID, Action: Collect, Source: "example", Collection: "sample"}
 	allowed(t, p, receive, true)
@@ -104,6 +108,7 @@ func TestRetryAfterRevocationAndRestart(t *testing.T) {
 	var single Access
 	t.Run("原进程", func(t *testing.T) {
 		p := accessPolicy(t, dir)
+		c.ExpectedIdentity = identity(t, p)
 		original = approve(t, p, c)
 		single = Access{Action: Collect, Source: "example", Collection: "sample", Grant: approve(t, p, decision(Collect, 1, 'd')).ID}
 		approve(t, p, LocalCommand{RequestKey: strings.Repeat("b", 32), Action: Revoke, ExpectedRevision: 2, Grant: original.ID})
@@ -117,6 +122,7 @@ func TestRetryAfterRevocationAndRestart(t *testing.T) {
 	frozen := Access{Grant: original.ID, Action: Store, Source: "example", Collection: "sample", Record: sample}
 	allowed(t, p, frozen, false)
 	for _, bad := range []LocalCommand{decision(Read, 0, 'a'), decision(Store, 1, 'a'), decision(Store, 0, 'c')} {
+		bad.ExpectedIdentity = c.ExpectedIdentity
 		if _, _, err := p.Decide(t.Context(), bad); !errors.Is(err, ErrConflict) {
 			t.Fatal("未拒绝过期修订或同键异参", err)
 		}
@@ -138,6 +144,7 @@ func TestLocalDecisionsRejected(t *testing.T) {
 		func(c *LocalCommand) { c.Records = []string{"正文"} }, func(c *LocalCommand) { c.Grant = "arbitrary" },
 	} {
 		c := decision(Store, 0, '1')
+		c.ExpectedIdentity = identity(t, p)
 		change(&c)
 		if got, fresh, err := p.Decide(t.Context(), c); !errors.Is(err, ErrDenied) || fresh || got.ID != "" {
 			t.Fatal("接受了无依据的授权", err)
@@ -148,18 +155,20 @@ func TestLocalDecisionsRejected(t *testing.T) {
 	if _, _, err := p.Decide(ctx, decision(Store, 0, '1')); !errors.Is(err, context.Canceled) {
 		t.Fatal("请求断开仍生效")
 	}
-	if rev, err := p.Revision(); err != nil || rev != 0 {
+	if rev, err := p.Head(); err != nil || rev.Revision != 0 {
 		t.Fatal("拒绝更改了策略")
 	}
 }
 
 func TestConcurrentLocalDecisions(t *testing.T) {
 	p := accessPolicy(t, t.TempDir())
+	seen := identity(t, p)
 	var accepted atomic.Int32
 	var wg sync.WaitGroup
 	for i := range 12 {
 		wg.Go(func() {
 			c := decision(Store, 0, byte('1'+i%2))
+			c.ExpectedIdentity = seen
 			_, applied, err := p.Decide(t.Context(), c)
 			if err != nil && !errors.Is(err, ErrConflict) {
 				t.Error("未按当前修订排序", err)
@@ -170,7 +179,7 @@ func TestConcurrentLocalDecisions(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	if rev, err := p.Revision(); err != nil || rev != 1 || accepted.Load() != 1 {
+	if rev, err := p.Head(); err != nil || rev.Revision != 1 || accepted.Load() != 1 {
 		t.Fatal("并发决定未严格去重")
 	}
 }
@@ -183,7 +192,7 @@ func TestBrokenLocalPermissionsFailClosed(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "private", "policy", "local", "0.json"), []byte("{"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := p.Revision(); !errors.Is(err, ErrUnverified) {
+	if _, err := p.Head(); !errors.Is(err, ErrUnverified) {
 		t.Fatal("误读旧许可")
 	}
 	if f, err := p.Acquire(t.Context(), Access{Action: Store, Grant: r.ID, Source: "example", Collection: "sample", Record: sample}); f != nil || !errors.Is(err, ErrUnverified) {
@@ -207,6 +216,7 @@ func TestLocalCommitAndRevocation(t *testing.T) {
 	p := accessPolicy(t, t.TempDir())
 	read1 := approve(t, p, decision(Read, 0, '1'))
 	read2 := approve(t, p, decision(Read, 1, '2'))
+	seen := identity(t, p)
 	want := Access{Source: "example", Collection: "sample", Action: Read, Record: sample}
 	release, err := p.Acquire(t.Context(), want)
 	if err != nil {
@@ -225,7 +235,7 @@ func TestLocalCommitAndRevocation(t *testing.T) {
 		t.Fatal("同数据根的第二个入口越过尚未完成的受控提交")
 	}
 	returned := make(chan error, 1)
-	revoke := LocalCommand{RequestKey: strings.Repeat("3", 32), ExpectedRevision: 2, Action: Revoke, Grant: read2.ID}
+	revoke := LocalCommand{ExpectedIdentity: seen, RequestKey: strings.Repeat("3", 32), ExpectedRevision: 2, Action: Revoke, Grant: read2.ID}
 	go func() { _, _, err := q.Decide(t.Context(), revoke); returned <- err }()
 	release()
 	if err := <-returned; err != nil {
@@ -248,13 +258,14 @@ func TestMissingPermissionDirectoryCannotReviveGrant(t *testing.T) {
 	dir := t.TempDir()
 	p := accessPolicy(t, dir)
 	original := decision(Store, 0, '1')
+	original.ExpectedIdentity = identity(t, p)
 	granted := approve(t, p, original)
 	approve(t, p, LocalCommand{RequestKey: strings.Repeat("2", 32), ExpectedRevision: 1, Action: Revoke, Grant: granted.ID})
 	if err := os.Rename(filepath.Join(dir, "private", "policy"), filepath.Join(dir, "evidence")); err != nil {
 		t.Fatal(err)
 	}
 	restarted := New(p.data)
-	if _, err := restarted.Revision(); !errors.Is(err, ErrUnverified) {
+	if _, err := restarted.Head(); !errors.Is(err, ErrUnverified) {
 		t.Error("把整份策略丢失当成新账户")
 	}
 	if _, applied, err := restarted.Decide(t.Context(), original); !errors.Is(err, ErrUnverified) || applied {
@@ -291,7 +302,7 @@ func TestPolicyNamespaceCannotBeSubstituted(t *testing.T) {
 	if err := os.Rename(filepath.Join(other, "private", "policy"), filepath.Join(dir, "private", "policy")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := first.Revision(); !errors.Is(err, ErrUnverified) {
+	if _, err := first.Head(); !errors.Is(err, ErrUnverified) {
 		t.Fatal("接管了另一根的决定")
 	}
 }
@@ -317,7 +328,67 @@ func TestPolicyInitializationRestart(t *testing.T) {
 	if err := os.Rename(filepath.Join(dir, "private", "identity"), filepath.Join(dir, "missing")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := p.Revision(); !errors.Is(err, ErrUnverified) {
+	if _, err := p.Head(); !errors.Is(err, ErrUnverified) {
 		t.Fatal("有决定时私自重建了身份")
+	}
+}
+
+func identity(t *testing.T, p *Policy) string {
+	t.Helper()
+	h, err := p.Head()
+	if err != nil || !versionPattern.MatchString(h.Identity) {
+		t.Fatal("无法取得策略身份", err)
+	}
+	return h.Identity
+}
+
+func TestOldDecisionAfterLosingBothRecords(t *testing.T) {
+	dir := t.TempDir()
+	c := decision(Read, 0, 'a')
+	t.Run("已撤销后两表均移出", func(t *testing.T) {
+		p := accessPolicy(t, dir)
+		c.ExpectedIdentity = identity(t, p)
+		grant := approve(t, p, c)
+		if identity(t, p) != c.ExpectedIdentity {
+			t.Fatal("首次决定改换身份")
+		}
+		approve(t, p, LocalCommand{Action: Revoke, RequestKey: strings.Repeat("b", 32), ExpectedIdentity: c.ExpectedIdentity, ExpectedRevision: 1, Grant: grant.ID})
+		for _, name := range []string{"identity", "policy"} {
+			if err := os.Rename(filepath.Join(dir, "private", name), filepath.Join(dir, name)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := p.Head(); !errors.Is(err, ErrUnverified) {
+			t.Error("运行中遗失身份仍可重新授权")
+		}
+	})
+	p := accessPolicy(t, dir)
+	if r, applied, err := p.Decide(t.Context(), c); !errors.Is(err, ErrConflict) || applied || r.ID != "" {
+		t.Error("原命令复活了已撤销的读权", err)
+	}
+	allowed(t, p, Access{Action: Read, Source: "example", Collection: "sample", Record: sample}, false)
+	if identity(t, p) == c.ExpectedIdentity {
+		t.Error("沿用已丢失的身份")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "private", "policy")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("冲突重交重建了表")
+	}
+}
+
+func TestBlankPolicyIdentityIsBoundBeforeFirstDecision(t *testing.T) {
+	p := accessPolicy(t, t.TempDir())
+	q := New(p.data)
+	c := decision(Read, 0, '1')
+	c.ExpectedIdentity = identity(t, p)
+	if _, fresh, err := q.Decide(t.Context(), c); !errors.Is(err, ErrConflict) || fresh {
+		t.Fatal("另一空白入口接收了非本次的首次决定")
+	}
+	approve(t, p, c)
+	if identity(t, q) != c.ExpectedIdentity {
+		t.Fatal("第二入口没有读到已提交的身份")
+	}
+	c.ExpectedIdentity = ""
+	if _, fresh, err := p.Decide(t.Context(), c); !errors.Is(err, ErrConflict) || fresh {
+		t.Fatal("旧键丢失身份仍算同一次决定")
 	}
 }

@@ -12,7 +12,7 @@ import (
 
 // 用最长修订号及纳秒时间计算撤销的实际编码长度，边界不依赖工作机磁盘大小。
 func TestReserveRoomForRevocations(t *testing.T) {
-	revoke := LocalCommand{RequestKey: strings.Repeat("9", 32), Action: Revoke, ExpectedRevision: math.MaxUint64, Grant: "G" + strings.Repeat("8", 64)}
+	revoke := LocalCommand{ExpectedIdentity: sample, RequestKey: strings.Repeat("9", 32), Action: Revoke, ExpectedRevision: math.MaxUint64, Grant: "G" + strings.Repeat("8", 64)}
 	b, err := json.Marshal(entry{Command: revoke, Hash: revoke.hash(), Time: time.Date(9999, 12, 31, 23, 59, 59, 999999999, time.UTC)})
 	if err != nil {
 		t.Fatal(err)
