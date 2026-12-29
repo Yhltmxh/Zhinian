@@ -51,12 +51,20 @@ func (p *Policy) Status() (Status, error) {
 	if err != nil {
 		return Status{}, err
 	}
+	return p.status(d), nil
+}
+
+// 当前修订内重建有效决定。单次备份由签收任务展示和撤销，不列作可继续使用的权限。
+func (p *Policy) status(d decisions) Status {
 	result := Status{Head: p.head(d), reads: make(map[string]string)}
 	revoked := map[string]bool{}
 	seen := map[string]bool{}
 	now := p.now()
 	for _, e := range slices.Backward(d.Entries) {
 		c := e.Command
+		if c.Action == Backup {
+			continue
+		}
 		if c.Action == Revoke {
 			revoked[c.Grant] = true
 			continue
@@ -82,7 +90,7 @@ func (p *Policy) Status() (Status, error) {
 		}
 		result.Grants = append(result.Grants, Grant{ID: id, Action: c.Action, Source: c.Source, Collection: c.Collection, Count: count, Time: e.Time})
 	}
-	return result, nil
+	return result
 }
 
 // Selection 核对已消费的临时接收许可，返回内存选择的最晚保留时间，不能用于第二次接收。

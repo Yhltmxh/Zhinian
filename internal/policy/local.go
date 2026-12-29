@@ -33,7 +33,7 @@ type Policy struct {
 	now     func() time.Time
 	collect map[string]intake
 	initial string
-	// 扫描按一次已核实的整库决定运行。权限修订变化会取消旧枚举。
+	// 权限修订变化会取消旧扫描与在途备份。
 	scans map[context.Context]context.CancelFunc
 }
 
@@ -57,6 +57,8 @@ const (
 	Store Action = "store"
 	// Read 只供本机浏览选定原文版本或检查单个明确授权的库目录。
 	Read Action = "read"
+	// Backup 仅授权单次备份到指定目录。两库和归档原文仍各需对应读权。
+	Backup Action = "backup"
 	// Revoke 使一个已有决定失效，不恢复更早的决定。
 	Revoke Action = "revoke"
 )
@@ -79,6 +81,8 @@ type LocalCommand struct {
 	Records []string `json:"records,omitzero"`
 	// Intake 是从预检发起永久保存时消费过的接收许可，重交不能更换清单。
 	Intake string `json:"intake,omitzero"`
+	// Backup 只在批准本次手动备份时给出，和普通材料清单互斥。
+	Backup *BackupScope `json:"backup,omitzero"`
 	// Grant 仅在撤销时给出要停止的原授权 ID。
 	Grant string `json:"grant,omitzero"`
 }
@@ -160,6 +164,9 @@ func (c LocalCommand) valid() bool {
 	}
 	if c.Intake != "" && c.Action != Store {
 		return false
+	}
+	if c.Backup != nil || c.Action == Backup {
+		return c.Action == Backup && c.Backup != nil && c.Backup.valid() && c.Source == "" && c.Collection == "" && len(c.Records) == 0 && c.Grant == ""
 	}
 	if c.Action == Revoke {
 		return c.Source == "" && c.Collection == "" && len(c.Records) == 0 && c.Grant != ""
@@ -324,6 +331,10 @@ func (p *Policy) head(d decisions) Head {
 // Decide 将本机决定、修订与去重回执同时持久化。布尔值只在本次新决定落盘时为真。
 // 保存不明时重交原键原参，返回原修订与最新撤销状态。身份缺失或变更须重新查看并决定，不能换身份重交。
 func (p *Policy) Decide(ctx context.Context, c LocalCommand) (Receipt, bool, error) {
+	if c.Backup != nil {
+		scope := *c.Backup
+		c.Backup = &scope
+	}
 	c.Records = slices.Clone(c.Records)
 	if len(c.Records) == 0 {
 		c.Records = nil
@@ -356,6 +367,9 @@ func (p *Policy) Decide(ctx context.Context, c LocalCommand) (Receipt, bool, err
 		return Receipt{}, false, ErrConflict
 	}
 	if hash == "" || !c.valid() || (c.Action == Revoke && !d.canRevoke(c.Grant)) {
+		return Receipt{}, false, ErrDenied
+	}
+	if c.Backup != nil && !c.Backup.readable(p.status(d)) {
 		return Receipt{}, false, ErrDenied
 	}
 	if c.Intake != "" && !p.liveSelection(d, c) {
@@ -415,7 +429,7 @@ func (p *Policy) Acquire(ctx context.Context, want Access) (func(), error) {
 }
 
 func (p *Policy) authorize(ctx context.Context, want Access) error {
-	if want.Source == "markdown" && want.Grant == "" {
+	if want.Action == Backup || want.Source == "markdown" && want.Grant == "" {
 		return ErrDenied
 	}
 	if err := ctx.Err(); err != nil {

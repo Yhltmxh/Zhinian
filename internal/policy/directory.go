@@ -14,6 +14,11 @@ func (p *Policy) BeginScan(ctx context.Context, want Access) (context.Context, f
 		return nil, nil, err
 	}
 	defer unlock()
+	return p.watch(ctx)
+}
+
+// 调用方已持有本次决定的短锁。撤销先取消全部慢操作，再尝试提交新修订。
+func (p *Policy) watch(ctx context.Context) (context.Context, func(), error) {
 	if p.scans == nil {
 		p.scans = make(map[context.Context]context.CancelFunc)
 	}
