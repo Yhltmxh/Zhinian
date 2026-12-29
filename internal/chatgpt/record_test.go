@@ -14,6 +14,12 @@ import (
 //go:embed testdata/linear.json
 var linear string
 
+// 单条解析断言只比较来源字段。身份和计量另由整批测试核对。
+func decode(raw []byte, collection, location string) (archive.Input, issue) {
+	r, why := readRecord(raw, collection, location)
+	return r.Input, why
+}
+
 func alter(t *testing.T, old, replacement string) string {
 	t.Helper()
 	if !strings.Contains(linear, old) {

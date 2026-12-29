@@ -58,9 +58,9 @@ func blank(text string) bool {
 	return strings.TrimFunc(text, func(r rune) bool { return unicode.IsSpace(r) || r == '\ufeff' }) == ""
 }
 
-// decode 先区分同一包中的其他数组，再严格核对一条可识别的会话。
-func decode(raw []byte, collection, location string) (archive.Input, issue) {
-	var empty archive.Input
+// readRecord 先区分同一包中的其他数组，再严格核对一条可识别的会话。
+func readRecord(raw []byte, collection, location string) (Record, issue) {
+	var empty Record
 	var probe struct {
 		// Mapping 是典型对话结构的必要字段。
 		Mapping jsontext.Value `json:"mapping"`
@@ -107,8 +107,9 @@ func decode(raw []byte, collection, location string) (archive.Input, issue) {
 	if why != complete {
 		return empty, why
 	}
-	if _, err := archive.Identify(in); err != nil {
+	ref, size, err := archive.Measure(in)
+	if err != nil {
 		return empty, invalid
 	}
-	return in, complete
+	return Record{Input: in, Ref: ref, Bytes: size}, complete
 }

@@ -17,7 +17,7 @@ func interpreted(t *testing.T, raw string) archive.Input {
 	if err != nil || len(r.Inputs) != 1 {
 		t.Fatal("未按可见关系保留一条会话", err)
 	}
-	return r.Inputs[0]
+	return r.Inputs[0].Input
 }
 
 func TestBranchEdges(t *testing.T) {

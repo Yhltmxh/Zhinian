@@ -2,6 +2,7 @@ package archive
 
 import (
 	"bytes"
+	"encoding/json/v2"
 	"slices"
 	"strings"
 	"testing"
@@ -126,6 +127,19 @@ func TestChatGPTInput(t *testing.T) {
 		in.Collection = collection
 		if _, err := Identify(in); err == nil {
 			t.Fatal("误认本地集合")
+		}
+	}
+}
+
+func TestMeasureBoundEvidence(t *testing.T) {
+	in := exampleInput()
+	f := mustRef(t, in)
+	for _, location := range []string{in.Location, "条目 1 · 会话 1", "引号\"和换行\n"} {
+		in.Location = location
+		body, _ := json.Marshal(in)
+		ref, n, err := Measure(in)
+		if err != nil || ref != f || n != len(body) {
+			t.Fatal("批次位置必须计入容量，但不参与判重")
 		}
 	}
 }

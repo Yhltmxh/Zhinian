@@ -180,15 +180,20 @@ func newSelection(id string, until time.Time, items []archive.Input) *selection 
 			p.view.Invalid++
 			continue
 		}
-		key := ref.Scope()
-		if _, ok := p.input[key]; ok {
-			p.view.Duplicates++
-			continue
-		}
-		p.input[key] = in
-		p.view.Options = append(p.view.Options, Option{ID: key, Title: in.Title, Messages: len(in.Messages)})
+		p.add(in, ref, 0)
 	}
 	return p
+}
+
+// add 仅用于刚核过身份的记录。内置材料不显示容量，传 0。
+func (p *selection) add(in archive.Input, ref archive.Ref, size int) {
+	key := ref.Scope()
+	if _, ok := p.input[key]; ok {
+		p.view.Duplicates++
+		return
+	}
+	p.input[key] = in
+	p.view.Options = append(p.view.Options, Option{ID: key, Title: in.Title, Messages: len(in.Messages), Bytes: size})
 }
 
 func (p *selection) copy() Preview {

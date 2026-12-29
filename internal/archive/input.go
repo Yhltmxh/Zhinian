@@ -114,35 +114,47 @@ const maxEvidence = 2 << 20
 
 // Identify 分开计算会话身份和版本。只检验输入，不读取磁盘或决定权限。
 func Identify(in Input) (Ref, error) {
+	ref, _, err := Measure(in)
+	return ref, err
+}
+
+// Measure 在核实原文版本的同时返回带批次位置的实际 JSON 字节数，供接收时累计限额。
+func Measure(in Input) (Ref, int, error) {
 	if !policy.KnownSource(in.Source, in.Collection) || !label(in.Key) || !label(in.Location) || !label(in.Title) ||
 		len(in.Messages) == 0 || len(in.Messages) > 4096 || !optionalTime(in.Created) ||
 		(in.ProjectKey != "" || in.ProjectName != "") && (!label(in.ProjectKey) || !label(in.ProjectName)) {
-		return Ref{}, ErrInvalid
+		return Ref{}, 0, ErrInvalid
 	}
 	if !in.validPath() {
-		return Ref{}, ErrInvalid
+		return Ref{}, 0, ErrInvalid
 	}
 	for i, m := range in.Messages {
 		if m.Position != i+1 || !label(m.Key) ||
 			speaker(m.Role) == "" || strings.TrimSpace(m.Text) == "" || strings.ContainsRune(m.Text, 0) {
-			return Ref{}, ErrInvalid
+			return Ref{}, 0, ErrInvalid
 		}
 		if !optionalTime(m.At) {
-			return Ref{}, ErrInvalid
+			return Ref{}, 0, ErrInvalid
 		}
 	}
 	identity, err := json.Marshal([]string{"conversation-v1", in.Source, in.Collection, in.Key})
 	if err != nil {
-		return Ref{}, ErrInvalid
+		return Ref{}, 0, ErrInvalid
 	}
 	// 包装位置变化不产生新版本。按固定结构编码，消息原文和有效元数据逐字参与。
+	position, err := json.Marshal(in.Location)
+	if err != nil {
+		return Ref{}, 0, ErrInvalid
+	}
 	in.Location = ""
 	encoded, err := json.Marshal(in)
 	if err != nil || len(encoded) > maxEvidence {
-		return Ref{}, ErrInvalid
+		return Ref{}, 0, ErrInvalid
 	}
+	// 已编码的空位置占两个引号，计量时换回本次位置。
+	size := len(encoded) + len(position) - 2
 	return Ref{Source: in.Source, Collection: in.Collection, ID: "C" + fingerprint(identity),
-		Version: fingerprint(append([]byte("evidence-v1\x00"), encoded...))}, nil
+		Version: fingerprint(append([]byte("evidence-v1\x00"), encoded...))}, size, nil
 }
 
 func label(s string) bool {

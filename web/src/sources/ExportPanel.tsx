@@ -259,7 +259,8 @@ export function ExportPanel({
         </p>
         <p>
           最多 1,000 条记录，每条原始 JSON 最多 4 MiB，整理后的单条证据最多 2
-          MiB。ZIP 最多 1,024 个条目，解压合计最多 64 MiB。每批选择最多 5 MiB。
+          MiB。ZIP 最多 1,024 个条目，解压合计最多 64
+          MiB。有效记录和整理后的内容各自合计最多 32 MiB。每批选择最多 5 MiB。
         </p>
       </details>
     </div>

@@ -118,7 +118,15 @@ func (a *App) InspectUpload(ctx context.Context, ticket UploadTicket, source io.
 	stop()
 	var p *selection
 	if err == nil {
-		p = newSelection(ticket.Grant, until, parsed.Inputs)
+		p = newSelection(ticket.Grant, until, nil)
+		for _, record := range parsed.Inputs {
+			if err = ctx.Err(); err != nil {
+				break
+			}
+			p.add(record.Input, record.Ref, record.Bytes)
+		}
+	}
+	if err == nil {
 		p.view.Collection = ticket.Collection
 		p.view.Invalid += parsed.Invalid
 		p.view.Unrecognized, p.view.Unmatched = parsed.Unrecognized, parsed.Unmatched
@@ -160,7 +168,7 @@ func (a *App) annotateUpload(ctx context.Context, p *selection) error {
 				opt.Branch = "unknown"
 			}
 		}
-		opt.Known, opt.Bytes = known[opt.ID], inputSize(in)
+		opt.Known = known[opt.ID]
 	}
 	return nil
 }

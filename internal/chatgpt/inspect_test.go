@@ -3,6 +3,7 @@ package chatgpt
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"reflect"
 	"strings"
@@ -92,4 +93,18 @@ func TestLimitWhileReading(t *testing.T) {
 	if size-raw.Len() > len(linear)+(4<<20)+(16<<10) {
 		t.Fatal("超限后仍读取整条记录")
 	}
+}
+
+func TestBoundNormalizedTotal(t *testing.T) {
+	// 短缺口可以反复引用同一个长消息键。每项单独可读，合计仍须符合内存上限。
+	nodes := make([]string, 488)
+	for i := range nodes {
+		nodes[i] = fmt.Sprintf("\"missing%d\"", i)
+	}
+	raw := strings.Replace(linear, `"id": "m2"`, `"id":"`+strings.Repeat("k", 4096)+`"`, 1)
+	raw = strings.Replace(raw, `"children": []`, `"children":[`+strings.Join(nodes, ",")+`]`, 1)
+	if r, err := Inspect(t.Context(), strings.NewReader(raw), 1); err != nil || len(r.Inputs) != 1 {
+		t.Fatal("未核实单项在上限内")
+	}
+	denied(t, strings.NewReader("["+strings.Repeat(raw+",", 17)+raw+"]"), ErrLimit)
 }

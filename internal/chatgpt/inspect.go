@@ -25,10 +25,20 @@ var ErrLimit = errors.New("导出内容超出本次上限")
 // ErrFormat 表示输入已损坏、未收全或不是可识别容器。
 var ErrFormat = errors.New("无法核对导出结构或完整性")
 
+// Record 把已核实的输入、身份和计量一起交给临时选择，避免重新展开同一条大记录。
+type Record struct {
+	// Input 为当前集合内的单条原文。
+	archive.Input
+	// Ref 仅对未改动的输入有效。签收和写入仍须重新核实。
+	Ref archive.Ref
+	// Bytes 包括本批位置和展开的父关系。
+	Bytes int
+}
+
 // Report 是待用户选择的临时内容。只包含结构完整、来源可核实的原文，失败仅计数。
 type Report struct {
 	// Inputs 按输入顺序保留合格会话，由归档入口统一判重。
-	Inputs []archive.Input
+	Inputs []Record
 	// Invalid 计入已知结构中损坏的记录。
 	Invalid int
 	// Unrecognized 表示不属于已知会话结构的 JSON 记录数。
@@ -98,6 +108,7 @@ type inspection struct {
 	collection string
 	records    int
 	kept       int
+	normalized int
 	report     Report
 }
 
@@ -196,11 +207,12 @@ func (batch *inspection) add(raw jsontext.Value, entry, index int) error {
 		}
 	}
 	batch.records++
-	value, why := decode(raw, batch.collection, fmt.Sprintf("条目 %d · 会话 %d", entry, index))
+	value, why := readRecord(raw, batch.collection, fmt.Sprintf("条目 %d · 会话 %d", entry, index))
 	switch why {
 	case complete:
 		batch.kept += len(raw)
-		if batch.kept > MaxUpload {
+		batch.normalized += value.Bytes
+		if batch.kept > MaxUpload || batch.normalized > MaxUpload {
 			return ErrLimit
 		}
 		batch.report.Inputs = append(batch.report.Inputs, value)
