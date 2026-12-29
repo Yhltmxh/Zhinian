@@ -1,0 +1,6 @@
+# 原始设计压缩包的内容已按源文件维护。
+/zhinian-design.zip
+*:Zone.Identifier
+
+# 本地运行检查脚本产生的缓存。
+__pycache__/

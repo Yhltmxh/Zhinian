@@ -1,0 +1,151 @@
+"""用内存副本验证检查器，保留合法改动和应拒绝的单点反例。"""
+
+import io
+import re
+import tempfile
+import unittest
+from contextlib import redirect_stderr
+from pathlib import Path
+from unittest.mock import patch
+
+from check import check_product_scope, lint_source, read_source, run_tests
+from lint_docs import ARCHITECTURE, COMMENTS, ENTRY, GUIDE, PLAN, RULES, validate
+
+
+class EntryTests(unittest.TestCase):
+    def test_format_and_script_syntax(self):
+        lint_source(Path("example.py"), "value = 1\n")
+        lint_source(Path("example.md"), "换行  \n下一行\n")
+        for text, reason in [("x = 1", "换行"), ("x = 1 \n", "行尾"), ("x =\n", "语法")]:
+            with self.subTest(reason=reason), self.assertRaisesRegex(ValueError, reason):
+                lint_source(Path("example.py"), text)
+
+    def test_no_token_in_diagnostics(self):
+        lint_source(Path("test.md"), "task-" + "x" * 40 + "\n")
+        for marker in ["sk-" + "Z" * 30, "ghp_" + "A" * 36, "-----BEGIN " + "PRIVATE KEY-----"]:
+            with self.subTest(prefix=marker[:3]):
+                with self.assertRaisesRegex(ValueError, "凭据") as error:
+                    lint_source(Path("test.md"), f"示例\n{marker}\n")
+                self.assertIn("test.md:2", str(error.exception))
+                self.assertNotIn(marker, str(error.exception))
+
+    def test_invalid_text(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "bad.md"
+            path.write_bytes(b"\xff")
+            with self.assertRaisesRegex(ValueError, r"bad.md.*UTF-8"):
+                read_source(path)
+
+    def test_no_read_through_link(self):
+        # Windows 创建符号链接可能需要额外权限，模拟解析后路径发生变化。
+        with patch.object(Path, "resolve", return_value=Path("outside")), patch.object(Path, "read_text") as read:
+            with self.assertRaisesRegex(ValueError, "链接"):
+                read_source(GUIDE)
+            read.assert_not_called()
+
+    def test_no_empty_or_incomplete_suite(self):
+        def skip():
+            raise unittest.SkipTest("模拟缺少环境")
+
+        def fail():
+            self.fail("模拟断言失败")
+
+        # 内层套件刻意失败，只核外层入口是否正确拒绝，避免把预期的失败混进日志。
+        with redirect_stderr(io.StringIO()):
+            for cases, reason in [([], "未发现"), ([skip], "跳过"), ([fail], "失败")]:
+                with self.subTest(reason=reason), self.assertRaisesRegex(ValueError, reason):
+                    run_tests(unittest.TestSuite(map(unittest.FunctionTestCase, cases)))
+            run_tests(unittest.TestSuite([unittest.FunctionTestCase(lambda: None)]))
+
+    def test_product_code_needs_product_checks(self):
+        for name in ("go.mod", "internal/app/app.go", "web/package.json", "web/src/app.tsx"):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                check_product_scope(root)
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+                with self.assertRaisesRegex(ValueError, "接入"):
+                    check_product_scope(root)
+
+
+class DocumentTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        paths = [*Path(".").glob("*.md"), *Path("docs").rglob("*.md")]
+        cls.docs = {p: read_source(p) for p in paths}
+
+    def reject(self, path, old, new, reason):
+        """先确认样本确实变了，防止文案调整后误测原文。"""
+        self.assertTrue(old in self.docs[path] and old != new, f"{path} 反例需要更新")
+        changed = self.docs[path].replace(old, new, 1)
+        with self.assertRaisesRegex(ValueError, reason):
+            validate({**self.docs, path: changed})
+
+    def test_current_documents(self):
+        self.assertIn("结构检查通过", validate(self.docs))
+
+    def test_rule_retirement_and_non_rule_number(self):
+        body = re.sub(
+            r"(?ms)^### CMT-08 .*?(?=^<a name=|\Z)",
+            "CMT-08 已并入 [CMT-07](#cmt-07)。\n\nUTF-16\n",
+            self.docs[COMMENTS],
+        )
+        self.assertIn("UTF-16", body)
+        validate({**self.docs, COMMENTS: body})
+
+    def test_rule_identity(self):
+        self.reject(RULES, "### DEV-01 ", "### ", "编号")
+        self.reject(RULES, "### DEV-02 ", "### DEV-01 ", "重号")
+        self.reject(COMMENTS, "### CMT-01 ", "### DEV-01 ", "重号|编号")
+        self.reject(COMMENTS, "**反例**", "反例", "CMT-01")
+        self.reject(ENTRY, "# ", "# " + "字" * 1400, "上限")
+
+    def test_navigation_and_numbered_links(self):
+        self.reject(GUIDE, "| 01 |", "| 02 |", "场景")
+        nav = re.search(r"\[[^]]+\]\(docs/AGENTS.md\)", self.docs[ENTRY])[0]
+        self.reject(ENTRY, nav, f"`{nav}`", "入口")
+        link = re.search(r"\[A-01\]\(([^)]+)\)", self.docs[GUIDE])[1]
+        target = re.search(r"\[A-11\]\(([^)]+)\)", self.docs[GUIDE])[1]
+        self.reject(GUIDE, target, link, "A-11")
+        self.reject(ENTRY, "docs/engineering/workflow.md", "docs/engineering/checks.md", "入口")
+
+    def test_additional_documents(self):
+        page = Path("docs/engineering/new.md")
+        for link, reason in [
+            ("absent.md", "文件"),
+            ("../architecture.md#absent", "锚点"),
+            ("../../../outside.md", "越界"),
+        ]:
+            with self.subTest(link=link), self.assertRaisesRegex(ValueError, rf"new.md:2.*{reason}"):
+                validate({**self.docs, page: f"# 新文档\n[示例]({link})\n"})
+        validate({**self.docs, page: "# 新文档\n[示例](../architecture.md#agent-native)\n"})
+
+    def test_prompt_and_trace(self):
+        prompt = self.docs[PLAN].split("\n## 8 ")[1]
+        self.reject(PLAN, prompt, prompt.replace("SEC-02", ""), "提示词")
+        self.reject(PLAN, "**场景**　32、12", "**场景**　32", "A-01")
+        self.reject(PLAN, "### A-02 ", "### A-01 ", "重复")
+
+    def test_prerequisites(self):
+        for value, reason in [
+            ("A-99", "未知.*A-99"),
+            ("A-01、A-01", "重复.*A-01"),
+            ("A-02", "循环.*A-02"),
+            ("A-03", "循环.*A-02"),
+        ]:
+            with self.subTest(value=value):
+                self.reject(PLAN, "**前置**　A-01　", f"**前置**　{value}　", reason)
+
+    def test_architecture_graph(self):
+        row = re.search(r"^\| `internal/local` .+$", self.docs[ARCHITECTURE], re.M)[0]
+        self.reject(ARCHITECTURE, row, row.replace("| 无 |", "| `app` |"), "循环.*local")
+        self.reject(ARCHITECTURE, row, row.replace("| 无 |", "| `ghost` |"), "未知.*ghost")
+        self.reject(ARCHITECTURE, row, row + "\n" + row, "重复.*local")
+        self.reject(ARCHITECTURE, "|---|---|---|---|\n| `cmd/zhinian`", "| `cmd/zhinian`", "分隔")
+
+    def test_fences(self):
+        self.reject(COMMENTS, "```go\n", "```\n", "语言")
+        self.reject(COMMENTS, "```go\n", "````go\n", "未闭合")
+        example = "\n~~~text\n[A-99](absent.md)\n~~~\n"
+        validate({**self.docs, GUIDE: self.docs[GUIDE] + example})
