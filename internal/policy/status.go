@@ -22,7 +22,7 @@ type Grant struct {
 	Source string `json:"source"`
 	// Collection 表示来源下的本地集合。
 	Collection string `json:"collection"`
-	// Count 是仍由这份决定覆盖的原文版本数。接收仅针对一次输入，为 0。
+	// Count 是覆盖的原文版本数。整库阅读只允许一个库，接收单次输入为 0。
 	Count int `json:"count"`
 	// Time 记录当时的决定时间，不用于选择最新版本。
 	Time time.Time `json:"time"`

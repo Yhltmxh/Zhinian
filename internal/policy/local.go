@@ -33,6 +33,8 @@ type Policy struct {
 	now     func() time.Time
 	collect map[string]intake
 	initial string
+	// 扫描按一次已核实的整库决定运行。权限修订变化会取消旧枚举。
+	scans map[context.Context]context.CancelFunc
 }
 
 // New 只绑定当前数据根，不创建默认授权。实例中各业务模块共用同一个 Policy。
@@ -53,7 +55,7 @@ const (
 	Collect Action = "collect"
 	// Store 只允许保存选定的本地原文。
 	Store Action = "store"
-	// Read 仅供当前用户在本机浏览对应的原文版本。
+	// Read 只供本机浏览选定原文版本或检查单个明确授权的库目录。
 	Read Action = "read"
 	// Revoke 使一个已有决定失效，不恢复更早的决定。
 	Revoke Action = "revoke"
@@ -73,7 +75,7 @@ type LocalCommand struct {
 	Source string `json:"source,omitzero"`
 	// Collection 用稳定本地集合标识排除跨账号复用。撤销时不传。
 	Collection string `json:"collection,omitzero"`
-	// Records 是本次选定原文版本的摘要，采集与撤销时为空。
+	// Records 是选定原文版本的摘要或单个库根的身份，采集与撤销时为空。
 	Records []string `json:"records,omitzero"`
 	// Intake 是从预检发起永久保存时消费过的接收许可，重交不能更换清单。
 	Intake string `json:"intake,omitzero"`
@@ -147,7 +149,7 @@ func (c LocalCommand) hash() string {
 
 var chatCollection = regexp.MustCompile(`^set-[1-9][0-9]{0,3}$`)
 
-// KnownSource 仅接受已接入的来源和规范集合名。匹配成功不表示获准操作。
+// KnownSource 仅接受可导入会话的来源和规范集合名。匹配成功不表示获准操作。
 func KnownSource(source, collection string) bool {
 	return source == "example" && collection == "sample" || source == "chatgpt" && chatCollection.MatchString(collection)
 }
@@ -161,6 +163,10 @@ func (c LocalCommand) valid() bool {
 	}
 	if c.Action == Revoke {
 		return c.Source == "" && c.Collection == "" && len(c.Records) == 0 && c.Grant != ""
+	}
+	if c.Source == "markdown" {
+		return c.Action == Read && c.Grant == "" && (c.Collection == "vault" || c.Collection == "sources") &&
+			len(c.Records) == 1 && versionPattern.MatchString(c.Records[0])
 	}
 	if !KnownSource(c.Source, c.Collection) || c.Grant != "" {
 		return false
@@ -374,6 +380,11 @@ func (p *Policy) Decide(ctx context.Context, c LocalCommand) (Receipt, bool, err
 	if c.Action != Revoke && !d.fits(len(b)) {
 		return Receipt{}, false, ErrCapacity
 	}
+	// 即使落盘报错，也不能假定旧范围继续有效。先令正在枚举的调用停在下一项。
+	for scan, cancel := range p.scans {
+		cancel()
+		delete(p.scans, scan)
+	}
 	if _, err := p.data.SaveSnapshot("policy", "local", rev+1, b); err != nil {
 		return Receipt{}, false, ErrUnverified
 	}
@@ -404,6 +415,9 @@ func (p *Policy) Acquire(ctx context.Context, want Access) (func(), error) {
 }
 
 func (p *Policy) authorize(ctx context.Context, want Access) error {
+	if want.Source == "markdown" && want.Grant == "" {
+		return ErrDenied
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}

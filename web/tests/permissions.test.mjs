@@ -1,7 +1,12 @@
 /** 本机许可只按可识别用途提示用户，旧决定与新许可不能混用。 */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { permissions, receipt } from "../src/permissions.ts";
+import {
+  permissions,
+  receipt,
+  sourceLabel,
+  sourceScope,
+} from "../src/permissions.ts";
 import { request } from "../src/api.ts";
 
 const id = "G" + "a".repeat(64);
@@ -140,5 +145,28 @@ test("可查回的导出清单必须关联到接收许可，不得重复、跨�
     { previews: "other" },
   ]) {
     assert.throws(() => permissions({ ...status, ...changes }), /格式/);
+  }
+});
+
+test("整库阅读单独标明目录类型，不能代替原文权限或上传来源", () => {
+  for (const collection of ["vault", "sources"]) {
+    const value = { ...grant, action: "read", source: "markdown", collection };
+    assert.deepEqual(permissions({ head, grants: [value] }).grants, [value]);
+    assert.equal(
+      sourceLabel(value),
+      collection === "vault" ? "主库全部 Markdown" : "资料库全部 Markdown",
+    );
+    assert.throws(() => sourceScope(value.source, value.collection), /格式/);
+    for (const change of [
+      { action: "store" },
+      { action: "collect", count: 0 },
+      { collection: "private" },
+      { count: 2 },
+    ]) {
+      assert.throws(
+        () => permissions({ head, grants: [{ ...value, ...change }] }),
+        /格式/,
+      );
+    }
   }
 });

@@ -73,7 +73,9 @@ export function Grants({ token, status, expire, refresh }: GrantsProps) {
                   <div>
                     <strong>
                       {purpose[g.action]} · {sourceLabel(g)}
-                      {g.count ? " · " + g.count + " 条" : ""}
+                      {g.count && g.source !== "markdown"
+                        ? " · " + g.count + " 条"
+                        : ""}
                     </strong>
                     <small>
                       {new Date(g.time).toLocaleString("zh-CN", {
@@ -100,7 +102,9 @@ export function Grants({ token, status, expire, refresh }: GrantsProps) {
                 {g.id === confirm && (
                   <div className="confirm-revoke">
                     <p tabIndex={-1} ref={panel}>
-                      {impact[g.action]}
+                      {g.source === "markdown"
+                        ? "本库的扫描将停止，文件清单与原文会隐藏。磁盘文件和单独授权的归档阅读不受影响。"
+                        : impact[g.action]}
                     </p>
                     <div className="row">
                       <button disabled={action.pending} onClick={clear}>
