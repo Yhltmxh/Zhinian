@@ -1,0 +1,220 @@
+// Package httpui 隔离本机浏览器会话，私有操作只经 app 进入业务层。
+package httpui
+
+import (
+	"crypto/rand"
+	"encoding/json/v2"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Yhltmxh/Zhinian/internal/app"
+)
+
+// Server 只供绑定到 127.0.0.1 动态端口的单个实例使用。
+type Server struct {
+	host       string
+	display    func(string)
+	now        func() time.Time
+	mu         sync.Mutex
+	code       string
+	expires    time.Time
+	nextTicket time.Time
+	tries      int
+	sessions   map[string]time.Time
+}
+
+// New 按监听所得的 host:port 建立会话，display 仅在启动器窗口显示短码。
+func New(host string, display func(string)) *Server {
+	return &Server{host: host, display: display, now: time.Now, sessions: make(map[string]time.Time)}
+}
+
+// PairingCode 在启动窗口显示替代旧码的短码，两分钟内有效，最多尝试五次。
+func (s *Server) PairingCode() {
+	s.issue(false)
+}
+
+func (s *Server) issue(browser bool) bool {
+	code := rand.Text()[:8]
+	s.mu.Lock()
+	if browser {
+		if s.now().Before(s.nextTicket) {
+			s.mu.Unlock()
+			return false
+		}
+		s.nextTicket = s.now().Add(5 * time.Second)
+	}
+	s.code = code
+	s.expires = s.now().Add(2 * time.Minute)
+	s.tries = 5
+	s.mu.Unlock()
+	s.display(code)
+	return true
+}
+
+func (s *Server) authenticated(r *http.Request) bool {
+	token := r.Header.Get("X-Zhinian-Session")
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	end, ok := s.sessions[token]
+	return ok && single(r, "X-Zhinian-Session", token) && s.now().Before(end)
+}
+
+// exchange 在同一临界区消费票据并签发会话，避免两个页面同时兑付。
+func (s *Server) exchange(code string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.tries == 0 || !s.now().Before(s.expires) || s.code == "" {
+		return ""
+	}
+	s.tries--
+	if code != s.code {
+		return ""
+	}
+	s.code = ""
+	for token, end := range s.sessions {
+		if !s.now().Before(end) {
+			delete(s.sessions, token)
+		}
+	}
+	token := rand.Text()
+	s.sessions[token] = s.now().Add(30 * time.Minute)
+	return token
+}
+
+// 固定错误码只指示恢复方式。解析器错误可能包含原始字段，禁止直接回显。
+func fail(w http.ResponseWriter, status int, code string) {
+	reply(w, status, map[string]string{"error": code})
+}
+
+func reply(w http.ResponseWriter, status int, value any) {
+	data, err := json.Marshal(value)
+	if err != nil {
+		http.Error(w, "response_error", 500)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	// 对端已断开时不能据此重做业务动作。
+	if _, err = w.Write(data); err != nil {
+		return
+	}
+}
+
+func single(r *http.Request, key, value string) bool {
+	values := r.Header.Values(key)
+	return len(values) == 1 && values[0] == value
+}
+
+// 绑定实际监听端口，浏览器的同站判定不能代替同源。拒绝重复头，
+// 并在读取正文和消耗票据之前检查，避免跨站页面干扰本机操作。
+func (s *Server) allowed(r *http.Request) bool {
+	peer, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil || peer != "127.0.0.1" || r.Host != s.host || r.URL.RawQuery != "" || r.URL.RawPath != "" {
+		return false
+	}
+	origin := "http://" + s.host
+	if len(r.Header.Values("Origin")) > 0 && !single(r, "Origin", origin) {
+		return false
+	}
+	if !strings.HasPrefix(r.URL.Path, "/api/") {
+		return r.Method == "GET"
+	}
+	if !single(r, "X-Zhinian-Request", "1") {
+		return false
+	}
+	if len(r.Header.Values("Sec-Fetch-Site")) > 0 && !single(r, "Sec-Fetch-Site", "same-origin") {
+		return false
+	}
+	return r.Method == "GET" || r.Method == "POST" && single(r, "Origin", origin) && single(r, "Content-Type", "application/json")
+}
+
+// readBody 也限制分块请求实际字节数，读取未完成时不得进入业务操作。
+func readBody(w http.ResponseWriter, r *http.Request, limit int64) ([]byte, bool) {
+	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
+	if err != nil {
+		var over *http.MaxBytesError
+		if errors.As(err, &over) {
+			fail(w, 413, "too_large")
+		} else {
+			fail(w, 400, "incomplete")
+		}
+		return nil, false
+	}
+	return data, true
+}
+
+func decode(w http.ResponseWriter, r *http.Request, limit int64, dst any) bool {
+	data, ok := readBody(w, r, limit)
+	if !ok {
+		return false
+	}
+	if !strings.HasPrefix(strings.TrimSpace(string(data)), "{") || json.Unmarshal(data, dst, json.RejectUnknownMembers(true)) != nil {
+		fail(w, 400, "invalid")
+		return false
+	}
+	return true
+}
+
+// ServeHTTP 校验本机访问边界后才允许命令进入。
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
+	w.Header().Set("X-Frame-Options", "DENY")
+	if !s.allowed(r) {
+		fail(w, 403, "forbidden")
+		return
+	}
+	if r.Method == "POST" && r.URL.Path == "/api/pair" {
+		var form struct {
+			// Code 是本机窗口显示的一次性票据。
+			Code string `json:"code"`
+		}
+		if !decode(w, r, 1024, &form) {
+			return
+		}
+		token := s.exchange(form.Code)
+		if token == "" {
+			fail(w, 401, "pair_failed")
+			return
+		}
+		reply(w, 200, map[string]string{"token": token})
+		return
+	}
+	if r.Method == "POST" && r.URL.Path == "/api/ticket" {
+		if !decode(w, r, 1024, &struct{}{}) {
+			return
+		}
+		if !s.issue(true) {
+			fail(w, 429, "slow_down")
+			return
+		}
+		reply(w, 200, map[string]bool{"shown": true})
+		return
+	}
+	if !s.authenticated(r) {
+		fail(w, 401, "session_expired")
+		return
+	}
+	if r.Method == "POST" && r.URL.Path == "/api/demo" {
+		data, ok := readBody(w, r, 1<<20)
+		if !ok {
+			return
+		}
+		result, err := app.InspectDemo(data)
+		if err != nil {
+			fail(w, 400, "invalid_demo")
+			return
+		}
+		reply(w, 200, result)
+		return
+	}
+	fail(w, 404, "missing")
+}
