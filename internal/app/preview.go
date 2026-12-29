@@ -44,6 +44,10 @@ type Option struct {
 	Title string `json:"title"`
 	// Messages 是本项可保留的消息数。
 	Messages int `json:"messages"`
+	// Known 表示在已完成的任务中找到了同一会话版本，不表示文件未被人工修改。
+	Known bool `json:"known,omitzero"`
+	// Bytes 是导出中此项参与签收的字节数，与页面选择一起累计。
+	Bytes int `json:"bytes,omitzero"`
 	// Created 是导出明确提供的会话时间。
 	Created string `json:"created,omitzero"`
 	// Project 仅展示可核实的来源项目名称。
@@ -66,6 +70,10 @@ type Preview struct {
 	Invalid int `json:"invalid"`
 	// Collection 为此次 ChatGPT 上传选择的本机集合号，内置样本不带编号。
 	Collection int `json:"collection,omitzero"`
+	// Limit 是本批可签收的原文总字节数，仅对文件导入展示。
+	Limit int `json:"limit,omitzero"`
+	// Isolated 是无法用于核对重复的既有任务数。
+	Isolated int `json:"isolated,omitzero"`
 	// Unrecognized 是无法确认属于会话的记录数。
 	Unrecognized int `json:"unrecognized,omitzero"`
 	// Unmatched 是资料或路径关系尚待核实的会话数。

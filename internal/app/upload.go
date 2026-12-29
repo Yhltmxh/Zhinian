@@ -121,11 +121,7 @@ func (a *App) InspectUpload(ctx context.Context, ticket UploadTicket, source io.
 		p.view.Invalid += parsed.Invalid
 		p.view.Unrecognized, p.view.Unmatched = parsed.Unrecognized, parsed.Unmatched
 		p.view.Unsupported, p.view.Ignored = parsed.Unsupported, parsed.Ignored
-		for i := range p.view.Options {
-			opt := &p.view.Options[i]
-			in := p.input[opt.ID]
-			opt.Created, opt.Project, opt.Location = in.Created, in.ProjectName, in.Location
-		}
+		err = a.annotateUpload(ctx, p)
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -136,6 +132,29 @@ func (a *App) InspectUpload(ctx context.Context, ticket UploadTicket, source io.
 	}
 	a.keep(p)
 	return p.copy(), nil
+}
+
+// 仅据已完成的任务回执提示重导，不为预检另行读取已归档的正文。
+func (a *App) annotateUpload(ctx context.Context, p *selection) error {
+	index, isolated, err := a.archiveIndex(ctx)
+	if err != nil {
+		return err
+	}
+	known := make(map[string]bool, len(index))
+	for _, entry := range index {
+		known[entry.ref.Scope()] = true
+	}
+	p.view.Limit, p.view.Isolated = importLimit, isolated
+	for i := range p.view.Options {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		opt := &p.view.Options[i]
+		in := p.input[opt.ID]
+		opt.Created, opt.Project, opt.Location = in.Created, in.ProjectName, in.Location
+		opt.Known, opt.Bytes = known[opt.ID], inputSize(in)
+	}
+	return nil
 }
 
 // 等待中断回调退出再交还输入，避免操作下一次请求。
@@ -166,6 +185,8 @@ func (a *App) finishUpload(ctx context.Context, id string, err error) error {
 		return ErrStopped
 	case ctx.Err() != nil:
 		return ctx.Err()
+	case errors.Is(err, ErrStorage):
+		return ErrStorage
 	case errors.Is(err, chatgpt.ErrLimit):
 		return ErrUploadLimit
 	case err != nil:

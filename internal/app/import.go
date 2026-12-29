@@ -9,6 +9,7 @@ import (
 	"slices"
 
 	"github.com/Yhltmxh/Zhinian/internal/archive"
+	"github.com/Yhltmxh/Zhinian/internal/local"
 	"github.com/Yhltmxh/Zhinian/internal/policy"
 )
 
@@ -129,10 +130,22 @@ func importResult(item Item) bool {
 	}
 }
 
+// 除了原文还要写冻结清单、逐项状态、取消和暂停回执。超限须在新增保存许可之前拒绝。
+const importLimit = local.SnapshotLimit - (3 << 20)
+
+func inputSize(in archive.Input) int {
+	body, err := json.Marshal(in)
+	if err != nil {
+		return importLimit + 1
+	}
+	return len(body)
+}
+
 // freeze 仅接收后台已经核验的确切选择，拒绝异源输入。
 func (p *selection) freeze(cmd ImportCommand) (jobRecord, importBatch, error) {
 	r := jobRecord{Schema: 1, Kind: "import", RequestKey: cmd.RequestKey, State: "queued"}
 	b := importBatch{Command: cmd}
+	bytesLeft := importLimit
 	for _, id := range cmd.Selected {
 		in, ok := p.input[id]
 		if !ok {
@@ -144,6 +157,10 @@ func (p *selection) freeze(cmd ImportCommand) (jobRecord, importBatch, error) {
 		}
 		if len(b.Records) > 0 && (ref.Source != b.Records[0].Ref.Source || ref.Collection != b.Records[0].Ref.Collection) {
 			return r, b, ErrInvalid
+		}
+		bytesLeft -= inputSize(in)
+		if bytesLeft < 0 {
+			return r, b, ErrUploadLimit
 		}
 		store := ref.StoreScope(in.Location)
 		b.Records = append(b.Records, frozenRecord{Ref: ref, Store: store})
