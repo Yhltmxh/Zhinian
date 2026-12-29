@@ -15,9 +15,9 @@ type CancelCommand struct {
 	// ExpectedRevision 是决定时看到的任务修订。
 	ExpectedRevision uint64 `json:"expectedRevision"`
 	// Item 从 1 开始，与签收清单顺序一致。整批停止时为 0。
-	Item int `json:"item"`
+	Item int `json:"item,omitzero"`
 	// All 仅在用户明确选择停止整批时为真。
-	All bool `json:"all"`
+	All bool `json:"all,omitzero"`
 }
 
 // Cancel 持久化用户取消决定，不撤销已确认的逐项结果。

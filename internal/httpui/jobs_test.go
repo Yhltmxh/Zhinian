@@ -111,6 +111,10 @@ func TestTaskRequestRejection(t *testing.T) {
 		status             int
 	}{
 		{"POST", "/api/jobs/demo", strings.Repeat("a", 5000), 413},
+		{"POST", "/api/jobs/demo", strings.Replace(submitBody, "true", "null", 1), 400},
+		{"POST", path + "/cancel", strings.Replace(cancelBody, `"item":1`, `"item":null,"all":true`, 1), 400},
+		{"POST", path + "/cancel", strings.Replace(cancelBody, `"item":1`, `"item":0,"all":true`, 1), 400},
+		{"POST", path + "/cancel", strings.Replace(cancelBody, `"item":1`, `"item":1,"all":false`, 1), 400},
 		{"POST", "/api/jobs/demo", strings.Replace(submitBody, "true", "true,\"text\":\"隐私\"", 1), 400},
 		{"POST", "/api/jobs/demo", strings.Replace(submitBody, "true", "true,\"slow\":false", 1), 400},
 		{"POST", path + "/cancel", strings.Replace(cancelBody, `,"item":1`, "", 1), 400},
@@ -164,5 +168,18 @@ func TestSessionLostDuringSubmission(t *testing.T) {
 	}
 	if list, err := s.App.Jobs(); err != nil || len(list.Jobs) != 0 {
 		t.Fatal("会话失效仍接单")
+	}
+}
+
+func TestExplicitStopFromGoCommand(t *testing.T) {
+	s, token := taskServer(t, t.TempDir())
+	j := accepted(t, serve(s, request("POST", "/api/jobs/demo", submitBody, token)), 202)
+	body, err := json.Marshal(app.CancelCommand{RequestKey: "1a8d041aa119402b8827f3803ef4d963", ExpectedRevision: j.Revision, All: true})
+	if err != nil || strings.Contains(string(body), `"item"`) {
+		t.Fatal("整批命令不得携带单项目标", err)
+	}
+	got := accepted(t, serve(s, request("POST", "/api/jobs/"+j.ID+"/cancel", string(body), token)), 200)
+	if got.State != "cancelled" || got.Revision != 2 {
+		t.Fatal("明确停止整批没有生效")
 	}
 }

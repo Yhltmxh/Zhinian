@@ -1,6 +1,8 @@
 package httpui
 
 import (
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"net/http"
 	"strings"
@@ -8,9 +10,26 @@ import (
 	"github.com/Yhltmxh/Zhinian/internal/app"
 )
 
-// command 只适用于已在入口检查过会话的请求。慢请求读完时可能已过期，交给业务层之前再查一次。
-func (s *Server) command(w http.ResponseWriter, r *http.Request, dst any) bool {
-	if !decode(w, r, 4096, dst) {
+// taskCommand 接受已在入口检查过会话的扁平任务命令。交给业务层之前再查一次会话。
+func (s *Server) taskCommand(w http.ResponseWriter, r *http.Request, dst any) bool {
+	data, ok := readBody(w, r, 4096)
+	if !ok {
+		return false
+	}
+	// null 会被解码为 Go 零值，先检查实际提供的字段，不能将模糊的目标扩大为整批。
+	var fields map[string]jsontext.Value
+	if json.Unmarshal(data, &fields) != nil || fields == nil || (fields["item"] != nil && fields["all"] != nil) {
+		fail(w, 400, "invalid")
+		return false
+	}
+	for _, v := range fields {
+		if v.Kind() == 'n' {
+			fail(w, 400, "invalid")
+			return false
+		}
+	}
+	if json.Unmarshal(data, dst, json.RejectUnknownMembers(true)) != nil {
+		fail(w, 400, "invalid")
 		return false
 	}
 	if !s.authenticated(r) {
@@ -34,7 +53,7 @@ func (s *Server) jobs(w http.ResponseWriter, r *http.Request) {
 		return
 	case path == "/api/jobs/demo" && r.Method == "POST":
 		var cmd app.DemoCommand
-		if !s.command(w, r, &cmd) {
+		if !s.taskCommand(w, r, &cmd) {
 			return
 		}
 		job, err := s.App.Submit(r.Context(), cmd)
@@ -50,7 +69,7 @@ func (s *Server) jobs(w http.ResponseWriter, r *http.Request) {
 		}
 		if r.Method == "POST" && action == "cancel" {
 			var cmd app.CancelCommand
-			if !s.command(w, r, &cmd) {
+			if !s.taskCommand(w, r, &cmd) {
 				return
 			}
 			job, err := s.App.Cancel(r.Context(), id, cmd)
