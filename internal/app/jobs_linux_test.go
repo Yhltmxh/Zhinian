@@ -1,8 +1,10 @@
 package app
 
 import (
+	"bytes"
 	"errors"
 	"os"
+	"os/exec"
 	"os/signal"
 	"strings"
 	"syscall"
@@ -10,7 +12,21 @@ import (
 )
 
 func TestWriteFailureHidesPath(t *testing.T) {
-	dir := t.TempDir()
+	dir := os.Getenv("ZHINIAN_TEST_SHORT_WRITE")
+	if dir == "" {
+		// 文件上限也会限制 go test 自身的缓存日志。只在不持有父进程日志的子进程注入。
+		exe, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.CommandContext(t.Context(), exe, "-test.run=^TestWriteFailureHidesPath$", "-test.v")
+		cmd.Env = []string{"ZHINIAN_TEST_SHORT_WRITE=" + t.TempDir()}
+		output, err := cmd.CombinedOutput()
+		if err != nil || !bytes.Contains(output, []byte("--- PASS: TestWriteFailureHidesPath ")) {
+			t.Fatal("独立进程未证实短写拒绝及诊断隔离", err)
+		}
+		return
+	}
 	a := openApp(t, dir)
 	defer closeApp(t, a)
 	// 限制仅作用于本测试进程。用真实文件写失败保证能发现底层 PathError 透传。
