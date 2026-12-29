@@ -46,3 +46,30 @@ func TestCitationsBoundedAndCancelable(t *testing.T) {
 		}
 	}
 }
+
+// 列表内的示例和原文控制符一样没有导航含义。还要确保结束标记后的真实内容仍可定位。
+func TestCitationSkipsListExamplesAndHTML(t *testing.T) {
+	unit := strings.Repeat("3", 64)
+	first := "依据 C" + unit + "@V" + unit + "/M1@" + unit
+	second := strings.Replace(first, "/M1@", "/M2@", 1)
+	for _, block := range []struct{ begin, end string }{
+		{"- ~~~text", "  ~~~"}, {"9) ```go\n", "   ```"}, {"10. ~~~~", "    ~~~~"}, {"- - ~~~", "    ~~~"},
+		{"<pre><code>", "</code></pre>"}, {"<CODE class=\"lang\">", "</code >"}, {"<pre title='>'>", "</PRE>"},
+		{"<script>", "</script>"}, {"<textarea>", "</textarea>"}, {"<!--\n<pre>", "</pre>\n-->"},
+	} {
+		p := Page{Text: block.begin + "\n  " + first + "\n  #示例 [[示例]]\n" + block.end + "\n\n# 真实\n#记录\n" + second}
+		refs, _, err := p.Citations(t.Context())
+		if err != nil || len(refs) != 1 || refs[0].Position != 2 {
+			t.Errorf("未分清 %q 里的示例和正文依据", block.begin)
+		}
+		props := metadata("a.md", p.Text)
+		if props.Title != "真实" || strings.Join(props.Tags, ",") != "记录" {
+			t.Errorf("从 %q 里的示例生成属性或漏掉正文", block.begin)
+		}
+		for line := range prose(p.Text, 0) {
+			if strings.Contains(line, "[[示例]]") {
+				t.Errorf("未排除 %q 中的示例链接", block.begin)
+			}
+		}
+	}
+}
