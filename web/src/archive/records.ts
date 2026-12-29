@@ -177,15 +177,24 @@ function checkedBranch(value: unknown, messages: Message[], source: string) {
   if (source !== "chatgpt" || !record(value) || typeof value.tip !== "string")
     return invalid();
   const tip = value.tip;
+  const declared = value.declared;
+  if (
+    declared !== undefined &&
+    (tip ||
+      !nonempty(declared) ||
+      !leaves(messages).some((m) => m.key === declared))
+  )
+    return invalid();
+  const choice = { tip, ...(declared ? { declared } : {}) };
   if (value.gaps !== undefined) {
     if (tip || !Array.isArray(value.gaps) || value.gaps.length === 0)
       return invalid();
     const gaps = value.gaps.map((v: unknown) => gap(v, seen));
-    return { tip, gaps };
+    return { ...choice, gaps };
   }
   if (linear || (tip && !leaves(messages).some((m) => m.key === tip)))
     return invalid();
-  return { tip };
+  return choice;
 }
 
 /** 详情必须对应已获阅读许可的选择编号，原文位置只作展示，不生成文件或外站链接。 */

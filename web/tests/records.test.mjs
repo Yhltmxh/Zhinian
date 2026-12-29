@@ -178,3 +178,27 @@ test("分叉只能沿父消息回溯，不能把互斥的选项合在一起", ()
     assert.throws(() => read({ ...tree, ...changes }), /格式/);
   }
 });
+
+test("缺口处的已知末条只供核对，不能替换可核实的路径", () => {
+  const chat = { source: "chatgpt", collection: "set-1" };
+  const gaps = [{ message: "1", relation: "child", node: "lost" }];
+  const read = (branch) =>
+    original(
+      {
+        ...data,
+        path: "chatgpt/" + ref.id + "/对话.md",
+        ref: { ...ref, ...chat },
+        input: { ...input, ...chat, branch },
+      },
+      opened,
+    ).input.branch;
+  const partial = { tip: "", declared: "2", gaps };
+  assert.deepEqual(read(partial), partial);
+  for (const changes of [
+    { declared: "absent" },
+    { declared: "1" },
+    { tip: "2" },
+  ]) {
+    assert.throws(() => read({ ...partial, ...changes }), /格式/);
+  }
+});

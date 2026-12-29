@@ -91,3 +91,17 @@ func TestCyclicOrDuplicateEdge(t *testing.T) {
 		}
 	}
 }
+
+func TestIncompleteTreeKeepsDeclaredChoice(t *testing.T) {
+	damaged := strings.Replace(branching, `"decline", "pick"`, `"decline", "pick","lost"`, 1)
+	seen := map[archive.Ref]bool{}
+	for _, choice := range []string{"pick", "decline", ""} {
+		raw := strings.Replace(damaged, `"current_node": "pick"`, `"current_node":"`+choice+`"`, 1)
+		in := interpreted(t, raw)
+		ref, err := archive.Identify(in)
+		if err != nil || in.Selected() != nil || in.Branch == nil || len(in.Branch.Gaps) != 1 || seen[ref] {
+			t.Fatal("另一支缺项抹去了导出选择，或仍允许提炼")
+		}
+		seen[ref] = true
+	}
+}

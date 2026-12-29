@@ -223,3 +223,20 @@ func TestReportUnknownBranch(t *testing.T) {
 		t.Fatal("不能区分待核对路径，或泄露原文和断点标识", err)
 	}
 }
+
+func TestUploadKeepsPartialChoicesApart(t *testing.T) {
+	a := openApp(t, t.TempDir())
+	defer closeApp(t, a)
+	defer a.Stop()
+	raw := strings.Replace(exported, `"children":[]`, `"children":["lost"]`, 1)
+	other := strings.Replace(raw, `"current_node":"a"`, `"current_node":null`, 1)
+	p, err := a.InspectUpload(t.Context(), uploadTicket(t, a, "1", 1), strings.NewReader("["+raw+","+other+","+raw+"]"))
+	if err != nil || len(p.Options) != 2 || p.Duplicates != 1 {
+		t.Fatal("分支未知时不同选择被当成同一项", err)
+	}
+	for _, opt := range p.Options {
+		if opt.Branch != "unknown" {
+			t.Fatal("缺口被当成可提炼路径")
+		}
+	}
+}

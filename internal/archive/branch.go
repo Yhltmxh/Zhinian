@@ -6,6 +6,8 @@ import "slices"
 type Branch struct {
 	// Tip 是选定路径的末条消息键。无法核实时为空，不能猜第一条或最后一条。
 	Tip string `json:"tip"`
+	// Declared 保留仍能定位到的导出末条。路径不完整时仅供手工核对，不能作为 Tip。
+	Declared string `json:"declared,omitzero"`
 	// Gaps 保存无法接上的原始节点线索。缺项不等同于删除。
 	Gaps []Gap `json:"gaps,omitempty"`
 }
@@ -66,9 +68,15 @@ func (in Input) validPath() bool {
 	if in.Source != "chatgpt" || linear && len(b.Gaps) == 0 {
 		return false
 	}
+	leaf := func(key string) bool {
+		_, exists := seen[key]
+		return exists && !slices.ContainsFunc(in.Messages, func(m Message) bool { return m.Parent == key })
+	}
 	if b.Tip != "" {
-		_, exists := seen[b.Tip]
-		return exists && len(b.Gaps) == 0 && !slices.ContainsFunc(in.Messages, func(m Message) bool { return m.Parent == b.Tip })
+		return b.Declared == "" && len(b.Gaps) == 0 && leaf(b.Tip)
+	}
+	if b.Declared != "" && !leaf(b.Declared) {
+		return false
 	}
 	for _, gap := range b.Gaps {
 		parent, found := seen[gap.Message]

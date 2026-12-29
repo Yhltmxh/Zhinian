@@ -726,6 +726,7 @@ try {
   await allowRead.click();
   await original.getByText(/分支未知，待核对/).waitFor();
   assert.deepEqual(await branchTexts.allTextContents(), ["我选 B"]);
+  await original.getByText(/导出指向消息/).waitFor();
   await original.getByText("查看 1 处缺口").click();
   await original.getByText("choices", { exact: true }).waitFor();
   assert.equal(uploadCount.length, 3);

@@ -128,6 +128,9 @@ func (c conversation) sequence(in *archive.Input) issue {
 			branch.Gaps = append(branch.Gaps, archive.Gap{Relation: "current", Node: c.Current})
 		} else if roots == 1 && len(branch.Gaps) == 0 {
 			branch.Tip = tip.Key
+		} else {
+			// 另一支有缺口时仍保留导出的消息选择，不能把不同选择误作同一快照。
+			branch.Declared = tip.Key
 		}
 	}
 	if leaves > 1 || len(branch.Gaps) > 0 {

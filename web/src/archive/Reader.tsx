@@ -79,7 +79,11 @@ export function Reader({ token, selected, failed }: ReaderProps) {
                 {ends.map((m, index) => (
                   <option key={m.key} value={m.position}>
                     分支 {index + 1} · 至第 {m.position} 条
-                    {m.key === branch.tip ? "（所选）" : ""}
+                    {m.key === branch.tip
+                      ? "（所选）"
+                      : m.key === branch.declared
+                        ? "（指向）"
+                        : ""}
                   </option>
                 ))}
               </select>
@@ -92,7 +96,12 @@ export function Reader({ token, selected, failed }: ReaderProps) {
                 visible.length +
                 " 条消息。切换仅影响本次阅读。"}
           </small>
-          {branch.gaps && (
+          {branch.declared && (
+            <small>
+              导出指向消息 <bdi>{branch.declared}</bdi>，完整路径未核实。
+            </small>
+          )}
+          {"gaps" in branch && (
             <details>
               <summary>查看 {branch.gaps.length} 处缺口</summary>
               {branch.gaps.map((g, i) => (

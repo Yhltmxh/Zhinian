@@ -76,6 +76,9 @@ func markdown(in Input, ref Ref) []byte {
 		out.WriteString("各条按上文定位。不同分支的相邻回复不能连读。\n\n")
 		if b.Tip == "" {
 			fmt.Fprintf(&out, "分支未知 · 仅归档 · %d 处缺口，待核对\n\n", len(b.Gaps))
+			if b.Declared != "" {
+				fmt.Fprintf(&out, "导出指向消息 %s，完整路径未核实。\n\n", inline(b.Declared))
+			}
 		} else {
 			fmt.Fprintf(&out, "导出选中路径止于消息 %s\n\n", inline(b.Tip))
 		}
