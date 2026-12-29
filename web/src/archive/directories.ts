@@ -1,5 +1,10 @@
 /** 核对挂载位置、阅读许可与原文版本。相对路径只作展示和本地筛选，不能提交给后台。 */
 import { count, grantID, invalid, nonempty, record } from "../api.ts";
+import {
+  citations,
+  type CitationLink,
+  type CitationQuery,
+} from "./citations.ts";
 import { digest, type Permissions } from "../permissions.ts";
 
 /** 两个阅读范围互不包含。 */
@@ -58,6 +63,8 @@ export function location(value: unknown, kind: Kind, status: Permissions) {
 
 /** 每次完整检查或打开选定文件都重新核对同一目录授权。 */
 export interface Query {
+  /** 主库笔记内重新核对一条证据，与同库跳转互斥。 */
+  cite?: CitationQuery;
   /** 用户切换到的库。 */
   kind: Kind;
   /** 此用途对应的目录选择号。 */
@@ -255,6 +262,10 @@ export interface DirectoryView {
   };
   /** 另有证据读权时才提供归档清单行。 */
   originalId?: string;
+  /** 笔记所载依据，按文中顺序展示。 */
+  citations?: CitationLink[];
+  /** 是否还有超限的引用。 */
+  citationsLimited?: boolean;
 }
 
 /** 交叉核实选择号、位置、许可和正文所属项。仅列清单的请求不得返回正文。 */
@@ -283,6 +294,13 @@ export function checkedView(value: unknown, query: Query): DirectoryView {
     skipped,
     missing,
   };
+  const hasCitations = value.citations !== undefined;
+  if (
+    (hasCitations && (query.kind !== "vault" || !query.selected)) ||
+    (query.cite && (query.via || !hasCitations)) ||
+    (value.citationsLimited !== undefined && !hasCitations)
+  )
+    return invalid();
   if (query.selected === undefined) {
     if (page !== undefined || originalId !== undefined || query.via)
       return invalid();
@@ -309,6 +327,14 @@ export function checkedView(value: unknown, query: Query): DirectoryView {
     if (page.linksLimited !== true || view.page.links?.length !== 128)
       return invalid();
     view.page.linksLimited = true;
+  }
+  if (hasCitations) {
+    view.citations = citations(value.citations, page.text, query.cite);
+    if (value.citationsLimited !== undefined) {
+      if (value.citationsLimited !== true || view.citations.length !== 128)
+        return invalid();
+      view.citationsLimited = true;
+    }
   }
   if (originalId !== undefined) {
     if (

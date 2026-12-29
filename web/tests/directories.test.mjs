@@ -259,3 +259,118 @@ test("用同库链接打开时必须仍能找到来源且目标没有歧义", ()
     /格式/,
   );
 });
+
+const point = {
+  conversation: "C" + id,
+  version: "f".repeat(64),
+  position: 2,
+  mark: "3".repeat(64),
+};
+const sourceGrant = "G" + "9".repeat(64);
+const words = { title: "合成讨论", role: "user", text: "我选 B。\n", at: "" };
+const link = { ...point, grant: sourceGrant };
+const cited = { ...link, quote: words, originalId: "7".repeat(64) };
+const line =
+  "依据 " + point.conversation + "@V" + point.version + "/M2@" + point.mark;
+const viewWithRef = {
+  ...raw,
+  page: { ...page, text: "# 讨论\n" + line + "\n" + line + "\n" },
+};
+const withQuote = { ...cmd, cite: { number: 2, grant: sourceGrant } };
+
+test("引用只展示选中位置的原始消息，断开资料库仍显示笔记本身", () => {
+  const data = { ...viewWithRef, citations: [link, cited] };
+  assert.deepEqual(checkedView(data, withQuote).citations, data.citations);
+  const offline = { ...viewWithRef, citations: [point, point] };
+  assert.deepEqual(checkedView(offline, cmd).citations, offline.citations);
+  assert.deepEqual(
+    checkedView(offline, withQuote).citations,
+    offline.citations,
+  );
+  assert.deepEqual(
+    checkedView({ ...viewWithRef, citations: [link] }, cmd).citations,
+    [link],
+  );
+});
+
+test("版本不在正文、未请求的原话、许可串用、响应串位和非法消息均拒绝", () => {
+  const data = { ...viewWithRef, citations: [link, cited] };
+  for (const c of [
+    cmd,
+    { ...cmd, kind: "sources", cite: withQuote.cite },
+    { ...cmd, cite: { number: 3, grant: sourceGrant } },
+    { ...cmd, cite: { number: 1, grant: sourceGrant } },
+    { ...cmd, cite: { number: 2, grant } },
+    { ...withQuote, via: { from: selected, number: 1 } },
+  ])
+    assert.throws(() => checkedView(data, c));
+  for (const patch of [
+    { citations: undefined },
+    { citations: [link, link] },
+    { citations: [cited, cited] },
+    { citations: [link, cited, link] },
+    { citationsLimited: true },
+    { page },
+    { citations: [link, { ...cited, position: 3 }] },
+    { citations: [link, { ...cited, mark: "x" }] },
+    { citations: [link, { ...cited, grant: undefined }] },
+    { citations: [link, { ...cited, originalId: undefined }] },
+    ...[
+      { role: "system" },
+      { at: "今天" },
+      { title: undefined },
+      { text: "" },
+      { text: 5 },
+    ].map((x) => ({
+      citations: [link, { ...cited, quote: { ...words, ...x } }],
+    })),
+  ])
+    assert.throws(() => checkedView({ ...data, ...patch }, withQuote));
+  assert.throws(() =>
+    checkedView(
+      { ...raw, page: undefined, citations: [link] },
+      { ...cmd, selected: undefined },
+    ),
+  );
+  assert.throws(() =>
+    checkedView(
+      { ...viewWithRef, citations: [{ ...link, originalId: id }] },
+      cmd,
+    ),
+  );
+  assert.throws(() =>
+    checkedView(
+      { ...viewWithRef, citations: [link] },
+      { ...cmd, kind: "sources" },
+    ),
+  );
+});
+
+test("引用菜单最多列 128 项，截断保留正文，第 4096 条消息仍可核对", () => {
+  const item = { ...link, position: 4096 };
+  const last = {
+    ...raw,
+    page: {
+      ...page,
+      text: (line.replace("/M2@", "/M4096@") + "\r\n").repeat(129),
+    },
+    citations: Array(128).fill(item),
+    citationsLimited: true,
+  };
+  assert.deepEqual(checkedView(last, cmd), last);
+  assert.throws(() =>
+    checkedView({ ...last, citations: [...last.citations, item] }, cmd),
+  );
+  assert.throws(() => checkedView({ ...last, citationsLimited: false }, cmd));
+  assert.throws(() =>
+    checkedView(
+      {
+        ...last,
+        citations: [{ ...item, position: 4097 }],
+        citationsLimited: undefined,
+        page: { ...page, text: line.replace("/M2@", "/M4097@") },
+      },
+      cmd,
+    ),
+  );
+});
