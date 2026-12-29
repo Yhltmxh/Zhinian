@@ -206,6 +206,9 @@ func (a *App) AllowRead(ctx context.Context, c ReadCommand) (policy.Receipt, err
 	if a.stopped {
 		return policy.Receipt{}, ErrStopped
 	}
+	if a.backup != "" {
+		return policy.Receipt{}, ErrBackingUp
+	}
 	receipt, _, err := a.policy.Decide(ctx, cmd)
 	return receipt, permissionError(err)
 }

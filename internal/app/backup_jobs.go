@@ -223,12 +223,19 @@ func (a *App) backupTarget() Directory {
 
 // Backups 查询所选根、当前授权和每次备份的执行结果，不枚举或读取任何备份正文。
 func (a *App) Backups(ctx context.Context) (BackupPanel, error) {
+	a.mu.Lock()
+	blocked := a.backupBlocked
+	a.mu.Unlock()
+	if blocked {
+		return BackupPanel{}, ErrStorage
+	}
 	choices, err := a.Directories(ctx)
 	if err != nil {
 		return BackupPanel{}, err
 	}
 	view := BackupPanel{Locations: choices, Target: a.backupTarget()}
-	ids, err := a.data.SnapshotIDs("backups")
+	ids, isolated, err := a.data.BackupIDs()
+	view.Isolated = isolated
 	if err != nil {
 		return BackupPanel{}, ErrStorage
 	}
@@ -288,6 +295,9 @@ func (a *App) SubmitBackup(ctx context.Context, c BackupCommand) (BackupJob, err
 	}
 	if err := ctx.Err(); err != nil {
 		return BackupJob{}, err
+	}
+	if a.backupBlocked {
+		return BackupJob{}, ErrStorage
 	}
 	old, j, err := a.readBackup(c.id())
 	if err == nil {

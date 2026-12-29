@@ -250,6 +250,9 @@ func (a *App) PreviewExamples(ctx context.Context, cmd Decision) (Preview, error
 	if a.stopped {
 		return Preview{}, ErrStopped
 	}
+	if a.backup != "" {
+		return Preview{}, ErrBackingUp
+	}
 	c := cmd.command(policy.Collect)
 	c.Source, c.Collection = "example", "sample"
 	r, fresh, err := a.policy.Decide(ctx, c)

@@ -55,6 +55,9 @@ func (a *App) PrepareUpload(ctx context.Context, cmd UploadCommand) (policy.Rece
 	if a.stopped {
 		return policy.Receipt{}, ErrStopped
 	}
+	if a.backup != "" {
+		return policy.Receipt{}, ErrBackingUp
+	}
 	c := cmd.command(policy.Collect)
 	c.Source, c.Collection = "chatgpt", collection
 	r, _, err := a.policy.Decide(ctx, c)
@@ -71,6 +74,9 @@ func (a *App) beginUpload(ctx context.Context, ticket UploadTicket) (context.Con
 	defer a.mu.Unlock()
 	if a.stopped {
 		return nil, time.Time{}, ErrStopped
+	}
+	if a.backup != "" {
+		return nil, time.Time{}, ErrBackingUp
 	}
 	count := 0
 	for _, p := range a.previews {

@@ -58,6 +58,9 @@ func (a *App) Resume(ctx context.Context, id string, c ResumeCommand) (Job, erro
 			return j, nil
 		}
 	}
+	if a.backup != "" {
+		return Job{}, ErrBackingUp
+	}
 	if r.State != "paused" || j.Revision != c.ExpectedRevision {
 		return Job{}, ErrConflict
 	}

@@ -27,9 +27,15 @@ func (a *App) Run(ctx context.Context) error {
 	ctx, a.worker = context.WithCancel(ctx)
 	a.mu.Unlock()
 	defer a.Stop()
+	if err := a.recoverBackups(ctx); err != nil {
+		a.holdBackups()
+	}
 	tick := time.NewTicker(20 * time.Second)
 	defer tick.Stop()
 	for ctx.Err() == nil {
+		if err := a.runBackup(ctx); err != nil {
+			a.holdBackups()
+		}
 		list, err := a.Jobs()
 		if err != nil {
 			return err
@@ -60,7 +66,7 @@ func (a *App) Run(ctx context.Context) error {
 	return nil
 }
 
-// Stop 先停接单再中断在途等待，保留已签收任务供下次启动续办。可重复调用。
+// Stop 先停接单再中断在途等待。归档与演示可在重启后续办，手动备份只核对现场。可重复调用。
 // 显式取消业务任务是独立操作。Stop 不等待，启动者仍须等待 Run 返回。
 func (a *App) Stop() {
 	a.mu.Lock()
@@ -88,7 +94,8 @@ func nextItem(items []Item) int {
 func (a *App) claim(ctx context.Context, id string) (jobRecord, <-chan struct{}, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.stopped || ctx.Err() != nil {
+	// 备份已签收时只让在途项落稳。下一轮先完成备份，再从任务真实进度重新领取。
+	if a.stopped || ctx.Err() != nil || a.backup != "" {
 		return jobRecord{}, nil, nil
 	}
 	r, j, err := a.load(id)

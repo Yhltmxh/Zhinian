@@ -75,12 +75,8 @@ func (d *Data) SnapshotIDs(area string) ([]string, error) {
 	return d.SnapshotIDsWithPrefix(area, "")
 }
 
-// SnapshotIDsWithPrefix 只列指定组的记录。无关组的异常名称不影响当前组。
-// 空前缀查整个区域，前缀只用于筛选，不能用于打开文件。
-func (d *Data) SnapshotIDsWithPrefix(area, prefix string) (ids []string, err error) {
-	if prefix != "" && !allowedName(prefix) {
-		return nil, errUnsafe
-	}
+// 仅枚举私有记录入口。由调用方决定遇到异常项时能否独立隔离。
+func (d *Data) snapshotEntries(area string) (entries []fs.DirEntry, err error) {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
 	parent, err := d.area(area, false)
@@ -91,7 +87,16 @@ func (d *Data) SnapshotIDsWithPrefix(area, prefix string) (ids []string, err err
 		return nil, err
 	}
 	defer func() { err = errors.Join(err, parent.Close()) }()
-	entries, err := fs.ReadDir(parent.FS(), ".")
+	return fs.ReadDir(parent.FS(), ".")
+}
+
+// SnapshotIDsWithPrefix 只列指定组的记录。无关组的异常名称不影响当前组。
+// 空前缀查整个区域，前缀只用于筛选，不能用于打开文件。
+func (d *Data) SnapshotIDsWithPrefix(area, prefix string) (ids []string, err error) {
+	if prefix != "" && !allowedName(prefix) {
+		return nil, errUnsafe
+	}
+	entries, err := d.snapshotEntries(area)
 	if err != nil {
 		return nil, err
 	}

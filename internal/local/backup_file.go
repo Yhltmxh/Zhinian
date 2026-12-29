@@ -8,6 +8,7 @@ import (
 	"hash"
 	"io"
 	"os"
+	"strings"
 )
 
 const backupArea = "ZhinianBackups"
@@ -262,25 +263,46 @@ func (t *BackupTarget) VerifyBackup(ctx context.Context, p BackupStamp) (err err
 	return errors.Join(ctx.Err(), file.Close())
 }
 
-// DiscardBackup 仅清理本操作的原暂存件。身份或内容无法证明时保留现场，绝不触碰已发布副本。
-func (t *BackupTarget) DiscardBackup(p BackupStamp) (err error) {
+// DiscardBackup 仅清理本操作的原暂存件。只有本次实际删除时才返回真。
+// 文件原本就不在不能证明从未发布。身份或内容无法证明时保留现场，绝不触碰成品。
+func (t *BackupTarget) DiscardBackup(p BackupStamp) (removed bool, err error) {
 	dir, err := t.recordedArea(p)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer func() { err = errors.Join(err, dir.Close()) }()
 	if missing(dir, p.temporary()) == nil {
-		return nil
+		return false, nil
 	}
 	if p.Size == 0 {
 		p.Digest = digest(nil)
 	}
 	file, err := guardBackup(dir, p.temporary(), p, true)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if err := removeVerified(dir, p.temporary(), file); err != nil {
-		return err
+		return false, err
 	}
-	return errors.Join(syncDirectory(dir), missing(dir, p.temporary()))
+	return true, errors.Join(syncDirectory(dir), missing(dir, p.temporary()))
+}
+
+// BackupIDs 只返回可用作独立备份签收号的入口。异常名称只计数，不解析为路径或阻塞其他任务。
+func (d *Data) BackupIDs() (ids []string, isolated int, err error) {
+	entries, err := d.snapshotEntries("backups")
+	if err != nil {
+		return nil, 0, err
+	}
+	for _, e := range entries {
+		name := e.Name()
+		if strings.HasPrefix(name, ".pending-") {
+			continue
+		}
+		if !validBackupID(name) || !e.IsDir() {
+			isolated++
+			continue
+		}
+		ids = append(ids, name)
+	}
+	return ids, isolated, nil
 }

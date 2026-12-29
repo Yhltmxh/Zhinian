@@ -163,6 +163,9 @@ func (a *App) AllowDirectory(ctx context.Context, c DirectoryCommand) (policy.Re
 	if a.stopped {
 		return policy.Receipt{}, ErrStopped
 	}
+	if a.backup != "" {
+		return policy.Receipt{}, ErrBackingUp
+	}
 	d, root := a.location(c.Kind, c.ExpectedIdentity)
 	if d.ID != c.ID {
 		return policy.Receipt{}, ErrConflict
@@ -179,6 +182,9 @@ func (a *App) startScan(ctx context.Context) (context.Context, func(), error) {
 	defer a.mu.Unlock()
 	if a.stopped {
 		return nil, nil, ErrStopped
+	}
+	if a.backup != "" {
+		return nil, nil, ErrBackingUp
 	}
 	if a.scan != nil {
 		return nil, nil, ErrScanning

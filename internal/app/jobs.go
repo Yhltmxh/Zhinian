@@ -46,10 +46,12 @@ type App struct {
 	worker   context.CancelFunc
 	scan     context.CancelFunc
 	// 只调度本进程签收的一次备份。重启按原回执核对，不自动重新复制。
-	backup  string
-	stopped bool
-	active  activeItem
-	wake    chan struct{}
+	backup string
+	// 备份区无法盘点或进度不明时停用该入口，其他已签收任务仍可执行。
+	backupBlocked bool
+	stopped       bool
+	active        activeItem
+	wake          chan struct{}
 }
 
 // New 在已独占的数据目录上装配当前用户的业务入口。目录由启动方管理。
@@ -342,6 +344,9 @@ func (a *App) Submit(ctx context.Context, cmd DemoCommand) (Job, error) {
 	}
 	if !errors.Is(err, ErrNotFound) {
 		return Job{}, err
+	}
+	if a.backup != "" {
+		return Job{}, ErrBackingUp
 	}
 	return a.enqueue(ctx, r)
 }

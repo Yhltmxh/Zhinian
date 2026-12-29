@@ -52,6 +52,9 @@ func (a *App) Cancel(ctx context.Context, id string, cmd CancelCommand) (Job, er
 			return j, nil
 		}
 	}
+	if a.backup != "" {
+		return Job{}, ErrBackingUp
+	}
 	if cmd.Item > len(r.Items) {
 		return Job{}, ErrInvalid
 	}

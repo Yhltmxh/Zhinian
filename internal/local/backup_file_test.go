@@ -94,7 +94,7 @@ func TestBackupPublication(t *testing.T) {
 	if err := b.VerifyBackup(ctx, stamp); err != nil {
 		t.Fatal(err)
 	}
-	if err := b.DiscardBackup(stamp); err != nil {
+	if removed, err := b.DiscardBackup(stamp); err != nil || removed {
 		t.Fatal(err)
 	}
 	if d, err := b.StageBackup(ctx, id); err == nil || d != nil {
@@ -171,7 +171,7 @@ func TestBackupStopOrConflictKeepsAllOtherFiles(t *testing.T) {
 			if err := f.Close(); err != nil {
 				t.Fatal(err)
 			}
-			err := b.DiscardBackup(stamp)
+			_, err := b.DiscardBackup(stamp)
 			if reason == "tamper" || reason == "other-temp" {
 				if err == nil {
 					t.Fatal("未报告异常暂存")
@@ -270,7 +270,7 @@ func TestBackupFailureCannotBeSealedOrPublished(t *testing.T) {
 			if err := f.Close(); err != nil {
 				t.Fatal(err)
 			}
-			if err := b.DiscardBackup(f.Stamp()); err != nil {
+			if _, err := b.DiscardBackup(f.Stamp()); err != nil {
 				t.Fatal(err)
 			}
 		})
@@ -291,18 +291,18 @@ func TestInterruptedBackupNeverDiscardsUnverifiedBytes(t *testing.T) {
 	if err := f.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if b.DiscardBackup(before) == nil {
+	if _, err := b.DiscardBackup(before); err == nil {
 		t.Fatal("只凭旧回执清理了非空文件")
 	}
 	for _, wrong := range []*string{&before.File, &before.Area, &before.Target, &before.Operation, &before.Digest} {
 		before = f.Stamp()
 		*wrong = strings.Repeat("0", len(*wrong))
-		if b.DiscardBackup(before) == nil {
+		if _, err := b.DiscardBackup(before); err == nil {
 			t.Fatal("使用身份不符的回执清理")
 		}
 	}
-	for range 2 {
-		if err := b.DiscardBackup(f.Stamp()); err != nil {
+	for n := range 2 {
+		if removed, err := b.DiscardBackup(f.Stamp()); err != nil || removed != (n == 0) {
 			t.Fatal(err)
 		}
 	}
@@ -376,7 +376,7 @@ func TestBackupCopiesShareSingleAttempt(t *testing.T) {
 	if err := another.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := b.DiscardBackup(f.Stamp()); err != nil {
+	if _, err := b.DiscardBackup(f.Stamp()); err != nil {
 		t.Fatal(err)
 	}
 }

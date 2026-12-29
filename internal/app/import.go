@@ -188,6 +188,9 @@ func (a *App) SubmitImport(ctx context.Context, cmd ImportCommand) (Job, error) 
 	if !errors.Is(err, ErrNotFound) {
 		return Job{}, err
 	}
+	if a.backup != "" {
+		return Job{}, ErrBackingUp
+	}
 	p, err := a.selection(cmd.PreviewID)
 	if err != nil {
 		return Job{}, err
