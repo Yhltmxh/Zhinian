@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { pair, ticket } from "./api.ts";
 import { useAction } from "./action.ts";
 import { Sources } from "./sources/Sources.tsx";
+import { Archive } from "./archive/Archive.tsx";
 import { Tasks } from "./tasks/Tasks.tsx";
 
 function Brand() {
@@ -102,6 +103,7 @@ function Pair({ reason, onPair }: PairProps) {
 }
 
 function currentPage() {
+  if (window.location.hash === "#archive") return "archive";
   return window.location.hash === "#tasks" ? "tasks" : "sources";
 }
 
@@ -146,6 +148,12 @@ function App() {
               数据源
             </a>
             <a
+              href="#archive"
+              aria-current={page === "archive" ? "page" : undefined}
+            >
+              归档
+            </a>
+            <a
               href="#tasks"
               aria-current={page === "tasks" ? "page" : undefined}
             >
@@ -158,6 +166,8 @@ function App() {
       <main className="workspace">
         {page === "tasks" ? (
           <Tasks token={token} expire={expire} />
+        ) : page === "archive" ? (
+          <Archive token={token} expire={expire} openTask={openTask} />
         ) : (
           <Sources token={token} expire={expire} openTask={openTask} />
         )}

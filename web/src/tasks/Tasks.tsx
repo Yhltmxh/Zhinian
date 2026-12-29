@@ -432,6 +432,10 @@ export function Tasks({ token, expire }: TasksProps) {
                   </li>
                 ))}
               </ol>
+              {current.kind === "import" &&
+                current.items.some(
+                  (i) => i.outcome === "done" || i.outcome === "reused",
+                ) && <a href="#archive">浏览归档</a>}
               <small>任务 ID</small>
               <code>{current.id}</code>
             </section>

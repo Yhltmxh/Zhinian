@@ -4,7 +4,7 @@ import { spawn, execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { createInterface } from "node:readline";
 import { once } from "node:events";
-import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { mkdtemp, readdir, rm, readFile, appendFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve, join } from "node:path";
 import assert from "node:assert/strict";
@@ -393,13 +393,103 @@ try {
   await stateOf(observer, "已结束").waitFor();
   assert.equal(await idOf(observer), acceptedId);
   assert.equal(await stateOf(observer, "已归档").count(), 2);
-  console.log("临时接收、逐项归档和丢响应后核对原签收通过");
+  stage = "只允许阅读所选版本，展示原始角色与缺失时间";
+  await goTo(observer, "归档");
+  const allowRead = button(observer, "允许阅读此会话");
+  await allowRead.waitFor();
+  assert.equal(
+    await observer.getByText(example.title, { exact: true }).count(),
+    0,
+  );
+  await allowRead.click();
+  const original = observer.locator("article");
+  await original.getByText(example.title, { exact: true }).waitFor();
+  const texts = await original.locator(".message .plain").allTextContents();
+  assert.deepEqual(
+    texts,
+    example.messages.map((m) => m.text),
+  );
+  assert.equal(
+    await original.getByText("时间未提供", { exact: true }).count(),
+    4,
+  );
+  assert.equal(
+    await observer
+      .getByText("排错 · 本地预览端口被占用", { exact: true })
+      .count(),
+    0,
+  );
+  const relative = await original.locator("code").first().textContent();
+  assert.match(relative, /^example\/C[0-9a-f]{64}\/对话\.md$/u);
+  const file = join(root, "sources", relative);
+  const before = await readFile(file, "utf8");
+  assert.ok(example.messages.every((m) => before.includes(m.text)));
+  const originals = async () =>
+    (await readdir(join(root, "sources"), { recursive: true }))
+      .filter((name) => name.endsWith(".md"))
+      .sort();
+  const files = await originals();
+  assert.equal(files.length, 2);
+  await observer.setViewportSize({ width: 350, height: 740 });
+  assert.ok(
+    await observer.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  );
+  await original.getByText("来源与阅读版位置", { exact: true }).click();
+  await original.locator("code").first().waitFor();
+  assert.ok(
+    await observer.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  );
+  stage = "另一页面撤销阅读后清除旧原话";
+  await restart.bringToFront();
+  await goTo(restart, "归档");
+  await restart
+    .locator("article")
+    .getByText(example.title, { exact: true })
+    .waitFor();
+  await button(restart, "管理本机权限").click();
+  await restart.getByRole("button", { name: /撤销本机阅读/ }).click();
+  await button(restart, "确认撤销").click();
+  await button(restart, "允许阅读此会话").waitFor();
+  assert.equal(await restart.locator("article").count(), 0);
+  await observer.bringToFront();
+  await allowRead.waitFor();
+  assert.equal(await original.count(), 0);
+  stage = "阅读版增加人工批注后原样重导";
+  const note = "\n\n人工补充的合成批注。\n";
+  await appendFile(file, note);
+  await goTo(observer, "数据源");
+  await inspect.click();
+  await observer
+    .getByRole("checkbox", { name: new RegExp(example.title) })
+    .check();
+  await save.click();
+  await button(observer, "查看归档任务").click();
+  await stateOf(observer, "已复用原文").waitFor();
+  assert.notEqual(await idOf(observer), acceptedId);
+  assert.deepEqual(await originals(), files);
+  assert.equal(await readFile(file, "utf8"), before + note);
+  await goTo(observer, "归档");
+  await allowRead.click();
+  await original.getByText(example.title, { exact: true }).waitFor();
+  assert.equal(await original.getByText(/人工补充的合成批注/).count(), 0);
+  await restart.bringToFront();
+  await goTo(restart, "任务");
+  // 等待本次切换的首次查询完成，避免模拟的过期响应提前命中初次加载。
+  await idOf(restart);
+  console.log(
+    "临时接收、逐项归档、签收核对、单条授权阅读、跨页撤销和人工修改后重导通过",
+  );
   await observer.close();
   stage = "会话过期移除任务与凭据";
   await restart.route("**/api/jobs", (route) =>
     route.fulfill({ status: 401, json: { error: "session_expired" } }),
   );
   await restart.getByRole("button", { name: "刷新列表" }).click();
+  stage = "过期响应后回到配对页面";
   await restart.getByLabel("配对码", { exact: true }).waitFor();
   assert.equal(await restart.locator("code").count(), 0);
   assert.deepEqual(
