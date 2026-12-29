@@ -187,3 +187,30 @@ func TestReadingCopyKeepsKeysUnambiguous(t *testing.T) {
 		}
 	}
 }
+
+func TestConversationWithoutUpstreamKey(t *testing.T) {
+	in := chatInput()
+	in.Key = ""
+	ref := mustRef(t, in)
+	in.Location = "另一份文件中的位置"
+	if r := mustRef(t, in); r != ref {
+		t.Fatal("仅因上传位置变化丢失完全相同的快照")
+	}
+	if !bytes.Contains(markdown(in, ref), []byte("来源会话键未提供")) {
+		t.Fatal("阅读版没有说明身份限制")
+	}
+	for _, change := range []func(*Input){
+		func(x *Input) { x.Key = ref.Version },
+		func(x *Input) { x.Collection = "set-4" },
+		func(x *Input) { x.Title += "改名" },
+		func(x *Input) { x.Messages[0].Text += " " },
+		func(x *Input) { x.Messages[1].Role = "user" },
+	} {
+		other := chatInput()
+		other.Key = ""
+		change(&other)
+		if r := mustRef(t, other); r.ID == ref.ID || r.Scope() == ref.Scope() {
+			t.Fatal("按近似内容或另一个集合错误认领同一会话")
+		}
+	}
+}

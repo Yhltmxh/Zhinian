@@ -64,6 +64,8 @@ func readRecord(raw []byte, collection, location string) (Record, issue) {
 	var probe struct {
 		// Mapping 是典型对话结构的必要字段。
 		Mapping jsontext.Value `json:"mapping"`
+		// ID 用于区分完全缺键和键已给出但损坏的记录。
+		ID jsontext.Value `json:"id"`
 		// ConversationID 用于辨认映射缺失的损坏会话。
 		ConversationID jsontext.Value `json:"conversation_id"`
 	}
@@ -89,7 +91,7 @@ func readRecord(raw []byte, collection, location string) (Record, issue) {
 	if c.ID == "" {
 		c.ID = c.ConversationID
 	}
-	if blank(c.ID) {
+	if blank(c.ID) && (len(probe.ID) != 0 || len(probe.ConversationID) != 0) {
 		return empty, unmatched
 	}
 	if blank(c.Title) {

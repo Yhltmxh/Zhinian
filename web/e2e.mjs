@@ -838,6 +838,39 @@ try {
   }
   assert.equal(uploadCount.length, 6);
   console.log("跨版本定位、消息修订、旧包回导和首版人工批注保护通过");
+  stage = "缺键的同批副本全部留待匹配，单份只按完全一致的快照复用";
+  const unkeyed = JSON.parse(singleExport());
+  delete unkeyed.id;
+  delete unkeyed.conversation_id;
+  const ambiguous = { ...unkeyed, title: "身份未知的同批原件" };
+  await goTo(observer, "数据源");
+  await input.setInputFiles({
+    name: "without-id.json",
+    mimeType: "application/json",
+    buffer: Buffer.from(JSON.stringify([ambiguous, unkeyed, ambiguous])),
+  });
+  await collection.fill("8");
+  await inspectFile.click();
+  await observer.getByText(/2 条记录缺少会话键且内容相同/).waitFor();
+  await observer.getByText("1 条可选", { exact: true }).waitFor();
+  assert.equal(
+    await observer.getByText(ambiguous.title, { exact: true }).count(),
+    0,
+  );
+  await observer
+    .getByRole("checkbox", { name: /无会话键，仅按完整快照判重/ })
+    .check();
+  await save.click();
+  await button(observer, "查看归档任务").click();
+  await stateOf(observer, "已归档").waitFor();
+  await goTo(observer, "归档");
+  await allowRead.click();
+  await original.getByText("来源与阅读版位置", { exact: true }).click();
+  await original.getByText(/未提供会话键/).waitFor();
+  assert.equal(await versions.count(), 0);
+  await saveExport(Buffer.from(JSON.stringify(unkeyed)), true);
+  assert.equal((await originals()).length, withEdits.length + 1);
+  assert.equal(uploadCount.length, 8);
   stage = "另一页已撤销接收时迟到的许可响应不能触发上传";
   await goTo(observer, "数据源");
   await input.setInputFiles({
@@ -883,7 +916,7 @@ try {
     release.resolve();
   }
   await observer.getByRole("alert").first().waitFor();
-  assert.equal(uploadCount.length, 6);
+  assert.equal(uploadCount.length, 8);
   await observer.getByText(/许可已变化/).waitFor();
   await observer.unroute("**/api/permissions", delay);
   await goTo(restart, "任务");
@@ -927,7 +960,7 @@ try {
   );
   await observer.getByRole("button", { name: /查回预检 · 集合 22/ }).click();
   await observer.getByText("0 条已归档", { exact: true }).waitFor();
-  assert.equal(uploadCount.length, 9);
+  assert.equal(uploadCount.length, 11);
   observer.off("request", captureUpload);
   console.log("合成 ZIP 一次上传、查回预检、选择、阅读和 JSON 重导通过");
   await observer.close();

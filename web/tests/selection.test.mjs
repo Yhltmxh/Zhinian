@@ -160,3 +160,36 @@ test("导出清单核对许可、集合、位置、占用与互斥统计", async
     );
   await assert.rejects(preview(report, cmd), /格式/);
 });
+
+test("无键快照与不可消歧的原件分别计数", () => {
+  const ticket = { grant: sample.id, collection: 2 };
+  const entry = {
+    ...option,
+    snapshot: true,
+    location: "条目 1 · 会话 3",
+    bytes: 100,
+  };
+  const report = {
+    ...sample,
+    collection: 2,
+    limit: 5242880,
+    duplicates: 0,
+    invalid: 0,
+    ambiguous: 2,
+    options: [entry],
+  };
+  const batch = exportPreview(report, ticket);
+  assert.equal(batch.options[0].details.snapshot, true);
+  assert.equal(batch.report.ambiguous, 2);
+  for (const change of [
+    { ambiguous: 1 },
+    { ambiguous: -1 },
+    { ambiguous: 1000 },
+    { options: [{ ...entry, snapshot: "yes" }] },
+  ]) {
+    assert.throws(
+      () => exportPreview({ ...report, ...change }, ticket),
+      /格式/,
+    );
+  }
+});

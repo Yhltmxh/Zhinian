@@ -337,7 +337,8 @@ export function original(value: unknown, selected: Row) {
     value.relation !== relation ||
     value.path !== source + "/" + id + "/" + file ||
     title !== selected.title ||
-    !nonempty(key) ||
+    (!nonempty(key) &&
+      !(key === "" && source === "chatgpt" && relation === "initial")) ||
     !nonempty(location) ||
     !Array.isArray(value.input.messages) ||
     value.input.messages.length !== selected.messages

@@ -145,3 +145,20 @@ func TestBlankExportFields(t *testing.T) {
 		t.Error("有效原话被改写")
 	}
 }
+
+func TestSnapshotOnlyWhenKeyAbsent(t *testing.T) {
+	snapshot := strings.NewReplacer(`"id": "conversation-1",`, "", `"conversation_id": "conversation-1",`, "").Replace(linear)
+	row, why := readRecord([]byte(snapshot), "set-1", "位置")
+	if why != complete || row.Key != "" || row.Ref.Scope() == "" || len(row.Messages) != 2 {
+		t.Fatalf("缺会话键但保留完整消息标识时不能精确归档 %d", why)
+	}
+	for _, bad := range []string{
+		strings.Replace(snapshot, `"title":`, `"id":null,"title":`, 1),
+		strings.Replace(snapshot, `"title":`, `"conversation_id":"  ","title":`, 1),
+		strings.Replace(snapshot, `"id": "m2",`, "", 1),
+	} {
+		if _, why := readRecord([]byte(bad), "set-1", "位置"); why != unmatched {
+			t.Fatal("明显损坏的键或缺消息身份被当成可用快照")
+		}
+	}
+}

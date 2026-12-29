@@ -111,3 +111,61 @@ func TestOversizeBeforeStore(t *testing.T) {
 	}
 	admit(t, a, selectionCommand(t, a, p, "3", 2))
 }
+
+func TestUnkeyedCopiesRequireMatching(t *testing.T) {
+	t.Setenv("LOCALAPPDATA", t.TempDir())
+	root := t.TempDir()
+	synctest.Test(t, func(t *testing.T) {
+		a := openApp(t, root)
+		defer closeApp(t, a)
+		defer runWorker(t, a)()
+		ctx := t.Context()
+		noKey := strings.Replace(exported, `"conversation_id":"e1",`, "", 1)
+		other := strings.Replace(noKey, "甲的原话", "修改后不能自动关联", 1)
+		inspect := func(key string, items ...string) Preview {
+			t.Helper()
+			p, err := a.InspectUpload(ctx, uploadTicket(t, a, key, 7), strings.NewReader("["+strings.Join(items, ",")+"]"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return p
+		}
+		solo := inspect("1", noKey)
+		if len(solo.Options) != 1 {
+			t.Fatal("单份完整快照不可选")
+		}
+		r := admit(t, a, selectionCommand(t, a, solo, "2", 0))
+		jobNow(t, a, r.ID, "completed")
+		c, err := a.Archives(ctx)
+		if err != nil || len(c.Rows) != 1 {
+			t.Fatal("未归档单一快照", err)
+		}
+		id := c.Rows[0].ID
+		if _, err := a.AllowRead(ctx, ReadCommand{Decision: decide(t, a, "3"), Selected: []string{id}}); err != nil {
+			t.Fatal(err)
+		}
+		detail, err := a.Original(ctx, id)
+		if err != nil || detail.Input.Key != "" || detail.Relation != "initial" || detail.Input.Messages[0].Text != "甲的原话" {
+			t.Fatal("给无键快照补造了身份", err)
+		}
+		mixed := inspect("4", noKey, exported, noKey, other, noKey, exported)
+		body, err := json.Marshal(mixed)
+		if err != nil || len(mixed.Options) != 2 || !bytes.Contains(body, []byte(`"ambiguous":3`)) || mixed.Duplicates != 1 || mixed.Options[0].Known || mixed.Options[1].Known || bytes.Count(body, []byte(`"snapshot":true`)) != 1 {
+			t.Fatal("同批有歧义的原件被选中或误认为普通副本")
+		}
+		bad := selectionCommand(t, a, mixed, "5", 0)
+		bad.Selected[0] = solo.Options[0].ID
+		if _, err := a.SubmitImport(ctx, bad); !errors.Is(err, ErrInvalid) {
+			t.Fatal("提交了待匹配的副本", err)
+		}
+		again := inspect("6", other, noKey)
+		if len(again.Options) != 2 || again.Options[0].Known || !again.Options[1].Known || again.Options[1].ID != solo.Options[0].ID {
+			t.Fatal("不能在位置变化后精确识别快照")
+		}
+		j := admit(t, a, selectionCommand(t, a, again, "7", 0, 1))
+		after := jobNow(t, a, j.ID, "completed")
+		if after.Items[0].Outcome != "done" || after.Items[1].Outcome != "reused" {
+			t.Fatal("误合并缺键的会话")
+		}
+	})
+}

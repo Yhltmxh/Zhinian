@@ -226,7 +226,13 @@ export function Reader({ token, selected, failed }: ReaderProps) {
         <p>资料库内的初始位置</p>
         <code>{detail.path}</code>
         <p>来源会话键</p>
-        <code>{input.key}</code>
+        {input.key ? (
+          <code>{input.key}</code>
+        ) : (
+          <small>
+            未提供会话键。仅复用完全相同的快照，内容改变后不会自动关联。
+          </small>
+        )}
         {input.projectKey && (
           <>
             <p>来源项目键</p>

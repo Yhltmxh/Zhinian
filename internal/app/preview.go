@@ -46,6 +46,8 @@ type Option struct {
 	Messages int `json:"messages"`
 	// Branch 只说明分叉时能否确定所选路径，不交出消息或节点编号。
 	Branch string `json:"branch,omitzero"`
+	// Snapshot 表示导出未提供会话键，只有精确匹配的快照可复用。
+	Snapshot bool `json:"snapshot,omitzero"`
 	// Known 表示在已完成的任务中找到了同一会话版本，不表示文件未被人工修改。
 	Known bool `json:"known,omitzero"`
 	// Bytes 是导出中此项参与签收的字节数，与页面选择一起累计。
@@ -80,6 +82,8 @@ type Preview struct {
 	Unrecognized int `json:"unrecognized,omitzero"`
 	// Unmatched 是资料或路径关系尚待核实的会话数。
 	Unmatched int `json:"unmatched,omitzero"`
+	// Ambiguous 统计同批内缺少会话键、内容又完全相同的所有记录，不作为可选项。
+	Ambiguous int `json:"ambiguous,omitzero"`
 	// Unsupported 是暂不支持附件等内容的会话数。
 	Unsupported int `json:"unsupported,omitzero"`
 	// Ignored 是未按 JSON 处理的文件数，不混入会话统计。

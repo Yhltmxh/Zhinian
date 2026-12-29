@@ -299,6 +299,12 @@ export function ImportPanel({
                 <small>
                   已归档的相同版本仍可选，重导只复用。待核对项暂不可选。标有分支的会话会保留所有可见路径。
                 </small>
+                {batch.report.ambiguous > 0 && (
+                  <p>
+                    {batch.report.ambiguous}{" "}
+                    条记录缺少会话键且内容相同，待匹配。请核对原始导出，本批未选入这些记录。
+                  </p>
+                )}
                 {batch.report.isolated > 0 && (
                   <p role="alert">
                     有 {batch.report.isolated}{" "}
@@ -337,6 +343,9 @@ export function ImportPanel({
                                 ? " · 有分支，导出已选定路径"
                                 : " · 分支未知，仅归档"}
                             </strong>
+                          )}
+                          {option.details.snapshot && (
+                            <strong> · 无会话键，仅按完整快照判重</strong>
                           )}
                           {option.details.known && <strong> · 已归档</strong>}
                         </small>

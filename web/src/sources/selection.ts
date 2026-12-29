@@ -67,6 +67,8 @@ export interface ExportDetails {
   bytes: number;
   /** 导出可核实选中路径，或只保留可见消息。单路径省略。 */
   branch?: "selected" | "unknown";
+  /** 明确缺少上游会话键，变化后不能自动关联。 */
+  snapshot: boolean;
   /** 同一版本已有完成回执。 */
   known: boolean;
 }
@@ -81,6 +83,8 @@ export interface ExportReport {
   isolated: number;
   /** 缺少关系或身份的会话数。 */
   unmatched: number;
+  /** 无键且同批内容相同，全部留待匹配。 */
+  ambiguous: number;
   /** 附件等暂不支持的会话数。 */
   unsupported: number;
   /** 无法识别为会话的记录数。 */
@@ -90,7 +94,7 @@ export interface ExportReport {
 }
 
 function details(v: Record<string, unknown>): ExportDetails {
-  const { location, project, created, bytes, known, branch } = v;
+  const { location, project, created, bytes, known, branch, snapshot } = v;
   if (
     Object.keys(v).some(
       (k) =>
@@ -103,6 +107,7 @@ function details(v: Record<string, unknown>): ExportDetails {
           "created",
           "bytes",
           "known",
+          "snapshot",
           "branch",
         ].includes(k),
     ) ||
@@ -115,6 +120,7 @@ function details(v: Record<string, unknown>): ExportDetails {
     (project !== undefined && !nonempty(project)) ||
     (branch === "selected" && v.messages === 1) ||
     (branch !== undefined && branch !== "selected" && branch !== "unknown") ||
+    (snapshot !== undefined && typeof snapshot !== "boolean") ||
     (known !== undefined && typeof known !== "boolean")
   )
     return invalid();
@@ -124,6 +130,7 @@ function details(v: Record<string, unknown>): ExportDetails {
     created: created ?? "",
     bytes,
     known: known ?? false,
+    snapshot: snapshot ?? false,
     ...(branch ? { branch } : {}),
   };
 }
@@ -178,7 +185,12 @@ function parsePreview(
     value.options.length +
     duplicates +
     value.invalid +
-    (report ? report.unrecognized + report.unmatched + report.unsupported : 0);
+    (report
+      ? report.unrecognized +
+        report.unmatched +
+        report.unsupported +
+        report.ambiguous
+      : 0);
   if (total === 0 || total > 1000) return invalid();
   const options = value.options.map((v: unknown) => option(v, !!report));
   if (new Set(options.map((i) => i.id)).size !== options.length)
@@ -224,6 +236,7 @@ export function exportPreview(value: unknown, ticket: UploadTicket): Preview {
     ignored = 0,
     unrecognized = 0,
     unmatched = 0,
+    ambiguous = 0,
     unsupported = 0,
   } = value;
   if (
@@ -239,6 +252,8 @@ export function exportPreview(value: unknown, ticket: UploadTicket): Preview {
     ignored > 1024 ||
     !count(unrecognized) ||
     !count(unmatched) ||
+    !count(ambiguous) ||
+    ambiguous === 1 ||
     !count(unsupported)
   )
     return invalid();
@@ -249,6 +264,7 @@ export function exportPreview(value: unknown, ticket: UploadTicket): Preview {
     ignored,
     unrecognized,
     unmatched,
+    ambiguous,
     unsupported,
   });
 }

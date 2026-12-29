@@ -24,7 +24,7 @@ type Input struct {
 	Source string `json:"source"`
 	// Collection 是来源下稳定的本地集合标识。
 	Collection string `json:"collection"`
-	// Key 为来源可核实的会话键，不能由标题、时间或记录位置推测。
+	// Key 为来源可核实的会话键。仅 ChatGPT 缺键快照可为空，此时只复用完全相同的版本。
 	Key string `json:"key"`
 	// Location 保留此次输入的局部位置，不参加身份判断。
 	Location string `json:"location"`
@@ -120,7 +120,8 @@ func Identify(in Input) (Ref, error) {
 
 // Measure 在核实原文版本的同时返回带批次位置的实际 JSON 字节数，供接收时累计限额。
 func Measure(in Input) (Ref, int, error) {
-	if !policy.KnownSource(in.Source, in.Collection) || !label(in.Key) || !label(in.Location) || !label(in.Title) ||
+	snapshot := in.Source == "chatgpt" && in.Key == ""
+	if !policy.KnownSource(in.Source, in.Collection) || !snapshot && !label(in.Key) || !label(in.Location) || !label(in.Title) ||
 		len(in.Messages) == 0 || len(in.Messages) > 4096 || !optionalTime(in.Created) ||
 		(in.ProjectKey != "" || in.ProjectName != "") && (!label(in.ProjectKey) || !label(in.ProjectName)) {
 		return Ref{}, 0, ErrInvalid
@@ -153,8 +154,12 @@ func Measure(in Input) (Ref, int, error) {
 	}
 	// 已编码的空位置占两个引号，计量时换回本次位置。
 	size := len(encoded) + len(position) - 2
-	return Ref{Source: in.Source, Collection: in.Collection, ID: "C" + fingerprint(identity),
-		Version: fingerprint(append([]byte("evidence-v1\x00"), encoded...))}, size, nil
+	version := fingerprint(append([]byte("evidence-v1\x00"), encoded...))
+	if snapshot {
+		// 仅凭完整快照判重。和上游键分开编码，原键恰好等于指纹也不能认领快照。
+		identity = []byte("snapshot-v1\x00" + version)
+	}
+	return Ref{Source: in.Source, Collection: in.Collection, ID: "C" + fingerprint(identity), Version: version}, size, nil
 }
 
 func label(s string) bool {

@@ -276,3 +276,33 @@ test("增量能直接定位原话，只有同会话的可读条目可用作比�
   ])
     assert.throws(() => original({ ...detail, ...changes }, later), /格式/);
 });
+
+test("仅允许首份手动导出的精确快照缺少会话键", () => {
+  const scope = { source: "chatgpt", collection: "set-5" };
+  const noKey = {
+    ...data,
+    ref: { ...ref, ...scope },
+    input: { ...input, ...scope, key: "" },
+    path: "chatgpt/" + ref.id + "/对话.md",
+  };
+  const row = { ...opened, ref: noKey.ref };
+  assert.deepEqual(original(noKey, row), noKey);
+  assert.throws(
+    () => original({ ...data, input: { ...input, key: "" } }, opened),
+    /格式/,
+  );
+  assert.throws(
+    () => original({ ...noKey, input: { ...noKey.input, key: " " } }, row),
+    /格式/,
+  );
+  const later = {
+    ...noKey,
+    relation: "parallel",
+    path: "chatgpt/" + ref.id + "/V" + ref.version + ".md",
+    marks: noKey.marks.map((m) => ({ ...m, change: "same" })),
+  };
+  assert.throws(
+    () => original(later, { ...row, relation: "parallel" }),
+    /格式/,
+  );
+});

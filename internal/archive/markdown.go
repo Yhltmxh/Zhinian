@@ -80,6 +80,8 @@ func readingCopy(in Input, ref Ref, schema int, d *delta) []byte {
 	fmt.Fprintf(&out, "原始对话 · %s · %s / %s\n\n", source, inline(in.Source), inline(in.Collection))
 	if schema == 1 {
 		fmt.Fprintf(&out, "会话 %s · 版本 1 · 来源标识 %s\n\n", ref.ID, inline(in.Key))
+	} else if in.Key == "" {
+		fmt.Fprintf(&out, "会话 %s · 来源会话键未提供，仅按完整快照归档\n\n原文版本 %s\n\n", ref.ID, ref.Version)
 	} else {
 		fmt.Fprintf(&out, "会话 %s · 来源标识 %s\n\n原文版本 %s\n\n", ref.ID, inline(in.Key), ref.Version)
 	}

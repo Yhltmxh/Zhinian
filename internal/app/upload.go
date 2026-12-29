@@ -119,9 +119,21 @@ func (a *App) InspectUpload(ctx context.Context, ticket UploadTicket, source io.
 	var p *selection
 	if err == nil {
 		p = newSelection(ticket.Grant, until, nil)
+		// 同批无键副本无法判定是多个会话还是包装重复。先统计，再决定可选范围，
+		// 不为第一条留下可以绕过页面直接签收的编号。
+		copies := make(map[archive.Ref]int)
+		for _, record := range parsed.Inputs {
+			if record.Key == "" {
+				copies[record.Ref]++
+			}
+		}
 		for _, record := range parsed.Inputs {
 			if err = ctx.Err(); err != nil {
 				break
+			}
+			if record.Key == "" && copies[record.Ref] > 1 {
+				p.view.Ambiguous++
+				continue
 			}
 			p.add(record.Input, record.Ref, record.Bytes)
 		}
@@ -168,6 +180,7 @@ func (a *App) annotateUpload(ctx context.Context, p *selection) error {
 				opt.Branch = "unknown"
 			}
 		}
+		opt.Snapshot = in.Key == ""
 		opt.Known = known[opt.ID]
 	}
 	return nil
