@@ -1,10 +1,10 @@
 package archive
 
 import (
+	"bytes"
 	"context"
 	"encoding/json/v2"
 	"errors"
-	"os"
 	"regexp"
 
 	"github.com/Yhltmxh/Zhinian/internal/local"
@@ -14,7 +14,7 @@ import (
 // ErrUnverified 表示证据、私有记录或资料库不可核实。不能按未导入重写。
 var ErrUnverified = errors.New("原文或归档记录需要核对")
 
-// ErrConflict 表示同一会话已有不同内容或目标被改动，保留双方供核对。
+// ErrConflict 表示首份归档未完成或目标被改动，保留双方供核对。
 var ErrConflict = errors.New("资料库已有其他版本，未替换原文")
 
 // ErrPending 表示当前内容未取得完整的发布与归档回执。
@@ -64,6 +64,8 @@ type evidence struct {
 	Ref Ref `json:"ref"`
 	// Input 保存当初获准的原话，不因外部修改或重导而变动。
 	Input Input `json:"input"`
+	// Delta 仅后续版本需要，固定比照版本、消息次序和原话出处。
+	Delta *delta `json:"delta,omitzero"`
 	// Write 在证据首次落盘时固定，与可核对的单文件操作一一对应。
 	Write local.SourceWrite `json:"write"`
 	// File 仅在本机已复读发布后的文件并记录回执后填写。
@@ -92,45 +94,16 @@ func (r Ref) operation() string { return "O" + fingerprint([]byte("first-source\
 
 func (r Ref) path() string { return r.Source + "/" + r.ID + "/对话.md" }
 
-// 业务读取须有当前存储或阅读许可。中断后对账仅核对原决定与回执，不能向调用者返回证据。
-func (a *Archive) load(ref Ref) (evidence, error) {
-	s, err := a.data.ReadSnapshot("archive", ref.ID)
-	if errors.Is(err, os.ErrNotExist) {
-		return evidence{}, ErrPending
-	}
-	var e evidence
-	if err != nil || json.Unmarshal(s.Body, &e, json.RejectUnknownMembers(true)) != nil || e.Schema != 1 && e.Schema != currentSchema {
-		return evidence{}, ErrUnverified
-	}
-	actual, err := Identify(e.Input)
-	w := e.Write
-	if err != nil || e.Ref != actual || actual.ID != ref.ID || w.Path != actual.path() || w.Record != actual.Scope() || !hashID.MatchString(w.Root) || w.Operation != actual.operation() {
-		return evidence{}, ErrUnverified
-	}
-	if actual != ref {
-		return evidence{}, ErrConflict
-	}
-	switch s.Revision {
-	case 1:
-		if e.CompletedBy != "" || e.File != (local.Baseline{}) {
-			return evidence{}, ErrUnverified
-		}
-	case 2:
-		if !grantID.MatchString(e.CompletedBy) || !hashID.MatchString(e.File.Identity) || !a.data.MatchesPublication(w, e.File, e.CompletedBy, readingCopy(e.Input, actual, e.Schema)) {
-			return evidence{}, ErrUnverified
-		}
-	default:
-		return evidence{}, ErrUnverified
-	}
-	return e, nil
+func (e evidence) body() []byte {
+	return readingCopy(e.Input, e.Ref, e.Schema, e.Delta)
 }
 
 func (a *Archive) persist(e evidence, prior uint64) error {
-	b, err := json.Marshal(e)
+	b, err := json.Marshal(e.compact())
 	if err != nil {
 		return ErrUnverified
 	}
-	if _, err := a.data.SaveSnapshot("archive", e.Ref.ID, prior, b); err != nil {
+	if _, err := a.data.SaveSnapshot("archive", e.Ref.slot(e.Delta != nil), prior, b); err != nil {
 		return ErrUnverified
 	}
 	return nil
@@ -176,12 +149,16 @@ func (a *Archive) reserve(ctx context.Context, r SaveRequest, ref Ref) (evidence
 	if _, err := a.destination(r.Root); err != nil {
 		return evidence{}, err
 	}
-	e, err := a.load(ref)
+	e, err := a.load(ctx, ref)
 	if errors.Is(err, ErrPending) {
-		if !a.data.UnusedWrite(ref.operation()) {
+		plan, planErr := a.history(ctx, r, ref)
+		if planErr != nil {
+			return evidence{}, planErr
+		}
+		e = evidence{Schema: currentSchema, Ref: ref, Input: r.Input, Delta: plan, Write: ref.write(r.Root, plan != nil)}
+		if !a.data.UnusedWrite(e.Write.Operation) || !e.Delta.valid(ref, r.Input, false) {
 			return evidence{}, ErrUnverified
 		}
-		e = evidence{Schema: currentSchema, Ref: ref, Input: r.Input, Write: local.SourceWrite{Operation: ref.operation(), Root: r.Root, Record: ref.Scope(), Path: ref.path()}}
 		if err := ctx.Err(); err != nil {
 			return evidence{}, err
 		}
@@ -192,7 +169,7 @@ func (a *Archive) reserve(ctx context.Context, r SaveRequest, ref Ref) (evidence
 	}
 	if err == nil && e.CompletedBy == "" {
 		// 另一批可能先于原任务恢复。即使本次有新许可，也只按已登记的决定补映射。
-		err = a.recordPublished(ctx, &e, readingCopy(e.Input, ref, e.Schema))
+		err = a.recordPublished(ctx, &e, e.body())
 	}
 	return e, err
 }
@@ -218,7 +195,7 @@ func (a *Archive) Save(ctx context.Context, req SaveRequest) (Result, error) {
 	if e.CompletedBy != "" {
 		return Result{Ref: ref, Reused: e.CompletedBy != req.Grant}, nil
 	}
-	body := readingCopy(e.Input, ref, e.Schema)
+	body := e.body()
 	want := ref.store(req.Grant, req.Input.Location)
 	if err := a.stage(ctx, e, want, body); err != nil {
 		return Result{}, err
@@ -250,8 +227,11 @@ func (a *Archive) publish(ctx context.Context, e evidence, want policy.Access, b
 		return Result{}, err
 	}
 	defer unlock()
-	current, err := a.load(e.Ref)
-	if err != nil || current.Write != e.Write || current.Input.Location != e.Input.Location {
+	current, err := a.load(ctx, e.Ref)
+	if ctx.Err() != nil {
+		return Result{}, ctx.Err()
+	}
+	if err != nil || current.Write != e.Write || current.Input.Location != e.Input.Location || !bytes.Equal(current.body(), body) {
 		return Result{}, ErrUnverified
 	}
 	if current.CompletedBy != "" {
@@ -281,7 +261,7 @@ func (a *Archive) Read(ctx context.Context, ref Ref) (Original, error) {
 		return Original{}, err
 	}
 	defer unlock()
-	e, err := a.load(ref)
+	e, err := a.load(ctx, ref)
 	if err != nil {
 		return Original{}, err
 	}

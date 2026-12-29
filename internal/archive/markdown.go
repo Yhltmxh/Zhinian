@@ -54,7 +54,7 @@ func writeText(out *bytes.Buffer, text string) {
 const currentSchema = 2
 
 // 文件字节必须由登记意图时的格式决定，避免升级令已确认或仅暂存的阅读版失效。
-func readingCopy(in Input, ref Ref, schema int) []byte {
+func readingCopy(in Input, ref Ref, schema int, d *delta) []byte {
 	var out bytes.Buffer
 	fmt.Fprintf(&out, "# %s\n\n", inline(in.Title))
 	// 临时位置仅留在私有证据。换批重授后补写时，不能把前一次的位置带入新发布的文件。
@@ -75,6 +75,15 @@ func readingCopy(in Input, ref Ref, schema int) []byte {
 		fmt.Fprintf(&out, "来源项目 %s · %s\n\n", inline(in.ProjectName), inline(in.ProjectKey))
 	} else if in.Source == "chatgpt" {
 		out.WriteString("来源项目未归类\n\n")
+	}
+	if d != nil {
+		kind := "并列版本 · 先后待核对"
+		if d.Relation == "append" {
+			kind = "追加记录"
+		}
+		fmt.Fprintf(&out, "%s · 比照版本 %s\n\n", kind, d.Basis)
+		fmt.Fprintf(&out, "首份对话.md · %s\n\n", d.First)
+		out.WriteString("其余文件名为 V 加版本指纹和 .md。先列变化，再列沿用项，序号按本次导出排列。\n\n")
 	}
 	var positions map[string]int
 	if b := in.Branch; b != nil {
@@ -98,7 +107,8 @@ func readingCopy(in Input, ref Ref, schema int) []byte {
 			fmt.Fprintf(&out, "导出选中路径止于第 %d 条 · 消息 %s\n\n", positions[b.Tip], inline(b.Tip))
 		}
 	}
-	for _, m := range in.Messages {
+	for _, i := range readingOrder(len(in.Messages), d) {
+		m := in.Messages[i]
 		at := m.At
 		if at == "" {
 			at = "未提供时间"
@@ -111,7 +121,46 @@ func readingCopy(in Input, ref Ref, schema int) []byte {
 				fmt.Fprintf(&out, "上文为第 %d 条\n\n", positions[m.Parent])
 			}
 		}
+		if d != nil {
+			entry := d.Order[i]
+			fmt.Fprintf(&out, "%s · 消息版本 %s\n\n", messageChange(entry.Change), entry.Version)
+			if entry.From != "" {
+				fmt.Fprintf(&out, "沿用原话 · 见本会话版本 %s\n\n", entry.From)
+				continue
+			}
+		}
 		writeText(&out, m.Text)
 	}
 	return out.Bytes()
+}
+
+// 先展示变更，方便在长对话中直接查看少量追加内容。保留各组内的原顺序。
+func readingOrder(count int, d *delta) []int {
+	order := make([]int, 0, count)
+	for i := range count {
+		if d == nil || d.Order[i].Change != "same" {
+			order = append(order, i)
+		}
+	}
+	if d != nil {
+		for i, part := range d.Order {
+			if part.Change == "same" {
+				order = append(order, i)
+			}
+		}
+	}
+	return order
+}
+
+func messageChange(change string) string {
+	switch change {
+	case "added":
+		return "新增"
+	case "revised":
+		return "修订"
+	case "moved":
+		return "上文有变"
+	default:
+		return "内容未变"
+	}
 }

@@ -431,7 +431,7 @@ func TestConfirmationOnlyForOriginalDecision(t *testing.T) {
 		t.Fatal("未核对当时输入", err)
 	}
 	r.Input = exampleInput()
-	e, err := a.load(result.Ref)
+	e, err := a.load(ctx, result.Ref)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -453,7 +453,7 @@ func beforeMapping(t *testing.T, a *Archive, r SaveRequest) evidence {
 		t.Fatal(err)
 	}
 	want := ref.store(r.Grant, r.Input.Location)
-	body := markdown(e.Input, ref)
+	body := e.body()
 	if err := a.stage(ctx, e, want, body); err != nil {
 		t.Fatal(err)
 	}

@@ -1,0 +1,232 @@
+package archive
+
+import (
+	"bytes"
+	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/Yhltmxh/Zhinian/internal/policy"
+)
+
+func chatInput() Input {
+	in := exampleInput()
+	in.Source, in.Collection = "chatgpt", "set-3"
+	return in
+}
+
+func saveVersion(t *testing.T, a *Archive, in Input, key string) (Ref, SaveRequest) {
+	t.Helper()
+	r := request(t, a, in, key)
+	written, err := a.Save(t.Context(), r)
+	if err != nil || written.Reused || written.Ref != mustRef(t, in) {
+		t.Fatal("无法另存本版", err)
+	}
+	if ok, err := a.Confirmed(t.Context(), r); !ok || err != nil {
+		t.Fatal("未确认本次证据", err)
+	}
+	return written.Ref, r
+}
+
+func TestVersionReplayAndEdits(t *testing.T) {
+	dir := t.TempDir()
+	ctx := t.Context()
+	first := chatInput()
+	more := extend(first, "新附的合成文字")
+	edit := extend(first, "修改过的回复")
+	later := extend(first, "修改过的回复")
+	later.Messages = append(later.Messages, Message{Key: "later", Parent: "new", Position: 4, Role: "assistant", Text: "尾部文字"})
+	versions := []Input{first, more, edit, later}
+	var refs []Ref
+	var files []string
+	original := filepath.Join(dir, "sources", mustRef(t, first).path())
+	t.Run("保存与逐版授权", func(t *testing.T) {
+		a := openArchive(t, dir)
+		for i, in := range versions {
+			ref, _ := saveVersion(t, a, in, string("1234"[i]))
+			refs = append(refs, ref)
+			if _, err := a.Read(ctx, ref); !errors.Is(err, policy.ErrDenied) {
+				t.Fatal("读权延伸到新证据")
+			}
+			permit(t, a, policy.Read, ref, string("5678"[i]))
+			detail, err := a.Read(ctx, ref)
+			if err != nil || !reflect.DeepEqual(detail.Input, in) || slices.Contains(files, detail.Path) {
+				t.Fatal("读取或定位错误", err)
+			}
+			files = append(files, detail.Path)
+			if i == 0 {
+				if err := os.WriteFile(original, []byte("人工批注"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if i > 0 {
+				b, err := os.ReadFile(filepath.Join(dir, "sources", detail.Path))
+				if err != nil || bytes.Contains(b, []byte("请检查配置")) || !bytes.Contains(b, []byte(in.Messages[len(in.Messages)-1].Text)) || !bytes.Contains(b, []byte(ref.Version)) {
+					t.Fatal("增量文件未只列新原话，或缺少版本线索", err)
+				}
+				if !bytes.Contains(b, []byte("对话.md")) || !bytes.Contains(b, []byte(refs[0].Version)) ||
+					bytes.Index(b, []byte(in.Messages[len(in.Messages)-1].Text)) > bytes.Index(b, []byte("沿用原话")) {
+					t.Fatal("新增原话应先于复用索引，首版须可定位")
+				}
+				if i == 2 && !bytes.Contains(b, []byte("待核对")) {
+					t.Fatal("没有标明修改先后待核对")
+				}
+			}
+		}
+	})
+	a := openArchive(t, dir)
+	for i, ref := range refs {
+		d, err := a.Read(ctx, ref)
+		if err != nil || d.Path != files[i] || !reflect.DeepEqual(d.Input, versions[i]) {
+			t.Fatalf("第 %d 个版本重启后覆写或不可定位 %v", i, err)
+		}
+	}
+	old := first
+	old.Location = "更晚上传的旧包"
+	got, err := a.Save(ctx, request(t, a, old, "a"))
+	if err != nil || !got.Reused || got.Ref != refs[0] {
+		t.Fatal("旧包未精确复用", err)
+	}
+	if text, err := os.ReadFile(original); err != nil || string(text) != "人工批注" {
+		t.Fatal("旧版被动过")
+	}
+	for _, area := range []string{"archive", "writes"} {
+		keys, err := a.data.SnapshotIDs(area)
+		if err != nil || len(keys) != len(versions) {
+			t.Fatal("出现重复版本或操作", err)
+		}
+		if area == "archive" {
+			for _, key := range keys {
+				if key == refs[0].ID {
+					continue
+				}
+				s, err := a.data.ReadSnapshot(area, key)
+				if err != nil || strings.Contains(string(s.Body), "请检查配置") {
+					t.Fatal("未变正文在后续快照重复保存")
+				}
+			}
+		}
+	}
+}
+
+func TestMissingOriginStopsReuseAndKeepsOtherEvidence(t *testing.T) {
+	dir := t.TempDir()
+	ctx := t.Context()
+	a := openArchive(t, dir)
+	in := chatInput()
+	first, _ := saveVersion(t, a, in, "1")
+	v2 := extend(in, "第二份")
+	second, _ := saveVersion(t, a, v2, "2")
+	thirdIn := extend(in, "第二份")
+	thirdIn.Title = "稍后改过的题目"
+	third, _ := saveVersion(t, a, thirdIn, "3")
+	permit(t, a, policy.Read, first, "4")
+	permit(t, a, policy.Read, third, "5")
+	// 只移走增量快照，保留文件记录和人工改名后的阅读版。
+	path := filepath.Join(dir, "sources", second.write("", true).Path)
+	if err := os.Rename(path, filepath.Join(dir, "sources", "人工移位.md")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(dir, "private", "archive", second.slot(true)), filepath.Join(dir, "移走增量")); err != nil {
+		t.Fatal(err)
+	}
+	if detail, err := a.Read(ctx, third); !errors.Is(err, ErrUnverified) || detail.Input.Title != "" {
+		t.Fatal("丢失正文后拼接了其他记录", err)
+	}
+	if _, err := a.Read(ctx, first); err != nil {
+		t.Fatal("单项异常阻断首版")
+	}
+	again := request(t, a, v2, "6")
+	if ok, err := a.Confirmed(ctx, again); ok || !errors.Is(err, ErrUnverified) {
+		t.Fatal("原意图遗失被当成未开始", err)
+	}
+	if _, err := a.Save(ctx, again); !errors.Is(err, ErrUnverified) {
+		t.Fatal("重复发起发布", err)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("自动补写了已经移走的增量")
+	}
+}
+
+func TestRecoverDeltaReceiptAfterRevoke(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	a := openArchive(t, dir)
+	in := fork()
+	first, _ := saveVersion(t, a, in, "1")
+	next := fork()
+	next.Branch.Tip = "a"
+	r := request(t, a, next, "2")
+	e := beforeMapping(t, a, r)
+	rescind(t, a, r.Grant, "3")
+	if ok, err := a.Confirmed(ctx, r); err != nil || !ok {
+		t.Fatal("撤销抹去增量回执", err)
+	}
+	if _, err := a.Save(ctx, r); !errors.Is(err, policy.ErrDenied) {
+		t.Fatal("补记变相恢复存储许可")
+	}
+	permit(t, a, policy.Read, e.Ref, "4")
+	d, err := a.Read(ctx, e.Ref)
+	if err != nil || !reflect.DeepEqual(d.Input, next) {
+		t.Fatal("不能恢复只切换分支的版本", err)
+	}
+	if _, err := a.Read(ctx, first); !errors.Is(err, policy.ErrDenied) {
+		t.Fatal("增量读权越界到首版")
+	}
+	got, err := a.Save(ctx, request(t, a, next, "5"))
+	if err != nil || !got.Reused || got.Ref != e.Ref {
+		t.Fatal("重导把首次提交改成了新决定")
+	}
+}
+
+func TestIncrementCollisionNeverReplacesExistingFile(t *testing.T) {
+	dir := t.TempDir()
+	a := openArchive(t, dir)
+	base := chatInput()
+	saveVersion(t, a, base, "1")
+	next := extend(base, "真正的追加")
+	ref := mustRef(t, next)
+	path := filepath.Join(dir, "sources", ref.write("", true).Path)
+	if err := os.WriteFile(path, []byte("这是人工文件"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"2", "3"} {
+		if _, err := a.Save(t.Context(), request(t, a, next, key)); !errors.Is(err, ErrConflict) {
+			t.Fatal("把同名人工文件当成新版本", err)
+		}
+	}
+	if b, err := os.ReadFile(path); err != nil || string(b) != "这是人工文件" {
+		t.Fatal("破坏同名文件")
+	}
+}
+
+func TestDeltaPublicationMustMatchReservation(t *testing.T) {
+	dir := t.TempDir()
+	a := openArchive(t, dir)
+	ctx := t.Context()
+	base := chatInput()
+	saveVersion(t, a, base, "1")
+	in := extend(base, "合成增量")
+	ref := mustRef(t, in)
+	r := request(t, a, in, "2")
+	e, err := a.reserve(ctx, r, ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := ref.store(r.Grant, in.Location)
+	// 暂存中的内容即使与传给发布函数的字节相同，仍须与持久登记的阅读版相符。
+	stale := append(e.body(), []byte("误用旧版渲染")...)
+	if err := a.stage(ctx, e, want, stale); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.publish(ctx, e, want, stale); !errors.Is(err, ErrUnverified) {
+		t.Fatal("发布了与登记不符的字节", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "sources", e.Write.Path)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("未在发布前中止")
+	}
+}

@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-func markdown(in Input, ref Ref) []byte { return readingCopy(in, ref, currentSchema) }
+func markdown(in Input, ref Ref) []byte { return readingCopy(in, ref, currentSchema, nil) }
 
 func exampleInput() Input {
 	return Input{Source: "example", Collection: "sample", Key: "first", Location: "内置样本 · 1", Title: "一次合成操作", Messages: []Message{

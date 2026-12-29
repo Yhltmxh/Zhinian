@@ -128,7 +128,7 @@ func TestPreviousReadingReceiptSurvivesUpgrade(t *testing.T) {
 	if err := a.persist(e, 0); err != nil {
 		t.Fatal(err)
 	}
-	old := readingCopy(in, ref, 1)
+	old := readingCopy(in, ref, 1, nil)
 	if !strings.Contains(string(old), "版本 1") || strings.Contains(string(old), ref.Version) || !strings.Contains(string(old), "导出选中路径止于消息 b") {
 		t.Fatal("上一版夹具失真")
 	}

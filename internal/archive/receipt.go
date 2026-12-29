@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
-	"os"
 
 	"github.com/Yhltmxh/Zhinian/internal/local"
 )
@@ -15,6 +14,8 @@ type confirmation struct {
 	Schema int `json:"schema"`
 	// Ref 必须与任务中的会话及版本一致。
 	Ref Ref `json:"ref"`
+	// Delta 是本版的定位清单，重算发布正文时只用本次签收的原话。
+	Delta *delta `json:"delta,omitzero"`
 	// Write 用于核实是否为已签收的目标目录和原文操作。
 	Write local.SourceWrite `json:"write"`
 	// File 是已确认的单文件基线。
@@ -35,20 +36,17 @@ func (a *Archive) Confirmed(ctx context.Context, r SaveRequest) (bool, error) {
 	}
 	lock := a.data.CommitLock()
 	lock.Lock()
-	s, err := a.data.ReadSnapshot("archive", ref.ID)
-	// 缺映射时只能在同一提交锁下确认从未登记写入。已有意图不能按未开始处理。
-	if errors.Is(err, os.ErrNotExist) && !a.data.UnusedWrite(ref.operation()) {
-		err = ErrUnverified
-	}
+	s, later, err := a.locate(ref)
 	lock.Unlock()
-	if errors.Is(err, os.ErrNotExist) {
+	if errors.Is(err, ErrPending) {
 		return false, nil
 	}
 	var c confirmation
-	if err != nil || json.Unmarshal(s.Body, &c) != nil || c.Schema != 1 && c.Schema != currentSchema || c.Ref.ID != ref.ID {
+	if err != nil || json.Unmarshal(s.Body, &c) != nil || !validSchema(c.Schema, c.Delta) || later != (c.Delta != nil) || c.Ref != ref ||
+		c.Write != ref.write(c.Write.Root, later) || !c.Delta.valid(ref, r.Input, false) {
 		return false, ErrUnverified
 	}
-	if c.CompletedBy == "" && s.Revision == 1 && c.Ref == ref && c.Write.Root == r.Root {
+	if c.CompletedBy == "" && s.Revision == 1 && c.Write.Root == r.Root {
 		return a.completeReceipt(ctx, r, c)
 	}
 	if c.CompletedBy != r.Grant {
@@ -58,8 +56,7 @@ func (a *Archive) Confirmed(ctx context.Context, r SaveRequest) (bool, error) {
 	if err != nil || !exists {
 		return false, err
 	}
-	if s.Revision != 2 || c.Ref != ref || c.Write.Operation != ref.operation() || c.Write.Path != ref.path() ||
-		c.Write.Root != r.Root || c.Write.Record != ref.Scope() || !hashID.MatchString(c.File.Identity) || !a.data.MatchesPublication(c.Write, c.File, c.CompletedBy, readingCopy(r.Input, ref, c.Schema)) {
+	if s.Revision != 2 || c.Write.Root != r.Root || !hashID.MatchString(c.File.Identity) || !a.data.MatchesPublication(c.Write, c.File, c.CompletedBy, readingCopy(r.Input, ref, c.Schema, c.Delta)) {
 		return false, ErrUnverified
 	}
 	return true, nil
@@ -69,10 +66,10 @@ func (a *Archive) Confirmed(ctx context.Context, r SaveRequest) (bool, error) {
 // 也不能据旧许可查看资料库、暂存文件或发起一次新的发布。
 func (a *Archive) completeReceipt(ctx context.Context, r SaveRequest, c confirmation) (bool, error) {
 	ref := c.Ref
-	if c.Write.Operation != ref.operation() || c.Write.Path != ref.path() || c.Write.Record != ref.Scope() || c.File != (local.Baseline{}) {
+	if c.File != (local.Baseline{}) {
 		return false, ErrUnverified
 	}
-	body := readingCopy(r.Input, ref, c.Schema)
+	body := readingCopy(r.Input, ref, c.Schema, c.Delta)
 	base, grant, err := a.data.Publication(c.Write, body)
 	if errors.Is(err, local.ErrMoveUnknown) {
 		return false, ErrPending
@@ -91,7 +88,10 @@ func (a *Archive) completeReceipt(ctx context.Context, r SaveRequest, c confirma
 	lock := a.data.CommitLock()
 	lock.Lock()
 	defer lock.Unlock()
-	current, err := a.load(ref)
+	current, err := a.load(ctx, ref)
+	if ctx.Err() != nil {
+		return false, ctx.Err()
+	}
 	if err != nil || current.Write != c.Write || !hashID.MatchString(base.Identity) {
 		return false, ErrUnverified
 	}

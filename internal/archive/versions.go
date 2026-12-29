@@ -11,6 +11,8 @@ type member struct {
 }
 
 type delta struct {
+	// First 关联首份对话文件，即使旧版文件内未标注指纹也能定位。
+	First string `json:"first"`
 	// Basis 是可比的已归档版本，不推断两次导出谁更晚。
 	Basis string `json:"basis"`
 	// Relation 只在完整单路径有严格前缀时标为追加，其他差异并列待核对。
