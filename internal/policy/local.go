@@ -75,6 +75,8 @@ type LocalCommand struct {
 	Collection string `json:"collection,omitzero"`
 	// Records 是本次选定原文版本的摘要，采集与撤销时为空。
 	Records []string `json:"records,omitzero"`
+	// Intake 是从预检发起永久保存时消费过的接收许可，重交不能更换清单。
+	Intake string `json:"intake,omitzero"`
 	// Grant 仅在撤销时给出要停止的原授权 ID。
 	Grant string `json:"grant,omitzero"`
 }
@@ -147,6 +149,9 @@ func (c LocalCommand) valid() bool {
 	if !keyPattern.MatchString(c.RequestKey) {
 		return false
 	}
+	if c.Intake != "" && c.Action != Store {
+		return false
+	}
 	if c.Action == Revoke {
 		return c.Source == "" && c.Collection == "" && len(c.Records) == 0 && c.Grant != ""
 	}
@@ -213,11 +218,22 @@ func (p *Policy) load() (decisions, error) {
 		return decisions{}, ErrUnverified
 	}
 	active := make(map[string]bool, len(d.Entries))
+	intakes := make(map[string]LocalCommand)
 	for i, e := range d.Entries {
 		c := e.Command
 		id := d.grantID(c.RequestKey)
 		if _, exists := active[id]; exists || c.ExpectedIdentity != d.Namespace || c.ExpectedRevision != uint64(i) || e.Time.IsZero() || !c.valid() || e.Hash == "" || e.Hash != c.hash() {
 			return decisions{}, ErrUnverified
+		}
+		if c.Intake != "" {
+			origin, ok := intakes[c.Intake]
+			if !ok || !active[c.Intake] || origin.Source != c.Source || origin.Collection != c.Collection {
+				return decisions{}, ErrUnverified
+			}
+			delete(intakes, c.Intake)
+		}
+		if c.Action == Collect {
+			intakes[id] = c
 		}
 		if c.Action == Revoke {
 			if !active[c.Grant] {
@@ -327,6 +343,9 @@ func (p *Policy) Decide(ctx context.Context, c LocalCommand) (Receipt, bool, err
 		return Receipt{}, false, ErrConflict
 	}
 	if hash == "" || !c.valid() || (c.Action == Revoke && !d.canRevoke(c.Grant)) {
+		return Receipt{}, false, ErrDenied
+	}
+	if c.Intake != "" && !p.liveSelection(d, c) {
 		return Receipt{}, false, ErrDenied
 	}
 	if rev == 0 {

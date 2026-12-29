@@ -226,6 +226,10 @@ func TestImportInputCorruptionIsIsolated(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	r.State = "running"
+	if !r.valid(j.ID, j.Revision+1) {
+		t.Fatal("反例对照组进度不合法")
+	}
 	r.Material[0].Messages[0].Text = "不在选定的证据内"
 	b, err := json.Marshal(r)
 	if err != nil {

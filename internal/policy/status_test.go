@@ -89,3 +89,27 @@ func TestAcquireStoreMatchesEntireDecision(t *testing.T) {
 	approve(t, p, LocalCommand{RequestKey: strings.Repeat("2", 32), ExpectedRevision: 1, Action: Revoke, Grant: r.ID})
 	check(c, r.ID, false)
 }
+
+func TestIntakeMustBeLiveAndSingleUse(t *testing.T) {
+	p := accessPolicy(t, t.TempDir())
+	input := approve(t, p, decision(Collect, 0, '1'))
+	c := decision(Store, 1, '2')
+	c.ExpectedIdentity = identity(t, p)
+	c.Intake = input.ID
+	if _, _, err := p.Decide(t.Context(), c); !errors.Is(err, ErrDenied) {
+		t.Fatal("未接收输入就允许永久保存")
+	}
+	allowed(t, p, Access{Action: Collect, Source: "example", Collection: "sample", Grant: input.ID}, true)
+	r := approve(t, p, c)
+	next := decision(Store, 2, '3')
+	next.ExpectedIdentity = c.ExpectedIdentity
+	next.Intake = input.ID
+	if _, _, err := p.Decide(t.Context(), next); !errors.Is(err, ErrDenied) {
+		t.Fatal("同一次预检签收了另一项决定")
+	}
+	p.EndSelection(input.ID)
+	if release, err := p.AcquireStore(t.Context(), r.ID, c); release != nil || !errors.Is(err, ErrDenied) {
+		t.Fatal("窗口释放后能再次接单")
+	}
+	allowed(t, p, Access{Action: Store, Source: "example", Collection: "sample", Record: sample, Grant: r.ID}, true)
+}

@@ -215,6 +215,18 @@ func (a *App) load(id string) (jobRecord, Job, error) {
 	if err != nil || json.Unmarshal(s.Body, &r, json.RejectUnknownMembers(true)) != nil || !r.valid(id, s.Revision) {
 		return jobRecord{}, Job{}, ErrIsolated
 	}
+	if r.Kind == "import" {
+		b, err := r.batch()
+		if err != nil {
+			return jobRecord{}, Job{}, ErrIsolated
+		}
+		// 能核实且与原决定矛盾时隔离。共享策略暂不可读时保留查询和暂停所需的信息，
+		// 不据此继续写入。执行者在进入提交段前仍需核对当前许可。
+		signed, err := a.policy.SignedStore(b.Grant, b.approval())
+		if err == nil && !signed {
+			return jobRecord{}, Job{}, ErrIsolated
+		}
+	}
 	return r, r.view(s), nil
 }
 

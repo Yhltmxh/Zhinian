@@ -81,6 +81,7 @@ func TestPreviewLostOnRestart(t *testing.T) {
 	t.Run("首次接收", func(t *testing.T) {
 		a := openApp(t, root)
 		defer closeApp(t, a)
+		defer a.Stop()
 		cmd = decide(t, a, "1")
 		if _, err := a.PreviewExamples(t.Context(), cmd); err != nil {
 			t.Fatal(err)
@@ -91,14 +92,20 @@ func TestPreviewLostOnRestart(t *testing.T) {
 	if _, err := a.PreviewExamples(t.Context(), cmd); !errors.Is(err, ErrExpired) {
 		t.Fatal("临时输入跨进程复用", err)
 	}
-	before, _ := a.Permissions()
+	before, err := a.Permissions()
+	if err != nil {
+		t.Fatal(err)
+	}
 	newDecision := decide(t, a, "2")
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	if _, err := a.PreviewExamples(ctx, newDecision); !errors.Is(err, context.Canceled) {
 		t.Fatal("已取消仍签收", err)
 	}
-	after, _ := a.Permissions()
+	after, err := a.Permissions()
+	if err != nil {
+		t.Fatal(err)
+	}
 	if !reflect.DeepEqual(before, after) || len(after.Grants) != 0 {
 		t.Fatal("已取消的临时接收改变了授权")
 	}

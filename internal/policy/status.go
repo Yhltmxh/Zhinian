@@ -94,12 +94,29 @@ func (p *Policy) Selection(id string) (time.Time, error) {
 	return time.Time{}, ErrDenied
 }
 
+// liveSelection 只在短锁内核对本次预检。一个窗口只可产生一个永久保存决定。
+func (p *Policy) liveSelection(d decisions, c LocalCommand) bool {
+	window := p.collect[c.Intake]
+	if !window.used || !p.now().Before(window.until) || d.revoked(c.Intake) {
+		return false
+	}
+	for _, e := range slices.Backward(d.Entries) {
+		past := e.Command
+		if past.Intake == c.Intake {
+			return false
+		}
+		if past.Action == Collect && d.grantID(past.RequestKey) == c.Intake {
+			return past.Source == c.Source && past.Collection == c.Collection
+		}
+	}
+	return false
+}
+
 // AcquireStore 在永久签收前一次核对完整选择和原决定。成功后须在本次提交结束时释放。
 func (p *Policy) AcquireStore(ctx context.Context, grant string, c LocalCommand) (func(), error) {
 	if c.Action != Store {
 		return nil, ErrDenied
 	}
-	hash := c.hash()
 	p.mu.Lock()
 	if err := ctx.Err(); err != nil {
 		p.mu.Unlock()
@@ -110,12 +127,13 @@ func (p *Policy) AcquireStore(ctx context.Context, grant string, c LocalCommand)
 		p.mu.Unlock()
 		return nil, err
 	}
-	if d.grantID(c.RequestKey) == grant && !d.revoked(grant) {
-		for _, e := range d.Entries {
-			if e.Hash == hash {
-				return p.mu.Unlock, nil
-			}
-		}
+	window := p.collect[c.Intake]
+	if c.Intake != "" && (!window.used || !p.now().Before(window.until) || d.revoked(c.Intake)) {
+		p.mu.Unlock()
+		return nil, ErrDenied
+	}
+	if d.signedStore(grant, c) && !d.revoked(grant) {
+		return p.mu.Unlock, nil
 	}
 	p.mu.Unlock()
 	return nil, ErrDenied
@@ -152,4 +170,23 @@ func (p *Policy) RecordedStore(ctx context.Context, want Access) (bool, error) {
 		}
 	}
 	return false, nil
+}
+
+// SignedStore 仅核实原来是否按这个键、清单、顺序和范围签过保存决定。已撤销的记录仍可用于任务核账。
+// 这项结果不能替代当前许可，实际保存始终重查 Acquire。
+func (p *Policy) SignedStore(grant string, c LocalCommand) (bool, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	d, err := p.load()
+	if err != nil {
+		return false, err
+	}
+	return d.signedStore(grant, c), nil
+}
+
+func (d decisions) signedStore(grant string, c LocalCommand) bool {
+	if c.Action != Store || c.ExpectedRevision >= uint64(len(d.Entries)) || d.grantID(c.RequestKey) != grant {
+		return false
+	}
+	return d.Entries[c.ExpectedRevision].Hash == c.hash()
 }

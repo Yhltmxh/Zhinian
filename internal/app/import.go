@@ -65,6 +65,19 @@ func (r jobRecord) batch() (importBatch, error) {
 	return b, nil
 }
 
+// 保存时与重启时都从冻结清单构造同一条授权命令，不按单项范围近似匹配整批。
+func (b importBatch) approval() policy.LocalCommand {
+	c := b.Command.command(policy.Store)
+	c.Intake = b.Command.PreviewID
+	for _, record := range b.Records {
+		if c.Source == "" {
+			c.Source, c.Collection = record.Ref.Source, record.Ref.Collection
+		}
+		c.Records = append(c.Records, record.Store)
+	}
+	return c
+}
+
 // validInput 只核对已签收的参数及输入，不从当前授权、页面或库内文件修补损坏项。
 func (r jobRecord) validInput() bool {
 	if r.Kind == "demo" {
@@ -113,33 +126,27 @@ func importResult(item Item) bool {
 }
 
 // freeze 仅接收后台已经核验的确切选择，拒绝异源输入。
-func (p *selection) freeze(cmd ImportCommand) (jobRecord, importBatch, policy.LocalCommand, error) {
+func (p *selection) freeze(cmd ImportCommand) (jobRecord, importBatch, error) {
 	r := jobRecord{Schema: 1, Kind: "import", RequestKey: cmd.RequestKey, State: "queued"}
 	b := importBatch{Command: cmd}
-	c := cmd.command(policy.Store)
 	for _, id := range cmd.Selected {
 		in, ok := p.input[id]
 		if !ok {
-			return r, b, c, ErrInvalid
+			return r, b, ErrInvalid
 		}
 		ref, err := archive.Identify(in)
 		if err != nil || ref.Scope() != id {
-			return r, b, c, ErrInvalid
+			return r, b, ErrInvalid
 		}
-		if c.Source == "" {
-			c.Source = ref.Source
-			c.Collection = ref.Collection
-		}
-		if ref.Source != c.Source || ref.Collection != c.Collection {
-			return r, b, c, ErrInvalid
+		if len(b.Records) > 0 && (ref.Source != b.Records[0].Ref.Source || ref.Collection != b.Records[0].Ref.Collection) {
+			return r, b, ErrInvalid
 		}
 		store := ref.StoreScope(in.Location)
 		b.Records = append(b.Records, frozenRecord{Ref: ref, Store: store})
 		r.Material = append(r.Material, &in)
 		r.Items = append(r.Items, Item{Outcome: "pending"})
-		c.Records = append(c.Records, store)
 	}
-	return r, b, c, nil
+	return r, b, nil
 }
 
 // SubmitImport 只在确认保存范围并持久化已选输入后签收。原键重交不依赖临时输入仍在。
@@ -172,10 +179,11 @@ func (a *App) SubmitImport(ctx context.Context, cmd ImportCommand) (Job, error) 
 	if err != nil {
 		return Job{}, err
 	}
-	r, b, c, err := p.freeze(cmd)
+	r, b, err := p.freeze(cmd)
 	if err != nil {
 		return Job{}, err
 	}
+	c := b.approval()
 	receipt, _, err := a.policy.Decide(ctx, c)
 	if err != nil {
 		return Job{}, permissionError(err)
