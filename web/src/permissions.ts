@@ -91,8 +91,20 @@ export function permissions(value: unknown): Permissions {
   return { head: { identity, revision }, grants };
 }
 
+/** 按后台相同的本机命名规则核对响应归属，任务与许可有独立编号。不能凭此推断已经获准。 */
+export async function expectedID(original: Decision, kind: "G" | "J") {
+  const identity = kind === "G" ? original.expectedIdentity + "\0" : "";
+  const input = new TextEncoder().encode(
+    identity + "local\0" + original.requestKey,
+  );
+  const bytes = new Uint8Array(await crypto.subtle.digest("SHA-256", input));
+  return (
+    kind + Array.from(bytes, (n) => n.toString(16).padStart(2, "0")).join("")
+  );
+}
+
 /** 核对授权回执。曾经成功不表明当前仍有效，正文仍须按当前读权重新取得。 */
-export function receipt(value: unknown, original?: Decision) {
+export async function receipt(value: unknown, original: Decision) {
   if (!record(value)) return invalid();
   const { id, revision, current, revoked } = value;
   if (
@@ -102,7 +114,9 @@ export function receipt(value: unknown, original?: Decision) {
     !count(current) ||
     current < revision ||
     typeof revoked !== "boolean" ||
-    (original && revision !== original.expectedRevision + 1)
+    revision !== original.expectedRevision + 1 ||
+    (revoked && ("grant" in original || current === revision)) ||
+    id !== (await expectedID(original, "G"))
   )
     return invalid();
   return { id, revision, current, revoked };

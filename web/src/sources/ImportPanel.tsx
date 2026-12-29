@@ -84,7 +84,10 @@ export function ImportPanel({
     setCollect(cmd);
     action.submit(
       async (signal) =>
-        preview(await request("/api/imports/examples", token, cmd, signal)),
+        preview(
+          await request("/api/imports/examples", token, cmd, signal),
+          cmd,
+        ),
       (p) => {
         setCollect(null);
         setBatch(p);
@@ -117,10 +120,7 @@ export function ImportPanel({
     setSaving(cmd);
     action.submit(
       async (signal) =>
-        accepted(
-          await request("/api/imports", token, cmd, signal),
-          cmd.selected.length,
-        ),
+        accepted(await request("/api/imports", token, cmd, signal), cmd),
       (j) => {
         setSaving(null);
         setBatch(null);

@@ -1,6 +1,6 @@
 /** 预检选择与归档签收的本机接口。页面不持有待选的完整原文。 */
 import { count, instant, invalid, nonempty, record } from "../api.ts";
-import { digest, grantID, type Decision } from "../permissions.ts";
+import { digest, expectedID, grantID, type Decision } from "../permissions.ts";
 import { job, type Job } from "../tasks/jobs.ts";
 
 /** 单个可选的预检结果。 */
@@ -59,11 +59,15 @@ function option(v: unknown): Option {
 }
 
 /** 不接收混入正文、版本重复或计数矛盾的清单。 */
-export function preview(value: unknown): Preview {
+export async function preview(
+  value: unknown,
+  original: Decision,
+): Promise<Preview> {
   if (!record(value)) return invalid();
   const { id, expires, duplicates } = value;
   if (
     !grantID(id) ||
+    id !== (await expectedID(original, "G")) ||
     !instant(expires) ||
     !count(duplicates) ||
     !count(value.invalid) ||
@@ -79,7 +83,14 @@ export function preview(value: unknown): Preview {
 }
 
 /** 用户重新核对不明签收时可能已完工，仍需对应相同任务类别和选择条数。 */
-export function accepted(value: unknown, size: number): Job {
+export async function accepted(
+  value: unknown,
+  original: SaveCommand,
+): Promise<Job> {
   const j = job(value);
-  return j.kind === "import" && j.items.length === size ? j : invalid();
+  return j.kind === "import" &&
+    j.items.length === original.selected.length &&
+    j.id === (await expectedID(original, "J"))
+    ? j
+    : invalid();
 }

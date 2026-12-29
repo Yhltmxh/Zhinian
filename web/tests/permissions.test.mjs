@@ -15,7 +15,7 @@ const grant = {
   time: "2026-04-15T08:00:00Z",
 };
 
-test("区分本机接收、存储、阅读和授权回执，拒绝矛盾的计数和修订", () => {
+test("区分本机接收、存储、阅读和授权回执，拒绝矛盾的计数和修订", async () => {
   for (const g of [
     grant,
     { ...grant, action: "read" },
@@ -39,15 +39,25 @@ test("区分本机接收、存储、阅读和授权回执，拒绝矛盾的计�
     ].map((changes) => ({ head, grants: [{ ...grant, ...changes }] })),
   ])
     assert.throws(() => permissions(value), /格式/);
-  const signed = { id, revision: 1, current: 2, revoked: true };
-  assert.deepEqual(receipt(signed), signed);
+  const cmd = {
+    requestKey: "1".repeat(32),
+    expectedIdentity: head.identity,
+    expectedRevision: 0,
+  };
+  const signed = {
+    id: "G2da73797232afd93c35df9395adf6c331b07f247ac4ce96bddb7cf75ab70acca",
+    revision: 1,
+    current: 2,
+    revoked: true,
+  };
+  assert.deepEqual(await receipt(signed, cmd), signed);
   for (const change of [
     { id: "G" },
     { revision: 0 },
     { current: 0 },
     { revoked: "true" },
   ])
-    assert.throws(() => receipt({ ...signed, ...change }), /格式/);
+    await assert.rejects(receipt({ ...signed, ...change }, cmd), /格式/);
 });
 
 test("撤权、预检超时和容量不足显示下一步，不回显服务端详情", async (t) => {
@@ -65,4 +75,25 @@ test("撤权、预检超时和容量不足显示下一步，不回显服务端�
   code = 409;
   reason = "capacity";
   await assert.rejects(call(), /容量/);
+});
+
+test("原修订相同的其他决定或被撤销目标本身不能冒充本次撤销回执", async () => {
+  const cmd = {
+    requestKey: "1".repeat(32),
+    expectedIdentity: head.identity,
+    expectedRevision: 1,
+    grant: id,
+  };
+  const result = {
+    id: "G2da73797232afd93c35df9395adf6c331b07f247ac4ce96bddb7cf75ab70acca",
+    current: 2,
+    revision: 2,
+    revoked: false,
+  };
+  assert.deepEqual(await receipt(result, cmd), result);
+  for (const change of [{ id }, { revoked: true }])
+    await assert.rejects(
+      async () => receipt({ ...result, ...change }, cmd),
+      /格式/,
+    );
 });
