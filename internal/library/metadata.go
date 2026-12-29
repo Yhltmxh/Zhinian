@@ -14,6 +14,8 @@ import (
 
 // Metadata 只包含从磁盘原文读出的导航信息。不能用它重建文件或证明归属。
 type Metadata struct {
+	// 只有正文标题可能来自归档时的 Markdown 转义。
+	fromHeading bool
 	// Title 优先用简单标题属性，其次一级标题，最后用文件名。
 	Title string `json:"title"`
 	// Domain 取 domain 或所在的顶层目录。根级笔记可以未分类。
@@ -39,7 +41,7 @@ func metadata(file, text string) Metadata {
 		result = Metadata{Uncertain: true}
 	}
 	if result.Domain == "" {
-		if dir, _, nested := strings.Cut(file, "/"); nested {
+		if dir, _, nested := strings.Cut(file, "/"); nested && !blank(dir) {
 			result.Domain = dir
 		}
 	}
@@ -48,6 +50,7 @@ func metadata(file, text string) Metadata {
 			title := strings.TrimSpace(line[2:])
 			if simpleText(title) {
 				result.Title = title
+				result.fromHeading = true
 			}
 		}
 		for _, match := range inlineTag.FindAllStringSubmatch(line, 65) {
@@ -60,6 +63,9 @@ func metadata(file, text string) Metadata {
 	if result.Title == "" {
 		base := path.Base(file)
 		result.Title = strings.TrimSuffix(base, path.Ext(base))
+		if blank(result.Title) {
+			result.Title = base
+		}
 	}
 	return result
 }
@@ -71,8 +77,13 @@ func unique(values []string, value string) []string {
 	return values
 }
 
+// 浏览器也把字节顺序标记视作空白。不可见的属性不能令整份清单失去可用标题。
+func blank(value string) bool {
+	return strings.IndexFunc(value, func(r rune) bool { return r != '\ufeff' && !unicode.IsSpace(r) }) < 0
+}
+
 func simpleText(value string) bool {
-	return value != "" && len(value) <= 512 && utf8.ValidString(value) && strings.IndexFunc(value, unicode.IsControl) < 0
+	return !blank(value) && len(value) <= 512 && utf8.ValidString(value) && strings.IndexFunc(value, unicode.IsControl) < 0
 }
 
 // 不展开 YAML 引用、类型和多行值。复杂值整体交还用户核对，尤其不能猜 zn_id。
@@ -86,7 +97,7 @@ func scalar(s string) (string, bool) {
 			return "", false
 		}
 		s = s[1 : len(s)-1]
-		return s, strings.TrimSpace(s) != ""
+		return s, !blank(s)
 	}
 	return s, !strings.ContainsAny(s, "[]{}\\\"'") && !strings.ContainsAny(s[:1], "#*!&|>@`") && !strings.Contains(s, ": ")
 }
@@ -98,7 +109,7 @@ func (m *Metadata) list(name, value string) bool {
 	}
 	if name == "tags" {
 		str = strings.TrimPrefix(str, "#")
-		if str == "" || len(str) > 128 || len(m.Tags) >= 64 {
+		if blank(str) || len(str) > 128 || len(m.Tags) >= 64 {
 			return false
 		}
 		m.Tags = unique(m.Tags, str)

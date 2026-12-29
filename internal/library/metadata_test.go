@@ -65,3 +65,16 @@ func TestPercentComments(t *testing.T) {
 		t.Fatal("注释产生了导航项")
 	}
 }
+
+func TestWhitespaceOnlyMetadata(t *testing.T) {
+	for _, p := range []string{" .md", "\u00a0.MD", "\u00a0/x.md", "\ufeff.md"} {
+		m := metadata(p, "正文")
+		if strings.TrimSpace(m.Title) == "" || m.Title == "\ufeff" || m.Domain != "" {
+			t.Errorf("路径产生空标题或领域 %q", p)
+		}
+	}
+	m := metadata("手写.md", "---\ntags: ['#  ']\n---\n笔记")
+	if !m.Uncertain || len(m.Tags) != 0 {
+		t.Fatal("去井号后空白仍成为标签")
+	}
+}

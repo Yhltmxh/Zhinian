@@ -2,7 +2,6 @@ package library
 
 import (
 	"context"
-	"html"
 
 	"github.com/Yhltmxh/Zhinian/internal/archive"
 )
@@ -25,9 +24,11 @@ func SourceView(ctx context.Context, readings archive.Readings, grant, selected 
 	for i, m := range readings.Marks {
 		n := &view.Notes[i]
 		n.Previous, n.Protection, n.Issue = m.Previous, m.Protection, m.Issue
-		if m.Scope != "" {
-			// 已知阅读版的标题由归档方转义过。只还原成展示文本，不解析为 HTML。
-			n.Properties.Title = html.UnescapeString(n.Properties.Title)
+		if m.Scope != "" && n.Properties.fromHeading {
+			// 不对人工属性或回退的文件名解码。还原后也不允许空白标题。
+			if title := archive.ReadingTitle(n.Properties.Title); simpleText(title) {
+				n.Properties.Title = title
+			}
 		}
 		if n.ID == selected {
 			scope = m.Scope

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"fmt"
+	"html"
 	"strconv"
 	"strings"
 	"unicode"
@@ -36,6 +37,16 @@ func inline(s string) string {
 		}
 	}
 	return out.String()
+}
+
+// ReadingTitle 只还原能按阅读版标题规则原样往返的字符引用。输入必须来自
+// 已关联文件的正文一级标题，不能用于人工属性、文件名或原始证据。
+func ReadingTitle(heading string) string {
+	text := html.UnescapeString(heading)
+	if text != heading && inline(text) == heading {
+		return text
+	}
+	return heading
 }
 
 // Markdown 的界符要长于原话或标识中任何连续的同类符号。
