@@ -116,7 +116,7 @@ func (a *Archive) load(ref Ref) (evidence, error) {
 			return evidence{}, ErrUnverified
 		}
 	case 2:
-		if !grantID.MatchString(e.CompletedBy) || !hashID.MatchString(e.File.Identity) || e.File.Digest != fingerprint(markdown(e.Input, actual)) {
+		if !grantID.MatchString(e.CompletedBy) || !hashID.MatchString(e.File.Identity) || !a.data.MatchesPublication(w, e.File, markdown(e.Input, actual)) {
 			return evidence{}, ErrUnverified
 		}
 	default:

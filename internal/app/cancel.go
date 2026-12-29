@@ -50,6 +50,9 @@ func (a *App) Cancel(ctx context.Context, id string, cmd CancelCommand) (Job, er
 	if cmd.Item > len(r.Items) {
 		return Job{}, ErrInvalid
 	}
+	if err := a.recoverImport(ctx, r, j); err != nil {
+		return Job{}, err
+	}
 	if j.Revision != cmd.ExpectedRevision || !r.skip(cmd) {
 		return Job{}, ErrConflict
 	}

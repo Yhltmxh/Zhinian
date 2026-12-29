@@ -206,6 +206,35 @@ func (a *App) SubmitImport(ctx context.Context, cmd ImportCommand) (Job, error) 
 	return job, err
 }
 
+func (r jobRecord) saveRequest(b importBatch, index int) archive.SaveRequest {
+	return archive.SaveRequest{Input: *r.Material[index], Grant: b.Grant, Root: b.Root}
+}
+
+// 取消前只修正已在下游完成的首个待办项，不能顺带执行尚未开始的写入。
+// 单执行循环必须先提交本项进度才会启动下一项，因此最多有一条未回写的成功记录。
+func (a *App) recoverImport(ctx context.Context, r jobRecord, j Job) error {
+	if r.Kind != "import" || r.State != "running" {
+		return nil
+	}
+	b, err := r.batch()
+	i := nextItem(r.Items)
+	if err != nil || i < 0 || r.Material[i] == nil {
+		return ErrIsolated
+	}
+	confirmed, err := a.archive.Confirmed(ctx, r.saveRequest(b, i))
+	if err != nil {
+		return ErrStorage
+	}
+	if !confirmed {
+		return nil
+	}
+	r.record(i, Item{Outcome: "done"})
+	if _, err := a.save(r, j.Revision); err != nil {
+		return err
+	}
+	return ErrConflict
+}
+
 // archiveItem 从已核对的待办清单取一条原文。单项目标冲突或许可失效只影响此项。
 // 停服中断时保留待办。原文已提交时仍需记录结果，不能按客户端连接状态判断成败。
 func (a *App) archiveItem(ctx context.Context, r jobRecord, index int) (Item, error) {
@@ -213,7 +242,16 @@ func (a *App) archiveItem(ctx context.Context, r jobRecord, index int) (Item, er
 	if err != nil || r.Material[index] == nil {
 		return Item{}, ErrIsolated
 	}
-	result, err := a.archive.Save(ctx, archive.SaveRequest{Input: *r.Material[index], Grant: b.Grant, Root: b.Root})
+	request := r.saveRequest(b, index)
+	if done, err := a.archive.Confirmed(ctx, request); err != nil {
+		if ctx.Err() != nil {
+			return Item{}, ctx.Err()
+		}
+		return Item{Outcome: "failed", Reason: "storage"}, nil
+	} else if done {
+		return Item{Outcome: "done"}, nil
+	}
+	result, err := a.archive.Save(ctx, request)
 	switch {
 	case err == nil:
 		if result.Ref != b.Records[index].Ref {

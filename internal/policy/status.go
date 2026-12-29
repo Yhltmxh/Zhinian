@@ -129,3 +129,27 @@ func (p *Policy) EndSelection(id string) {
 		delete(p.collect, id)
 	}
 }
+
+// RecordedStore 仅供归档核对本次永久保存决定是否确实存在，包含后来已撤销的决定。
+// 返回真不能用于接收、展示原文或执行写入。所有新操作必须通过 Acquire。
+func (p *Policy) RecordedStore(ctx context.Context, want Access) (bool, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	if want.Action != Store {
+		return false, ErrDenied
+	}
+	d, err := p.load()
+	if err != nil {
+		return false, err
+	}
+	for _, e := range d.Entries {
+		c := e.Command
+		if c.Action == Store && c.Source == want.Source && c.Collection == want.Collection && d.grantID(c.RequestKey) == want.Grant {
+			return slices.Contains(c.Records, want.Record), nil
+		}
+	}
+	return false, nil
+}

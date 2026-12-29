@@ -77,8 +77,19 @@ func (s *Sources) creation(w SourceWrite, body []byte) (creation, error) {
 	if err := s.verify(); err != nil {
 		return creation{}, err
 	}
+	return s.data.readCreation(w, body)
+}
+
+// MatchesPublication 仅核对已登记的发布回执和业务基线，不打开用户文件。
+// 改名或删除阅读版不影响曾经完成的事实，缺失或矛盾的回执不能据此补写。
+func (d *Data) MatchesPublication(w SourceWrite, baseline Baseline, body []byte) bool {
+	c, err := d.readCreation(w, body)
+	return err == nil && c.Done && c.baseline() == baseline
+}
+
+func (d *Data) readCreation(w SourceWrite, body []byte) (creation, error) {
 	c := creation{Schema: 1, Create: w, Digest: digest(body), Size: int64(len(body))}
-	snap, err := s.data.ReadSnapshot("writes", w.Operation)
+	snap, err := d.ReadSnapshot("writes", w.Operation)
 	if err != nil {
 		return c, err
 	}

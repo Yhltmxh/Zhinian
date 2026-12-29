@@ -400,3 +400,81 @@ func TestFrozenStoreIncludesLocation(t *testing.T) {
 		t.Error("持久化了未确认的输入")
 	}
 }
+
+func TestConfirmationOnlyForOriginalDecision(t *testing.T) {
+	ctx := t.Context()
+	a := openArchive(t, t.TempDir())
+	r := request(t, a, exampleInput(), "1")
+	if got, err := a.Confirmed(ctx, r); err != nil || got {
+		t.Fatal("未执行就确认", err)
+	}
+	result, err := a.Save(ctx, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rescind(t, a, r.Grant, "2")
+	if got, err := a.Confirmed(ctx, r); err != nil || !got {
+		t.Fatal("撤销篡改既有进度", err)
+	}
+	if _, err := a.Read(ctx, result.Ref); !errors.Is(err, policy.ErrDenied) {
+		t.Fatal("查进度获得了读权")
+	}
+	other := request(t, a, exampleInput(), "3")
+	if got, err := a.Confirmed(ctx, other); err != nil || got {
+		t.Fatal("另一份许可冒领原操作", err)
+	}
+	r.Input.Location = "changed"
+	if got, err := a.Confirmed(ctx, r); err != nil || got {
+		t.Fatal("未核对当时输入", err)
+	}
+	r.Input = exampleInput()
+	e, err := a.load(result.Ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.data.SaveSnapshot("archive", e.Ref.ID, 2, []byte("{}")); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := a.Confirmed(ctx, r); !errors.Is(err, ErrUnverified) || got {
+		t.Fatal("无有效映射仍确认成功")
+	}
+}
+
+func TestConfirmationRequiresCorrectDigest(t *testing.T) {
+	a := openArchive(t, t.TempDir())
+	r := request(t, a, exampleInput(), "1")
+	ref := mustRef(t, r.Input)
+	e, err := a.reserve(t.Context(), r, ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.CompletedBy = r.Grant
+	e.File = local.Baseline{Identity: strings.Repeat("e", 64), Digest: strings.Repeat("b", 64)}
+	if err := a.persist(e, 1); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := a.Confirmed(t.Context(), r); !errors.Is(err, ErrUnverified) || got {
+		t.Fatal("错误的文件摘要被当成已归档", err)
+	}
+}
+
+func TestConfirmationRequiresPublication(t *testing.T) {
+	a := openArchive(t, t.TempDir())
+	r := request(t, a, exampleInput(), "1")
+	ref := mustRef(t, r.Input)
+	e, err := a.reserve(t.Context(), r, ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.CompletedBy = r.Grant
+	e.File = local.Baseline{Identity: strings.Repeat("e", 64), Digest: fingerprint(markdown(r.Input, ref))}
+	if err := a.persist(e, 1); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := a.Confirmed(t.Context(), r); !errors.Is(err, ErrUnverified) || got {
+		t.Fatal("缺少发布回执依然确认成功", err)
+	}
+	if _, err := a.Save(t.Context(), r); !errors.Is(err, ErrUnverified) {
+		t.Fatal("虚构的映射被重复使用", err)
+	}
+}
