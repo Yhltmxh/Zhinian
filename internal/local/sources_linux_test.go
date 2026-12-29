@@ -33,3 +33,41 @@ func TestSourcesLostBoundary(t *testing.T) {
 		})
 	}
 }
+
+// 只核最后一级身份无法发现祖先移位后留下的转向链接。
+func TestSourcesAncestorMoved(t *testing.T) {
+	for _, move := range []string{"data", "library"} {
+		t.Run(move, func(t *testing.T) {
+			base := t.TempDir()
+			d := own(t, filepath.Join(base, "data", "root"))
+			defer release(t, d)
+			library := filepath.Join(base, "library", "root")
+			if err := os.MkdirAll(library, 0700); err != nil {
+				t.Fatal(err)
+			}
+			s, err := d.OpenSources(library, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			from := filepath.Join(base, move)
+			to := filepath.Join(library, "other")
+			if move == "library" {
+				to = filepath.Join(base, "data", "root", "private", "other")
+			}
+			if err := os.Rename(from, to); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(to, from); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.verify(); err == nil {
+				t.Error("祖先移位后仍认为资料库与私有区相互独立")
+			}
+			if move == "data" {
+				if _, err := d.SaveSnapshot("policy", "local", 0, []byte("{}")); err == nil {
+					t.Error("向已被移入库内的私有区写入")
+				}
+			}
+		})
+	}
+}

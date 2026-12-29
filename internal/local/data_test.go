@@ -248,3 +248,23 @@ func testRoot(t *testing.T, path string) *os.Root {
 	})
 	return parent
 }
+
+func TestDataRootAliasRedirected(t *testing.T) {
+	root := t.TempDir()
+	for _, name := range []string{"old", "new"} {
+		if err := os.Mkdir(filepath.Join(root, name), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	makeAlias(t, root, "alias", "old")
+	alias := filepath.Join(root, "alias")
+	d := own(t, alias)
+	defer release(t, d)
+	if err := os.Rename(alias, filepath.Join(root, "prior")); err != nil {
+		t.Fatal(err)
+	}
+	makeAlias(t, root, "alias", "new")
+	if _, err := d.SaveSnapshot("items", "id", 0, []byte("{}")); err == nil {
+		t.Fatal("数据根别名改向后仍可写入")
+	}
+}

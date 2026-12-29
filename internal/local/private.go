@@ -147,6 +147,11 @@ func sameDirectory(dir *os.Root, named os.FileInfo) bool {
 
 // verifyBoundary 不能把位置不明返回成 os.ErrNotExist，否则上层可能按首次运行重建授权。
 func (d *Data) verifyBoundary() error {
+	// 即使最后一级仍是原目录，祖先也可能已被移入用户库，旧位置仅留一个链接。
+	actual, err := resolveDir(d.selected)
+	if err != nil || actual != d.root.Name() {
+		return errUnsafe
+	}
 	root, err := os.Lstat(d.root.Name())
 	if err != nil || !sameDirectory(d.root, root) {
 		return errUnsafe

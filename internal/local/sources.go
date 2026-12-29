@@ -140,6 +140,10 @@ func (s *Sources) verify() error {
 	if err != nil || !os.SameFile(opened, root) {
 		return errUnsafe
 	}
+	actual, err := resolveDir(s.path)
+	if err != nil || actual != s.path {
+		return errUnsafe
+	}
 	current, err := os.Lstat(s.path)
 	if err != nil || !current.IsDir() || !os.SameFile(opened, current) {
 		return errUnsafe

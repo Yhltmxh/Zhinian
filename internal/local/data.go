@@ -20,6 +20,7 @@ const leaseName = ".zhinian.lock"
 type Data struct {
 	mu       sync.RWMutex
 	commit   sync.Mutex
+	selected string
 	sourceMu sync.Mutex
 	sources  *Sources
 	root     *os.Root
@@ -34,7 +35,11 @@ func (d *Data) CommitLock() *sync.Mutex { return &d.commit }
 // OpenData 独占本地数据目录，必要时创建目录。接受根目录别名，拒绝重定向私有区或含 .. 的路径。
 // 成功后由调用方 Close。失败可能保留空目录和锁文件，不能据文件存在推断实例存活。
 func OpenData(path string) (*Data, error) {
-	dir, err := dataPath(path)
+	selected, err := absoluteRoot(path)
+	if err != nil {
+		return nil, err
+	}
+	dir, err := dataPath(selected)
 	if err != nil {
 		return nil, err
 	}
@@ -51,7 +56,11 @@ func OpenData(path string) (*Data, error) {
 	if err != nil {
 		return nil, errors.Join(err, parent.Close(), lock.Close())
 	}
-	return &Data{root: parent, private: private, lock: lock}, nil
+	d := &Data{root: parent, private: private, lock: lock, selected: selected}
+	if err := d.verifyBoundary(); err != nil {
+		return nil, errors.Join(err, d.Close())
+	}
+	return d, nil
 }
 
 func absoluteRoot(path string) (string, error) {
@@ -74,11 +83,9 @@ func absoluteRoot(path string) (string, error) {
 	return dir, nil
 }
 
-func dataPath(path string) (string, error) {
-	dir, err := absoluteRoot(path)
-	if err != nil {
-		return "", err
-	}
+// dir 已通过 absoluteRoot 的平台路径检查。
+func dataPath(dir string) (string, error) {
+	var err error
 	// 先核最近的现存目录，防止经联接在不支持的卷上创建子目录。
 	var missing []string
 	for {
