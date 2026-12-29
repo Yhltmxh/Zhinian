@@ -6,7 +6,7 @@
 
 1. 调查、评审或修改前，从根逐层读 `AGENTS.md`，跨目录补读。进入 `docs/` 先读[文档指令](docs/AGENTS.md)。局部指令不能放宽全局约束。
 2. 查工作区差异和新文件。无 Git 时记清单与校验值。保留人工改动，不还原或格式化无关文件。
-3. 按[工程规范](docs/engineering/standards.md)选读。改措辞查原文和引用。业务改动对照[需求原号](docs/requirements/个人助手需求说明书-v1.0-完整版.md)、架构和[阶段 A 任务](docs/phase-a-plan.md)。需求为准，架构和计划待审。
+3. 按[工程规范](docs/engineering/standards.md)选读。改措辞查原文和引用。业务改动对照[需求原号](docs/requirements/个人助手需求说明书-v1.0-完整版.md)、架构和[阶段 A 任务](docs/phase-a-plan.md)。需求为准，架构和计划作为实施依据。
 
 ## Codex 能决定什么
 

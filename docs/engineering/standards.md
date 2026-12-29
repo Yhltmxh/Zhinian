@@ -2,7 +2,7 @@
 
 [工作入口](../../AGENTS.md) · [文档指令](../AGENTS.md) · [开发与评审流程](workflow.md) · [检查与防错场景](checks.md) · [参考项目与取舍](references.md)
 
-[需求 v1.0](../requirements/个人助手需求说明书-v1.0-完整版.md)定义行为与验收。[架构](../architecture.md)与[阶段 A 计划](../phase-a-plan.md)待审，示例不设默认值。交付时遵循 [Git 提交与推送](workflow.md#git-提交与推送)。
+[需求 v1.0](../requirements/个人助手需求说明书-v1.0-完整版.md)定义行为与验收。[架构](../architecture.md)与[阶段 A 计划](../phase-a-plan.md)指导实施，示例不设默认值。交付时遵循 [Git 提交与推送](workflow.md#git-提交与推送)。
 
 | 改动 | 先读 | 同时核对 |
 |---|---|---|

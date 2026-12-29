@@ -2,7 +2,7 @@
 
 知年是一款本地优先的个人知识助手。它的目标是把对话中的决定和经验整理成 Markdown 笔记，让你日后能从笔记回到原文，查清当初为什么选了某个方案。
 
-**当前进度**　项目处于设计阶段，暂无可运行的应用。[需求说明书](docs/requirements/个人助手需求说明书-v1.0-完整版.md)是开发与验收依据，[架构设计](docs/architecture.md)和[阶段 A 计划](docs/phase-a-plan.md)待审。
+**当前进度**　阶段 A 开发中。[需求说明书](docs/requirements/个人助手需求说明书-v1.0-完整版.md)是开发与验收依据，[架构设计](docs/architecture.md)和[阶段 A 计划](docs/phase-a-plan.md)用于实施。
 
 ## 核心功能
 
