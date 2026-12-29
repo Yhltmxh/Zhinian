@@ -36,7 +36,9 @@ type Input struct {
 	ProjectKey string `json:"projectKey,omitzero"`
 	// ProjectName 只供显示，不作为项目身份。
 	ProjectName string `json:"projectName,omitzero"`
-	// Messages 按来源中可核对的顺序排列。
+	// Branch 仅在存在分叉或缺口时设置。完整单路径沿用初版编码和指纹。
+	Branch *Branch `json:"branch,omitzero"`
+	// Messages 中父消息排在子消息前面。相邻的两项未必属于同一路径。
 	Messages []Message `json:"messages"`
 }
 
@@ -115,16 +117,17 @@ func Identify(in Input) (Ref, error) {
 		(in.ProjectKey != "" || in.ProjectName != "") && (!label(in.ProjectKey) || !label(in.ProjectName)) {
 		return Ref{}, ErrInvalid
 	}
-	seen := make(map[string]bool, len(in.Messages))
+	if !in.validPath() {
+		return Ref{}, ErrInvalid
+	}
 	for i, m := range in.Messages {
-		if m.Position != i+1 || !label(m.Key) || seen[m.Key] || i == 0 && m.Parent != "" || i > 0 && m.Parent != in.Messages[i-1].Key ||
+		if m.Position != i+1 || !label(m.Key) ||
 			speaker(m.Role) == "" || strings.TrimSpace(m.Text) == "" || strings.ContainsRune(m.Text, 0) {
 			return Ref{}, ErrInvalid
 		}
 		if !optionalTime(m.At) {
 			return Ref{}, ErrInvalid
 		}
-		seen[m.Key] = true
 	}
 	identity, err := json.Marshal([]string{"conversation-v1", in.Source, in.Collection, in.Key})
 	if err != nil {

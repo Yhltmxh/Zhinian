@@ -70,12 +70,30 @@ func markdown(in Input, ref Ref) []byte {
 	} else if in.Source == "chatgpt" {
 		out.WriteString("来源项目未归类\n\n")
 	}
+	var positions map[string]int
+	if b := in.Branch; b != nil {
+		positions = make(map[string]int, len(in.Messages))
+		out.WriteString("各条按上文定位。不同分支的相邻回复不能连读。\n\n")
+		if b.Tip == "" {
+			fmt.Fprintf(&out, "分支未知 · 仅归档 · %d 处缺口，待核对\n\n", len(b.Gaps))
+		} else {
+			fmt.Fprintf(&out, "导出选中路径止于消息 %s\n\n", inline(b.Tip))
+		}
+	}
 	for _, m := range in.Messages {
 		at := m.At
 		if at == "" {
 			at = "未提供时间"
 		}
 		fmt.Fprintf(&out, "## %d · %s\n\n%s · 消息 %s\n\n", m.Position, speaker(m.Role), at, inline(m.Key))
+		if positions != nil {
+			positions[m.Key] = m.Position
+			if m.Parent == "" {
+				out.WriteString("可见起点\n\n")
+			} else {
+				fmt.Fprintf(&out, "上文为第 %d 条\n\n", positions[m.Parent])
+			}
+		}
 		writeText(&out, m.Text)
 	}
 	return out.Bytes()
