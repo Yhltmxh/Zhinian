@@ -25,6 +25,7 @@ func TestMarkdownKeepsAllIdentities(t *testing.T) {
 	addFile(t, dir, "sources/.obsidian/忽略.md", originalText)
 	set, err := s.Markdown(t.Context())
 	if err != nil || len(set.Files) != 1 || set.Files[0].Base != base || set.Files[0].Path != w.Path || set.Files[0].Text != string(originalText) ||
+		!slices.Equal(set.Unavailable, []string{"编码.md", "零字节.md"}) ||
 		!slices.Equal(set.Attachments, []string{"图片.bin"}) || set.Skipped != 3 || len(set.Unread) != 3 {
 		t.Fatal("身份或跳过计数不完整", err)
 	}

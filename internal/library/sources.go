@@ -34,6 +34,9 @@ func SourceView(ctx context.Context, readings archive.Readings, grant, selected 
 			scope = m.Scope
 		}
 	}
+	if err := view.resolveLinks(ctx, readings.Set, nil); err != nil {
+		return View{}, "", err
+	}
 	if err := ctx.Err(); err != nil {
 		return View{}, "", err
 	}

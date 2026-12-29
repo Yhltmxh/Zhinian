@@ -63,6 +63,10 @@ type Page struct {
 	ID string `json:"id"`
 	// Text 为磁盘的原始 UTF-8 文本。按纯文本展示，不加载其中的资源。
 	Text string `json:"text"`
+	// Links 只关联本次扫描可见的同库目标，不产生外部 URL。
+	Links []Link `json:"links,omitzero"`
+	// LinksLimited 表示超出单篇导航上限，磁盘原文仍完整可读。
+	LinksLimited bool `json:"linksLimited,omitzero"`
 }
 
 // Scan 在用户授予的主库阅读范围内重建清单并更新私有保护记录，不更改原文。
@@ -96,6 +100,9 @@ func (l *Library) Scan(ctx context.Context, grant, selected string) (View, error
 	}
 	next := reconcile(b.Files, current, set)
 	view.locate(next, current)
+	if err := view.resolveLinks(scan, set, next); err != nil {
+		return View{}, err
+	}
 	var body []byte
 	if !slices.Equal(b.Files, next) {
 		b.Files = next

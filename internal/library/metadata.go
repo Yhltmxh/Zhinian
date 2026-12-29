@@ -45,7 +45,7 @@ func metadata(file, text string) Metadata {
 			result.Domain = dir
 		}
 	}
-	for line := range prose(body) {
+	for line := range prose(body, ' ') {
 		if result.Title == "" && strings.HasPrefix(line, "# ") {
 			title := strings.TrimSpace(line[2:])
 			if simpleText(title) {

@@ -16,6 +16,9 @@ var ErrScanLimit = errors.New("库内文件超出本次检查范围")
 
 // Inventory 是单个库的本机清单，不保存正文，也不提供权限。
 type Inventory struct {
+	// 未进入的位置只作冲突线索，不给调用方可读句柄。
+	blocked []string
+	folders []string
 	// Files 按相对路径排序，只含常规单链接文件。
 	Files []LibraryFile
 	// Skipped 是未检查的目录、特殊文件或歧义名称数，不展开跳过的目录。
@@ -120,8 +123,10 @@ func (s *libraryRoot) list(ctx context.Context, dir *os.Root, rel, parents strin
 			return err
 		}
 		name := entry.Name()
+		relative := path.Join(rel, name)
 		if !visibleName(name) || names[foldedName(name)] != 1 {
 			if !strings.HasPrefix(name, ".") {
+				report.blocked = append(report.blocked, strings.TrimRight(relative, " ."))
 				report.Ambiguous = true
 			}
 			report.Skipped++
@@ -132,15 +137,18 @@ func (s *libraryRoot) list(ctx context.Context, dir *os.Root, rel, parents strin
 			return err
 		}
 		if excludedFile(info) || !info.IsDir() && !info.Mode().IsRegular() {
+			report.blocked = append(report.blocked, relative)
 			report.Ambiguous = true
 			report.Skipped++
 			continue
 		}
-		relative := path.Join(rel, name)
 		if len(relative) > 4096 {
 			return ErrScanLimit
 		}
 		if info.IsDir() {
+			if strings.EqualFold(path.Ext(name), ".md") {
+				report.folders = append(report.folders, relative)
+			}
 			if strings.EqualFold(name, "ZhinianLibraryLocks") {
 				report.Skipped++
 				continue
@@ -150,6 +158,7 @@ func (s *libraryRoot) list(ctx context.Context, dir *os.Root, rel, parents strin
 				return err
 			}
 			if reservedDirectory(child) {
+				report.blocked = append(report.blocked, relative)
 				report.Skipped++
 				if err := child.Close(); err != nil {
 					return err
@@ -168,6 +177,7 @@ func (s *libraryRoot) list(ctx context.Context, dir *os.Root, rel, parents strin
 		}
 		f, key, err := s.checkedFile(dir, name, info)
 		if errors.Is(err, errNotSingle) {
+			report.blocked = append(report.blocked, relative)
 			report.Ambiguous = true
 			report.Skipped++
 			continue

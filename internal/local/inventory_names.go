@@ -44,13 +44,18 @@ func DiscoverablePath(rel string) bool {
 
 // 对同一目录内的等价名字整组跳过，不能因枚举顺序不同而取其中一个。
 func foldedName(name string) string {
+	return FoldName(strings.TrimRight(name, " ."))
+}
+
+// FoldName 给已发现的位置和文中名称提供一致的大小写比较键，不解析路径或授予访问权。
+func FoldName(name string) string {
 	return strings.Map(func(r rune) rune {
 		smallest := r
 		for next := unicode.SimpleFold(r); next != r; next = unicode.SimpleFold(next) {
 			smallest = min(smallest, next)
 		}
 		return smallest
-	}, strings.TrimRight(name, " ."))
+	}, name)
 }
 
 // 锁文件的存在不能说明进程正在运行，但足以阻止把疑似旧数据根当作知识库。
