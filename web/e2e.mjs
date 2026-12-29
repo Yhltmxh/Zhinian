@@ -469,7 +469,14 @@ try {
   await restart.locator("article").waitFor();
   assert.equal(await grants.count(), 1);
   stage = "另一页面撤销阅读后清除旧原话和旧许可";
-  await restart.getByRole("button", { name: /撤销本机阅读/ }).click();
+  const label = await restart
+    .getByRole("button", { name: /撤销本机阅读/ })
+    .getAttribute("aria-label");
+  assert.match(label, /#[0-9a-f]{8}$/u);
+  await restart
+    .getByText("阅读许可 " + label.slice(-9), { exact: false })
+    .waitFor();
+  await button(restart, label).click();
   await button(restart, "确认撤销").click();
   await button(restart, "允许阅读此会话").waitFor();
   assert.equal(await restart.locator("article").count(), 0);

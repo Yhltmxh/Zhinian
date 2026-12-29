@@ -46,6 +46,14 @@ func TestArchiveBrowserConsent(t *testing.T) {
 			t.Fatal(err)
 		}
 		grant = published.ID
+		listing, err := a.Archives(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		encoded, err := json.Marshal(listing)
+		if err != nil || strings.Count(string(encoded), `"readGrant":"`+grant+`"`) != 1 {
+			t.Fatal("无法从已获准的会话核对阅读许可", err)
+		}
 		again, err := a.AllowRead(t.Context(), read)
 		if err != nil || again != published {
 			t.Fatal("重交产生另一份许可", err)

@@ -139,6 +139,8 @@ function ArchiveList({
                     </span>
                     <small className="task-key">
                       任务 #{row.jobId.slice(-8)} · 第 {row.number} 项
+                      {row.state !== "locked" &&
+                        " · 阅读许可 #" + row.readGrant.slice(-8)}
                     </small>
                   </button>
                 </li>

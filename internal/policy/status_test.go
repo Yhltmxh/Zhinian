@@ -32,6 +32,9 @@ func TestStatusAndExpiry(t *testing.T) {
 		status.Grants[1].Count != 1 || status.Grants[1].ID != older.ID || status.Grants[2].ID != save.ID || status.Grants[3].ID != first.ID {
 		t.Fatal("未按用途和最新阅读范围展示许可", err)
 	}
+	if status.ReadGrant("example", "sample", variant) != older.ID || status.ReadGrant("example", "sample", sample) != latest.ID || status.ReadGrant("example", "other", sample) != "" {
+		t.Fatal("有效范围未按来源和版本区分")
+	}
 	b, err := json.Marshal(status)
 	if err != nil || bytes.Contains(b, []byte(read.RequestKey)) || bytes.Contains(b, []byte(sample)) {
 		t.Fatal("清单暴露决定键或原文指纹")
@@ -42,7 +45,7 @@ func TestStatusAndExpiry(t *testing.T) {
 		t.Fatal("接收窗口过期后仍被使用")
 	}
 	status, err = p.Status()
-	if err != nil || len(status.Grants) != 2 || status.Grants[0].Count != 1 || status.Grants[0].ID != older.ID {
+	if err != nil || status.ReadGrant("example", "sample", sample) != "" || len(status.Grants) != 2 || status.Grants[0].Count != 1 || status.Grants[0].ID != older.ID {
 		t.Fatal("撤销恢复了旧范围或过期许可", err)
 	}
 }

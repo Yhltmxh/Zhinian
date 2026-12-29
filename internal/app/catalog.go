@@ -31,6 +31,8 @@ type ArchiveRow struct {
 	Submitted time.Time `json:"submitted"`
 	// State 分为 locked、available 和 unavailable，分别表示未获读权、可读和记录待核。
 	State string `json:"state"`
+	// ReadGrant 供用户对照撤销当前阅读许可，不随未获授权的条目返回。
+	ReadGrant string `json:"readGrant,omitzero"`
 	// Title 只有核准读取后才返回。
 	Title string `json:"title,omitzero"`
 	// Messages 是获准展示的消息条数。
@@ -105,7 +107,7 @@ func (a *App) archiveIndex(ctx context.Context) (map[string]archiveEntry, int, e
 // Archives 以已签收的成功引用列清单，标题与消息数量必须经过当前按版本读权。
 // 列表生成期间允许撤权，交付前核对修订，发生变化时丢弃整份旧结果。
 func (a *App) Archives(ctx context.Context) (Catalog, error) {
-	before, err := a.policy.Head()
+	before, err := a.policy.Status()
 	if err != nil {
 		return Catalog{}, permissionError(err)
 	}
@@ -115,15 +117,20 @@ func (a *App) Archives(ctx context.Context) (Catalog, error) {
 	}
 	result := Catalog{Isolated: count}
 	for _, e := range index {
-		detail, err := a.archive.Read(ctx, e.ref)
 		row := e.row
+		row.ReadGrant = before.ReadGrant(e.ref.Source, e.ref.Collection, e.ref.Scope())
+		if row.ReadGrant == "" {
+			result.Rows = append(result.Rows, row)
+			continue
+		}
+		detail, err := a.archive.Read(ctx, e.ref)
 		switch {
 		case err == nil:
 			row.State, row.Title, row.Messages = "available", detail.Input.Title, len(detail.Input.Messages)
 		case ctx.Err() != nil:
 			return Catalog{}, ctx.Err()
 		case errors.Is(err, policy.ErrDenied):
-			row.State = "locked"
+			row.State, row.ReadGrant = "locked", ""
 		case errors.Is(err, policy.ErrUnverified):
 			return Catalog{}, ErrStorage
 		default:
@@ -138,7 +145,7 @@ func (a *App) Archives(ctx context.Context) (Catalog, error) {
 	if err != nil {
 		return Catalog{}, permissionError(err)
 	}
-	if after != before {
+	if after != before.Head {
 		return Catalog{}, ErrConflict
 	}
 	return result, nil

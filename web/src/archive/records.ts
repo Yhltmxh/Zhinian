@@ -1,6 +1,6 @@
 /** 只展示已按当前读权取得的归档，核对供用户追溯的原话与位置。 */
 import { count, instant, invalid, nonempty, record } from "../api.ts";
-import { digest } from "../permissions.ts";
+import { digest, grantID } from "../permissions.ts";
 import { jobID } from "../tasks/jobs.ts";
 
 /** 后台清单行，未授权或原文异常时都不能带标题和消息数。 */
@@ -15,12 +15,20 @@ export type Row = {
   submitted: string;
 } & (
   | {
-      /** 未获阅读许可或已获准但证据不可用。 */
-      state: "locked" | "unavailable";
+      /** 未获阅读许可。 */
+      state: "locked";
+    }
+  | {
+      /** 已获准但证据不可用，仍可按编号撤销。 */
+      state: "unavailable";
+      /** 当前阅读许可的标识。 */
+      readGrant: string;
     }
   | {
       /** 可以发起一次明确的原文查询。 */
       state: "available";
+      /** 可在权限清单里核对的阅读许可。 */
+      readGrant: string;
       /** 经许可展示的原始标题。 */
       title: string;
       /** 当前版原话数量，应与详情一致。 */
@@ -38,7 +46,8 @@ export interface Catalog {
 
 function row(value: unknown): Row {
   if (!record(value)) return invalid();
-  const { id, jobId, number, submitted, state, title, messages } = value;
+  const { id, jobId, number, submitted, state, title, messages, readGrant } =
+    value;
   if (
     !digest(id) ||
     !jobID(jobId) ||
@@ -48,19 +57,20 @@ function row(value: unknown): Row {
     !instant(submitted)
   )
     return invalid();
-  if (
-    (state === "locked" || state === "unavailable") &&
-    Object.keys(value).length === 5
-  )
+  if (state === "locked" && Object.keys(value).length === 5)
     return { id, jobId, number, submitted, state };
+  if (!grantID(readGrant)) return invalid();
+  if (state === "unavailable" && Object.keys(value).length === 6)
+    return { id, jobId, number, submitted, state, readGrant };
   if (
     state === "available" &&
+    Object.keys(value).length === 8 &&
     nonempty(title) &&
     count(messages) &&
     messages > 0 &&
     messages <= 4096
   )
-    return { id, jobId, number, submitted, state, title, messages };
+    return { id, jobId, number, submitted, state, title, messages, readGrant };
   return invalid();
 }
 

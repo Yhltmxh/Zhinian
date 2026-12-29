@@ -15,6 +15,7 @@ const locked = {
 const opened = {
   ...locked,
   state: "available",
+  readGrant: "G" + "c".repeat(64),
   title: "合成资料",
   messages: 2,
 };
@@ -51,7 +52,11 @@ const input = {
 const data = { id, ref, input, path: "example/" + ref.id + "/对话.md" };
 
 test("未读清单不含敏感字段，异常记录与可读会话分开", () => {
-  for (const row of [locked, opened, { ...locked, state: "unavailable" }]) {
+  for (const row of [
+    locked,
+    opened,
+    { ...locked, state: "unavailable", readGrant: opened.readGrant },
+  ]) {
     const value = { rows: [row], isolated: 2 };
     assert.deepEqual(catalog(value), value);
   }
@@ -65,6 +70,8 @@ test("未读清单不含敏感字段，异常记录与可读会话分开", () =>
     { ...locked, body: "secret" },
     { ...opened, title: " " },
     { ...opened, messages: 0 },
+    { ...opened, readGrant: "missing" },
+    { ...locked, readGrant: opened.readGrant },
   ])
     assert.throws(() => catalog({ rows: [row], isolated: 0 }), /格式/);
   assert.throws(() => catalog({ rows: [opened, locked], isolated: 0 }), /格式/);

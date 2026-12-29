@@ -34,6 +34,13 @@ type Status struct {
 	Head Head `json:"head"`
 	// Grants 按修订倒序列出有效决定，不含被后来阅读决定完全取代的条目。
 	Grants []Grant `json:"grants"`
+	// 只在进程内关联清单与阅读许可，不能把版本指纹序列化给页面。
+	reads map[string]string
+}
+
+// ReadGrant 只为清单标注同次快照中生效的阅读许可。读取仍须通过 Acquire。
+func (s Status) ReadGrant(source, collection, record string) string {
+	return s.reads[source+"\x00"+collection+"\x00"+record]
 }
 
 // Status 只读当前权限，过期的接收和失效的阅读许可不进入可操作清单。
@@ -44,7 +51,7 @@ func (p *Policy) Status() (Status, error) {
 	if err != nil {
 		return Status{}, err
 	}
-	result := Status{Head: p.head(d)}
+	result := Status{Head: p.head(d), reads: make(map[string]string)}
 	revoked := map[string]bool{}
 	seen := map[string]bool{}
 	now := p.now()
@@ -63,6 +70,9 @@ func (p *Policy) Status() (Status, error) {
 				key := c.Source + "\x00" + c.Collection + "\x00" + record
 				if !seen[key] {
 					seen[key] = true
+					if !revoked[id] {
+						result.reads[key] = id
+					}
 					count++
 				}
 			}
