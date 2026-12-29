@@ -28,6 +28,8 @@ type SourceWrite struct {
 	Record string `json:"record"`
 	// Path 仅允许程序生成的两级目录和 Markdown 文件名，以正斜杠分隔。
 	Path string `json:"path"`
+	// Alongside 非空时只能在指定已发布操作的原目录内新增文件，两层目录都不得补建。
+	Alongside string `json:"alongside,omitzero"`
 }
 
 // Baseline 是发布后实际复读的文件基线，不是权限或所有权凭据。
@@ -138,13 +140,25 @@ func (d *Data) MatchesPublication(w SourceWrite, baseline Baseline, decision str
 
 func (d *Data) readCreation(w SourceWrite, body []byte) (creation, error) {
 	c := creation{Schema: 1, Create: w, Digest: digest(body), Size: int64(len(body))}
-	snap, err := d.ReadSnapshot("writes", w.Operation)
+	saved, err := d.savedCreation(w.Operation)
 	if err != nil {
 		return c, err
 	}
+	if saved.Create != w || saved.Digest != c.Digest || saved.Size != c.Size {
+		return creation{}, ErrSourceConflict
+	}
+	return saved, nil
+}
+
+// 重放和同目录新建都依赖原始意图与实际回执，不能只看路径或目录名称。
+func (d *Data) savedCreation(operation string) (creation, error) {
+	snap, err := d.ReadSnapshot("writes", operation)
+	if err != nil {
+		return creation{}, err
+	}
 	var saved creation
 	if json.Unmarshal(snap.Body, &saved, json.RejectUnknownMembers(true)) != nil ||
-		saved.Create != w || saved.Schema != c.Schema || saved.Digest != c.Digest || saved.Size != c.Size {
+		saved.Create.Operation != operation || saved.Schema != 1 {
 		return creation{}, ErrSourceConflict
 	}
 	if saved.Done && !allowedName(saved.Decision) || !saved.Done && saved.Decision != "" {
@@ -185,6 +199,8 @@ func (s *Sources) plan(c *creation) error {
 			return err
 		}
 		c.Folder = id
+	} else if c.Create.Alongside != "" {
+		return errors.Join(ErrSourceConflict, err)
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}

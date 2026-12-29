@@ -20,6 +20,7 @@ func (w SourceWrite) valid(s *Sources) bool {
 	base, ok := strings.CutSuffix(parts[2], ".md")
 	_, err := hex.DecodeString(w.Record)
 	return ok && (base == "对话" || allowedName(base)) && allowedName(w.Operation) &&
+		(w.Alongside == "" || allowedName(w.Alongside) && w.Alongside != w.Operation) &&
 		w.Root == s.Identity() && len(w.Record) == 64 && err == nil && strings.ToLower(w.Record) == w.Record
 }
 
@@ -87,6 +88,17 @@ func (s *Sources) folder(w SourceWrite, create bool) (dir *os.Root, id string, e
 	if err := s.verify(); err != nil {
 		return nil, "", err
 	}
+	var expected string
+	if w.Alongside != "" {
+		// 目录可以被移走、同名重建，也可能只有外层目录被替换。首次核对、暂存、发布、
+		// 复读必须同属原回执中的两级目录。允许原文件有人工批注，不读取它的正文。
+		prior, err := s.data.savedCreation(w.Alongside)
+		if err != nil || !prior.Done || !prior.Create.valid(s) || prior.Create.Alongside != "" ||
+			path.Dir(prior.Create.Path) != path.Dir(w.Path) || prior.Create.Path == w.Path {
+			return nil, "", ErrSourceConflict
+		}
+		expected, create = prior.Folder, false
+	}
 	parts := strings.Split(w.Path, "/")
 	parent, outer, err := s.descend(s.root, parts[0], create)
 	if err != nil {
@@ -102,7 +114,11 @@ func (s *Sources) folder(w SourceWrite, create bool) (dir *os.Root, id string, e
 	if err = exactName(dir, path.Base(w.Path)); err != nil {
 		return nil, "", errors.Join(err, dir.Close())
 	}
-	return dir, digest([]byte(outer + inner)), nil
+	id = digest([]byte(outer + inner))
+	if expected != "" && expected != id {
+		return nil, "", errors.Join(ErrSourceConflict, dir.Close())
+	}
+	return dir, id, nil
 }
 
 // proofOf 比较实际文件身份和完整摘要。限制读取尺寸，不能因文件被替换而读取任意大内容。

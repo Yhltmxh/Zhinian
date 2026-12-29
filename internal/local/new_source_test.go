@@ -221,3 +221,40 @@ func TestNewSourceRejectsJunction(t *testing.T) {
 		t.Fatal("向库外写入")
 	}
 }
+
+func TestAlongsidePublication(t *testing.T) {
+	dir := t.TempDir()
+	s, w := openForWrite(t, dir)
+	next := w
+	next.Alongside, next.Operation, next.Path = w.Operation, "O2", "example/C1/V2.md"
+	denied := func(n SourceWrite) {
+		t.Helper()
+		if err := s.StageNew(n, originalText); err == nil || !s.data.UnusedWrite(n.Operation) {
+			t.Fatal("未确认同目录就登记了增量")
+		}
+	}
+	denied(next)
+	if err := s.StageNew(w, originalText); err != nil {
+		t.Fatal(err)
+	}
+	denied(next)
+	if _, err := s.PublishNew(w, originalText, "G1"); err != nil {
+		t.Fatal(err)
+	}
+	other := next
+	other.Path = "example/C2/V2.md"
+	denied(other)
+	if err := s.StageNew(next, originalText); err != nil {
+		t.Fatal(err)
+	}
+	// 两级目录本身仍在，但首份的文件回执在最终提交前移走，不能沿用暂存时的结论。
+	if err := os.Rename(filepath.Join(dir, "private", "writes", w.Operation), filepath.Join(dir, "移走回执")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.PublishNew(next, originalText, "G2"); !errors.Is(err, ErrSourceConflict) {
+		t.Fatal("未在最终提交前核实同目录的依据")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "sources", next.Path)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("未确认首份的文件回执就发布")
+	}
+}

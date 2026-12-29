@@ -23,6 +23,7 @@ func (r Ref) slot(later bool) string {
 func (r Ref) write(root string, later bool) local.SourceWrite {
 	w := local.SourceWrite{Operation: r.operation(), Root: root, Record: r.Scope(), Path: r.path()}
 	if later {
+		w.Alongside = w.Operation
 		w.Operation = "O" + fingerprint([]byte("delta-source\x00"+r.Scope()))
 		w.Path = r.Source + "/" + r.ID + "/V" + r.Version + ".md"
 	}

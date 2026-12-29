@@ -230,3 +230,68 @@ func TestDeltaPublicationMustMatchReservation(t *testing.T) {
 		t.Fatal("未在发布前中止")
 	}
 }
+
+func TestDeltaBelongsInOriginalFolder(t *testing.T) {
+	for _, step := range []string{"missing", "replacement", "changed-parent", "after-stage"} {
+		t.Run(step, func(t *testing.T) {
+			dir := t.TempDir()
+			ctx := t.Context()
+			a := openArchive(t, dir)
+			first, _ := saveVersion(t, a, chatInput(), "1")
+			base := filepath.Join(dir, "sources", first.Source)
+			folder := filepath.Join(base, first.ID)
+			moved := filepath.Join(dir, "移走")
+			next := extend(chatInput(), "再加一条")
+			requested := request(t, a, next, "2")
+			ref := mustRef(t, next)
+			if step == "after-stage" {
+				e, err := a.reserve(ctx, requested, ref)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := a.stage(ctx, e, ref.store(requested.Grant, next.Location), e.body()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if step == "changed-parent" {
+				// 内层目录本身没变，只有外层目录被另一目录替换。
+				if err := os.Rename(base, moved); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Mkdir(base, 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Rename(filepath.Join(moved, first.ID), folder); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if err := os.Rename(folder, moved); err != nil {
+					t.Fatal(err)
+				}
+				if step != "missing" {
+					if err := os.Mkdir(folder, 0700); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(filepath.Join(folder, "对话.md"), []byte("无关路径的人工资料"), 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if _, err := a.Save(ctx, requested); !errors.Is(err, ErrConflict) {
+				t.Error("会话或上层目录已移动，仍发布增量", err)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "sources", ref.write("", true).Path)); !errors.Is(err, os.ErrNotExist) {
+				t.Error("错位目录里出现增量")
+			}
+			if step == "missing" {
+				if _, err := os.Stat(folder); !errors.Is(err, os.ErrNotExist) {
+					t.Error("重建了已移动目录")
+				}
+			} else if step != "changed-parent" {
+				if body, err := os.ReadFile(filepath.Join(folder, "对话.md")); err != nil || string(body) != "无关路径的人工资料" {
+					t.Error("触碰了新目录中的人工文件")
+				}
+			}
+		})
+	}
+}
