@@ -98,6 +98,9 @@ func (d *delta) valid(ref Ref, in Input, sparse bool) bool {
 		if !hashID.MatchString(part.Version) || part.From != "" && (!hashID.MatchString(part.From) || part.From == ref.Version) {
 			return false
 		}
+		if (part.From == "") != (part.Position == 0) || part.Position < 0 || part.Position > 4096 {
+			return false
+		}
 		m := in.Messages[i]
 		if sparse && part.From != "" {
 			if m.Text != "" {
@@ -161,6 +164,12 @@ func (a *Archive) load(ctx context.Context, ref Ref) (evidence, error) {
 	if !later {
 		return e, nil
 	}
+	return a.restore(ctx, e)
+}
+
+// 直接按版本和原始序号找正文。每份出处只读一次，不能为每条引用重复解码首版。
+func (a *Archive) restore(ctx context.Context, e evidence) (evidence, error) {
+	ref := e.Ref
 	origins := map[string][]int{}
 	for i, m := range e.Delta.Order {
 		if m.From != "" {
@@ -173,22 +182,25 @@ func (a *Archive) load(ctx context.Context, ref Ref) (evidence, error) {
 		}
 		source := ref
 		source.Version = version
-		part, extra, err := a.locate(source)
+		key := source.slot(version != e.Delta.First)
+		part, err := a.data.ReadSnapshot("archive", key)
 		if err != nil {
 			return evidence{}, ErrUnverified
 		}
-		old, err := a.stored(part, source.slot(extra))
+		old, err := a.stored(part, key)
 		if err != nil || old.Ref != source || old.CompletedBy == "" || old.Write.Root != e.Write.Root {
 			return evidence{}, ErrUnverified
 		}
-		texts := make(map[string]string, len(old.Input.Messages))
-		for _, m := range old.Input.Messages {
-			if m.Text != "" {
-				texts[messageVersion(ref.ID, m)] = m.Text
-			}
-		}
 		for _, i := range indices {
-			e.Input.Messages[i].Text = texts[e.Delta.Order[i].Version]
+			origin := e.Delta.Order[i]
+			if origin.Position < 1 || origin.Position > len(old.Input.Messages) {
+				return evidence{}, ErrUnverified
+			}
+			m := old.Input.Messages[origin.Position-1]
+			if m.Position != origin.Position || m.Text == "" || messageVersion(ref.ID, m) != origin.Version {
+				return evidence{}, ErrUnverified
+			}
+			e.Input.Messages[i].Text = m.Text
 		}
 	}
 	if actual, err := Identify(e.Input); err != nil || actual != ref || !e.Delta.valid(ref, e.Input, false) {

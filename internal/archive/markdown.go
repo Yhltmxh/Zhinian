@@ -125,7 +125,7 @@ func readingCopy(in Input, ref Ref, schema int, d *delta) []byte {
 			entry := d.Order[i]
 			fmt.Fprintf(&out, "%s · 消息版本 %s\n\n", messageChange(entry.Change), entry.Version)
 			if entry.From != "" {
-				fmt.Fprintf(&out, "沿用原话 · 见本会话版本 %s\n\n", entry.From)
+				fmt.Fprintf(&out, "沿用原话 · 见本会话版本 %s 第 %d 条\n\n", entry.From, entry.Position)
 				continue
 			}
 		}

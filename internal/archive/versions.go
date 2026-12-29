@@ -6,6 +6,8 @@ type member struct {
 	Version string `json:"version"`
 	// From 为空时正文保存在本版，否则直接指向存有该原话的版本。
 	From string `json:"from,omitzero"`
+	// Position 是 From 所指文件中的原序号，不能用本版或中间版本中的位置代替。
+	Position int `json:"position,omitzero"`
 	// Change 对比同一条消息在比照版本中的内容和父关系。
 	Change string `json:"change"`
 }
@@ -61,7 +63,7 @@ func (c *comparison) consider(ref Ref, old Input, prior *delta) {
 		}
 		shared++
 		before := old.Messages[j]
-		origin := ref.Version
+		origin, position := ref.Version, before.Position
 		var stamp string
 		if prior == nil {
 			stamp = messageVersion(ref.ID, before)
@@ -69,7 +71,7 @@ func (c *comparison) consider(ref Ref, old Input, prior *delta) {
 			entry := prior.Order[j]
 			stamp = entry.Version
 			if entry.From != "" {
-				origin = entry.From
+				origin, position = entry.From, entry.Position
 			}
 		}
 		entry := &c.plan.Order[i]
@@ -80,7 +82,7 @@ func (c *comparison) consider(ref Ref, old Input, prior *delta) {
 		}
 		// 正文可以来自另一份旧版。比照关系与复用出处互不替代。
 		if entry.From == "" || origin < entry.From {
-			entry.From = origin
+			entry.From, entry.Position = origin, position
 		}
 		if m.Parent != before.Parent {
 			prefix = false

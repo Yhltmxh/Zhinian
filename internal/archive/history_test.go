@@ -295,3 +295,43 @@ func TestDeltaBelongsInOriginalFolder(t *testing.T) {
 		})
 	}
 }
+
+func TestDeltaUsesPositionInActualSource(t *testing.T) {
+	dir := t.TempDir()
+	a := openArchive(t, dir)
+	first := fork()
+	first.Messages[2].Key, first.Messages[3].Key = "choice\tA", "choice A"
+	first.Branch.Tip = first.Messages[3].Key
+	r, _ := saveVersion(t, a, first, "1")
+	later := first
+	later.Messages = slices.Delete(slices.Clone(first.Messages), 2, 3)
+	later.Messages[2].Position = 3
+	later.Branch = nil
+	for i, key := range []string{"2", "3"} {
+		later.Title += "再核"
+		next, _ := saveVersion(t, a, later, key)
+		body, err := os.ReadFile(filepath.Join(dir, "sources", next.write("", true).Path))
+		if err != nil || !strings.Contains(string(body), "沿用原话 · 见本会话版本 "+r.Version+" 第 4 条") {
+			t.Fatalf("第 %d 份增量无法分辨键中不同的空白或沿用了中间版本的序号", i+1)
+		}
+	}
+}
+
+func TestWrongMessagePositionStopsRestore(t *testing.T) {
+	a := openArchive(t, t.TempDir())
+	initial := chatInput()
+	first, _ := saveVersion(t, a, initial, "1")
+	more := extend(initial, "后续")
+	ref := mustRef(t, more)
+	req := request(t, a, more, "2")
+	e, err := a.reserve(t.Context(), req, ref)
+	if err != nil || e.Delta == nil || e.Delta.Order[1].From != first.Version {
+		t.Fatal(err)
+	}
+	for _, wrong := range []int{0, -1, 1, 3, 4097} {
+		e.Delta.Order[1].Position = wrong
+		if _, err := a.restore(t.Context(), e.compact()); !errors.Is(err, ErrUnverified) {
+			t.Error("按错误的序号借用了其他原话")
+		}
+	}
+}
