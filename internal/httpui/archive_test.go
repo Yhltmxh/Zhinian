@@ -108,7 +108,7 @@ func TestPairedArchiveFlow(t *testing.T) {
 func TestArchiveRequestBoundaries(t *testing.T) {
 	s, token := taskServer(t, t.TempDir())
 	defer s.App.Stop()
-	for _, path := range []string{"imports/examples", "imports", "permissions", "permissions/revoke", "permissions/read", "archive", "archive/not-found", "jobs/test/resume"} {
+	for _, path := range []string{"imports/examples", "imports", "permissions", "permissions/revoke", "permissions/read", "permissions/directory", "directories", "directories/scan", "archive", "archive/not-found", "jobs/test/resume"} {
 		for _, method := range []string{"GET", "POST"} {
 			w := serve(s, request(method, "/api/"+path, "{}", ""))
 			if w.Code != 401 {

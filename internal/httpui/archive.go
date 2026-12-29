@@ -22,6 +22,8 @@ func (s *Server) archive(w http.ResponseWriter, r *http.Request) {
 		var result any
 		var err error
 		switch {
+		case path == "/api/directories":
+			result, err = s.App.Directories(ctx)
 		case path == "/api/permissions":
 			result, err = s.App.Permissions()
 		case path == "/api/archive":
@@ -71,6 +73,24 @@ func (s *Server) archive(w http.ResponseWriter, r *http.Request) {
 		}
 		j, err := s.App.SubmitImport(ctx, cmd)
 		businessReply(w, 202, j, err)
+	case "/api/permissions/directory":
+		var cmd app.DirectoryCommand
+		if !s.command(w, r, &cmd) {
+			return
+		}
+		receipt, err := s.App.AllowDirectory(ctx, cmd)
+		businessReply(w, 200, receipt, err)
+	case "/api/directories/scan":
+		var cmd app.ScanCommand
+		if !s.command(w, r, &cmd) {
+			return
+		}
+		result, err := s.App.ScanDirectory(ctx, cmd)
+		if !s.authenticated(r) {
+			fail(w, 401, "session_expired")
+			return
+		}
+		businessReply(w, 200, result, err)
 	case "/api/permissions/read":
 		var cmd app.ReadCommand
 		if !s.command(w, r, &cmd) {

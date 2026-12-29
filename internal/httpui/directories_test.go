@@ -1,0 +1,83 @@
+package httpui
+
+import (
+	"encoding/json/v2"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Yhltmxh/Zhinian/internal/app"
+)
+
+func TestBrowseMountedDirectory(t *testing.T) {
+	t.Setenv("LOCALAPPDATA", t.TempDir())
+	root := t.TempDir()
+	dir := filepath.Join(root, "vault")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(dir, "人工.md")
+	raw := "# 本机文件\n\n不会装入清单的测试文字。\r\n"
+	if err := os.WriteFile(file, []byte(raw), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s, token := taskServer(t, root)
+	defer s.App.Stop()
+	var places app.Locations
+	result := archiveAPI(t, s, token, "directories", nil, 200, &places)
+	if places.Vault.Name != "vault" || places.Vault.ID == "" || places.Sources.ID != "" || strings.Contains(result, root) || strings.Contains(result, "人工") {
+		t.Fatal("未获准的目录信息越界")
+	}
+	cmd := app.DirectoryCommand{Decision: basis(t, s, token, "1"), Kind: "vault", ID: places.Vault.ID}
+	b, err := json.Marshal(cmd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{
+		strings.Replace(string(b), `"expectedRevision":0,`, "", 1),
+		strings.Replace(string(b), `"kind":"vault"`, `"kind":"vault","path":"秘密"`, 1),
+	} {
+		w := serve(s, request("POST", "/api/permissions/directory", bad, token))
+		if w.Code != 400 || strings.Contains(w.Body.String(), "秘密") {
+			t.Fatal("允许缺失的修订或任意路径", w.Code)
+		}
+	}
+	var grant struct {
+		ID string `json:"id"`
+	}
+	archiveAPI(t, s, token, "permissions/directory", cmd, 200, &grant)
+	query := app.ScanCommand{ID: cmd.ID, Kind: cmd.Kind, Grant: grant.ID}
+	var listed app.DirectoryView
+	text := archiveAPI(t, s, token, "directories/scan", query, 200, &listed)
+	if listed.ID != cmd.ID || listed.Grant != grant.ID || len(listed.Notes) != 1 || listed.Page != nil || strings.Contains(text, "测试文字") || strings.Contains(text, root) {
+		t.Fatal("清单泄露或范围错误")
+	}
+	query.Selected = "人工.md"
+	archiveAPI(t, s, token, "directories/scan", query, 400, nil)
+	query.Selected = listed.Notes[0].ID
+	var opened app.DirectoryView
+	archiveAPI(t, s, token, "directories/scan", query, 200, &opened)
+	if opened.Page == nil || opened.Page.ID != query.Selected || opened.Page.Text != raw {
+		t.Fatal("没有原样打开")
+	}
+	calls := 0
+	s.now = func() time.Time {
+		calls++
+		if calls > 2 {
+			return time.Now().Add(time.Hour)
+		}
+		return time.Now()
+	}
+	if strings.Contains(archiveAPI(t, s, token, "directories/scan", query, 401, nil), "测试文字") {
+		t.Fatal("扫描期间配对失效仍交付")
+	}
+	s.now = time.Now
+	if err := os.WriteFile(file, []byte("另一个版本"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	archiveAPI(t, s, token, "directories/scan", query, 409, nil)
+	archiveAPI(t, s, token, "permissions/revoke", app.RevokeCommand{Decision: basis(t, s, token, "2"), Grant: grant.ID}, 200, nil)
+	archiveAPI(t, s, token, "directories/scan", query, 403, nil)
+}

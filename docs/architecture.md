@@ -235,6 +235,9 @@ HTTP 路径统一以 `/api` 开头，下表省略此前缀和会话认证信息�
 | `POST /imports/examples` | 只提交临时接收决定。返回 `id, expires, options, duplicates, invalid`，不返回消息正文 |
 | `POST /imports` | 永久保存决定另含 `previewId, selected`。只接受后台清单内的版本编号，签收后返回 `202` 和任务视图 |
 | `GET /archive`、`GET /archive/{id}` | 先列可选择的本机编号。获准后列标题、消息数、`ref` 和 `relation`（首份、追加或并列），比照版也可读时才列其编号 `comparedTo`。详情返回同一编号、版本、原话、阅读版相对位置及逐条 `marks`（消息版本和变化），不返回私有复用出处 |
+| `GET /directories` | 当前策略修订及两库的选择号、末级目录名和可选阅读许可。未挂载的库返回空对象，不创建目录 |
+| `POST /permissions/directory` | 决定另含 `kind, id`。按当前用途和实际库根核对，仅允许 `vault` 或 `sources` 二选一 |
+| `POST /directories/scan` | 以 `kind, id, grant` 手动检查。可选 `selected` 只接受文件版本选择号。返回相对位置、属性、保护原因和统计。选中文件后才有正文。阅读版原本对应的归档也可读时才提供 `originalId`。一次只进行一轮检查。并发、旧选择返回 `409`，超限 `413`，无法核实目录或保护记录 `503` |
 | `POST /permissions/read`、`POST /permissions/revoke` | 阅读决定另含 `selected` 清单编号，撤销另含 `grant`。返回原决定回执及当前修订 |
 
 除文件流外，本机命令只接受 JSON 对象，单条上限 4 KiB，提交归档或阅读清单为 96 KiB，最多 1000 项。无权返回 `403`，选择失效返回 `410`，决定冲突返回 `409`。错误响应只有原因码。
