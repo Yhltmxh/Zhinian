@@ -388,7 +388,14 @@ try {
     { times: 1 },
   );
   await save.click();
-  await button(observer, "核对本次签收").click();
+  const reconcile = button(observer, "核对本次签收");
+  await reconcile.waitFor();
+  await goTo(observer, "任务");
+  await idOf(observer);
+  await goTo(observer, "数据源");
+  await observer.getByRole("heading", { name: "数据源" }).waitFor();
+  assert.equal(await reconcile.count(), 1);
+  await reconcile.click();
   await button(observer, "查看归档任务").click();
   await stateOf(observer, "已结束").waitFor();
   assert.equal(await idOf(observer), acceptedId);

@@ -8,11 +8,11 @@ import {
   accepted,
   preview,
   type Preview,
-  type SaveCommand,
+  type PendingSave,
 } from "./selection.ts";
 
 /** 预检和签收只向当前配对的本机后台提交。 */
-interface ImportProps {
+interface ImportProps extends PendingSave {
   /** 页面会话随离页销毁。 */
   token: string;
   /** 失效后回到配对页。 */
@@ -28,13 +28,18 @@ const clock = new Intl.DateTimeFormat("zh-CN", {
 });
 
 /** 本次预检只展示后台核实的选项。签收不明确时，用户只能按原选择核对或去任务页查看。 */
-export function ImportPanel({ token, expire, openTask }: ImportProps) {
+export function ImportPanel({
+  token,
+  expire,
+  openTask,
+  saving,
+  setSaving,
+}: ImportProps) {
   const access = usePermissions(token, expire);
   const action = useAction(expire);
   const [batch, setBatch] = useState<Preview | null>(null);
   const [selected, setSelected] = useState<string[]>([]);
   const [collect, setCollect] = useState<Decision | null>(null);
-  const [saving, setSaving] = useState<SaveCommand | null>(null);
   const [signed, setSigned] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");

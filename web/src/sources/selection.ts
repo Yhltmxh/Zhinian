@@ -35,6 +35,14 @@ export interface SaveCommand extends Decision {
   selected: string[];
 }
 
+/** 短会话跨页保留未决请求，让用户自行决定何时按原键核对。 */
+export interface PendingSave {
+  /** 未决命令只有确认时的标识与修订，不含可读正文。 */
+  saving: SaveCommand | null;
+  /** 结果明确或配对到期后清空。 */
+  setSaving: (command: SaveCommand | null) => void;
+}
+
 function option(v: unknown): Option {
   if (!record(v)) return invalid();
   const { id, title, messages } = v;

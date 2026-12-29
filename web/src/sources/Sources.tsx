@@ -1,12 +1,13 @@
 /** 数据源入口。可持久归档的内置样本与仅在内存预检的 8.1 演示各自独立。 */
 import { useEffect, useRef, useState } from "react";
+import type { PendingSave } from "./selection.ts";
 import { ImportPanel } from "./ImportPanel.tsx";
 import { useAction } from "../action.ts";
 import { inspection, request, type Inspection } from "../api.ts";
 import example from "../../../internal/app/testdata/example.json" with { type: "json" };
 
 /** 会话只由外壳持有，私有查询使用同一认证入口。 */
-interface SourcesProps {
+interface SourcesProps extends PendingSave {
   /** 本页面刚换得的短会话，刷新后失效。 */
   token: string;
   /** 读权失效时清除已展示内容并回到配对页。 */
@@ -16,7 +17,7 @@ interface SourcesProps {
 }
 
 /** 数据源把可确认的归档与纯内存演示分开，两个入口均由用户主动触发。 */
-export function Sources({ token, expire, openTask }: SourcesProps) {
+export function Sources({ token, expire, openTask, ...pending }: SourcesProps) {
   const [result, setResult] = useState<Inspection | null>(null);
   const action = useAction(expire);
   const title = useRef<HTMLHeadingElement>(null);
@@ -31,7 +32,12 @@ export function Sources({ token, expire, openTask }: SourcesProps) {
         </h1>
         <p>先检查，再决定保留哪些会话。全程在本机处理，不调用模型。</p>
       </div>
-      <ImportPanel token={token} expire={expire} openTask={openTask} />
+      <ImportPanel
+        {...pending}
+        token={token}
+        expire={expire}
+        openTask={openTask}
+      />
       <section className="panel">
         <div className="row spread">
           <div>
