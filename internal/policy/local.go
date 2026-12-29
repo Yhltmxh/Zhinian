@@ -40,6 +40,11 @@ func New(data *local.Data) *Policy {
 	return &Policy{data: data, initial: sum([]byte(rand.Text())), mu: data.CommitLock(), now: time.Now, collect: make(map[string]intake)}
 }
 
+// BoundTo 只确认执行者使用了同一数据根及提交锁，不替代具体的权限检查。
+func (p *Policy) BoundTo(data *local.Data) bool {
+	return p != nil && data != nil && p.data == data && p.mu == data.CommitLock()
+}
+
 // Action 是已实现的本地用途。未知动作一律拒绝。
 type Action string
 

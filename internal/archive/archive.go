@@ -2,7 +2,6 @@ package archive
 
 import (
 	"context"
-	"crypto/rand"
 	"encoding/json/v2"
 	"errors"
 	"os"
@@ -73,13 +72,23 @@ type evidence struct {
 	CompletedBy string `json:"completedBy"`
 }
 
-var operationID = regexp.MustCompile(`^O[A-Z2-7]{26,90}$`)
 var grantID = regexp.MustCompile(`^G[a-f0-9]{64}$`)
 var hashID = regexp.MustCompile(`^[a-f0-9]{64}$`)
 
 func (r Ref) access(action policy.Action, grant string) policy.Access {
 	return policy.Access{Action: action, Source: r.Source, Collection: r.Collection, Record: r.Scope(), Grant: grant}
 }
+
+// 防止把在另一根装配的策略或提交锁用于本地文件。未核实前不访问任何证据。
+func (a *Archive) acquire(ctx context.Context, access policy.Access) (func(), error) {
+	if !a.policy.BoundTo(a.data) {
+		return nil, ErrUnverified
+	}
+	return a.policy.Acquire(ctx, access)
+}
+
+// 首个原文文件按会话固定操作号。丢失会话映射时仍能查到旧的写入意图。
+func (r Ref) operation() string { return "O" + fingerprint([]byte("first-source\x00"+r.ID)) }
 
 func (r Ref) path() string { return r.Source + "/" + r.ID + "/对话.md" }
 
@@ -95,7 +104,7 @@ func (a *Archive) load(ref Ref) (evidence, error) {
 	}
 	actual, err := Identify(e.Input)
 	w := e.Write
-	if err != nil || e.Ref != actual || actual.ID != ref.ID || w.Path != actual.path() || w.Record != actual.Scope() || !hashID.MatchString(w.Root) || !operationID.MatchString(w.Operation) {
+	if err != nil || e.Ref != actual || actual.ID != ref.ID || w.Path != actual.path() || w.Record != actual.Scope() || !hashID.MatchString(w.Root) || w.Operation != actual.operation() {
 		return evidence{}, ErrUnverified
 	}
 	if actual != ref {
@@ -129,7 +138,7 @@ func (a *Archive) persist(e evidence, prior uint64) error {
 
 // Target 验证该版本的存储许可后，按需创建并锁定默认资料库，返回供签收冻结的身份。
 func (a *Archive) Target(ctx context.Context, grant string, ref Ref) (string, error) {
-	unlock, err := a.policy.Acquire(ctx, ref.access(policy.Store, grant))
+	unlock, err := a.acquire(ctx, ref.access(policy.Store, grant))
 	if err != nil {
 		return "", err
 	}
@@ -155,7 +164,7 @@ func (a *Archive) destination(root string) (*local.Sources, error) {
 
 // reserve 把选定证据和操作号一起保存。半完成项只能用第一次接收的原话和定位生成阅读版。
 func (a *Archive) reserve(ctx context.Context, r SaveRequest, ref Ref) (evidence, error) {
-	unlock, err := a.policy.Acquire(ctx, ref.access(policy.Store, r.Grant))
+	unlock, err := a.acquire(ctx, ref.access(policy.Store, r.Grant))
 	if err != nil {
 		return evidence{}, err
 	}
@@ -165,7 +174,10 @@ func (a *Archive) reserve(ctx context.Context, r SaveRequest, ref Ref) (evidence
 	}
 	e, err := a.load(ref)
 	if errors.Is(err, ErrPending) {
-		e = evidence{Schema: 1, Ref: ref, Input: r.Input, Write: local.SourceWrite{Operation: "O" + rand.Text(), Root: r.Root, Record: ref.Scope(), Path: ref.path()}}
+		if !a.data.UnusedWrite(ref.operation()) {
+			return evidence{}, ErrUnverified
+		}
+		e = evidence{Schema: 1, Ref: ref, Input: r.Input, Write: local.SourceWrite{Operation: ref.operation(), Root: r.Root, Record: ref.Scope(), Path: ref.path()}}
 		if err := ctx.Err(); err != nil {
 			return evidence{}, err
 		}
@@ -207,7 +219,7 @@ func (a *Archive) Save(ctx context.Context, req SaveRequest) (Result, error) {
 
 // 暂存和发布分开判权，撤销可在两步之间生效。每一步在复核后的短锁内操作单个目标。
 func (a *Archive) stage(ctx context.Context, e evidence, grant string, body []byte) error {
-	unlock, err := a.policy.Acquire(ctx, e.Ref.access(policy.Store, grant))
+	unlock, err := a.acquire(ctx, e.Ref.access(policy.Store, grant))
 	if err != nil {
 		return err
 	}
@@ -224,7 +236,7 @@ func (a *Archive) stage(ctx context.Context, e evidence, grant string, body []by
 
 // 最后重读意图归属和证据版本。文件回执先落盘，即使映射更新失败也只能补记不能重写。
 func (a *Archive) publish(ctx context.Context, e evidence, grant string, body []byte) (Result, error) {
-	unlock, err := a.policy.Acquire(ctx, e.Ref.access(policy.Store, grant))
+	unlock, err := a.acquire(ctx, e.Ref.access(policy.Store, grant))
 	if err != nil {
 		return Result{}, err
 	}
@@ -256,7 +268,7 @@ func (a *Archive) publish(ctx context.Context, e evidence, grant string, body []
 
 // Read 在核对当前读权后取得指定的原文证据，不修改任何文件。
 func (a *Archive) Read(ctx context.Context, ref Ref) (Original, error) {
-	unlock, err := a.policy.Acquire(ctx, ref.access(policy.Read, ""))
+	unlock, err := a.acquire(ctx, ref.access(policy.Read, ""))
 	if err != nil {
 		return Original{}, err
 	}

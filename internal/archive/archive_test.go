@@ -317,3 +317,68 @@ func TestUnrelatedFilesAndCorruption(t *testing.T) {
 		t.Fatal("无关项不可用", err)
 	}
 }
+
+func TestMissingMappingNeverDuplicatesPublishedSource(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	a := openArchive(t, dir)
+	r := request(t, a, exampleInput(), "1")
+	result, err := a.Save(ctx, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	was := filepath.Join(dir, "sources", result.Ref.path())
+	moved := filepath.Join(dir, "sources", "人工改名.md")
+	if err := os.Rename(was, moved); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(dir, "private", "archive", result.Ref.ID), filepath.Join(dir, "prior")); err != nil {
+		t.Fatal(err)
+	}
+	for _, cmd := range []SaveRequest{r, request(t, a, exampleInput(), "2")} {
+		if _, err := a.Save(ctx, cmd); !errors.Is(err, ErrUnverified) {
+			t.Error("丢失映射后被当成首次导入", err)
+		}
+	}
+	if _, err := os.Stat(was); !errors.Is(err, os.ErrNotExist) {
+		t.Error("重复创建了原文")
+	}
+	if _, err := os.Stat(moved); err != nil {
+		t.Error("破坏了人工改名的文件")
+	}
+	if ids, err := a.data.SnapshotIDs("writes"); err != nil || len(ids) != 1 {
+		t.Error("分配了第二个操作号", err)
+	}
+	if ids, err := a.data.SnapshotIDs("archive"); err != nil || len(ids) != 0 {
+		t.Error("自动重建了来源映射")
+	}
+}
+
+func TestArchiveUsesSameDataAndPolicy(t *testing.T) {
+	ctx := t.Context()
+	one := openArchive(t, t.TempDir())
+	dir := t.TempDir()
+	two := openArchive(t, dir)
+	in := exampleInput()
+	ref := mustRef(t, in)
+	r := request(t, one, in, "1")
+	mixed := New(two.data, one.policy)
+	if _, err := mixed.Target(ctx, r.Grant, ref); err == nil {
+		t.Error("跨数据根指定目标")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "sources")); !errors.Is(err, os.ErrNotExist) {
+		t.Error("用其他数据根权限创建了库")
+	}
+	other := request(t, two, in, "2")
+	r.Root = other.Root
+	if _, err := mixed.Save(ctx, r); err == nil {
+		t.Error("用另一个数据根的许可保存")
+	}
+	if _, err := two.Save(ctx, other); err != nil {
+		t.Fatal(err)
+	}
+	permit(t, one, policy.Read, ref, "3")
+	if _, err := mixed.Read(ctx, ref); err == nil {
+		t.Error("跨数据根读取")
+	}
+}

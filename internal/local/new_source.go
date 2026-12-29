@@ -11,6 +11,13 @@ import (
 // ErrSourceConflict 表示目标、父目录或暂存身份不符。不得删除或用相同字节接管。
 var ErrSourceConflict = errors.New("资料文件已改变或归属不明，未覆盖任何文件")
 
+// UnusedWrite 只在确认从未登记过此操作号时返回真。映射丢失不能另起意图覆盖旧记录。
+// 调用方必须持有同一数据根的提交锁，并在检查后立即保存初始业务映射。
+func (d *Data) UnusedWrite(operation string) bool {
+	_, err := d.ReadSnapshot("writes", operation)
+	return errors.Is(err, os.ErrNotExist)
+}
+
 // SourceWrite 是归档模块冻结的单个新建意图。参数必须从已签收的证据构造。
 type SourceWrite struct {
 	// Operation 每个目标独立生成，恢复时沿用同一标识。
