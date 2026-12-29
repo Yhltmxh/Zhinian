@@ -12,7 +12,7 @@ import (
 )
 
 // lockVersion 在同一句柄上核对访问范围、实际位置、完整内容和身份，持有期间不共享写入。
-// 目录已由调用方固定。只允许目标原件共享删除，以便 ReplaceFileW 捕获实际旧版。
+// 目录已由调用方固定。只允许需要改名或替换的文件共享删除。
 func lockVersion(dir *os.Root, name string, size int64, expected Baseline, access, share uint32) (result *os.File, err error) {
 	longName := `\\?\` + filepath.Join(dir.Name(), name)
 	p, err := windows.UTF16PtrFromString(longName)

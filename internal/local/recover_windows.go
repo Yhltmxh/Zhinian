@@ -37,9 +37,7 @@ func (s *editSite) clearPending(r replacementRecord) error {
 	if err != nil {
 		return err
 	}
-	remove := byte(1)
-	err = windows.SetFileInformationByHandle(windows.Handle(f.Fd()), windows.FileDispositionInfo, &remove, 1)
-	if err = errors.Join(err, f.Close()); err != nil {
+	if err = removeVerified(s.work, "pending", f); err != nil {
 		return err
 	}
 	return missing(s.work, "pending")

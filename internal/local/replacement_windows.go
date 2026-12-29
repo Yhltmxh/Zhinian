@@ -3,7 +3,6 @@ package local
 import (
 	"bytes"
 	"context"
-	"encoding/hex"
 	"encoding/json/v2"
 	"errors"
 	"io/fs"
@@ -61,14 +60,6 @@ type replacementRecord struct {
 	State string `json:"state,omitzero"`
 	// Capture 是系统捕获实际旧版的独立随机名。发布为 actual 时禁止覆盖。
 	Capture string `json:"capture,omitzero"`
-}
-
-func validFingerprint(value string) bool {
-	if len(value) != 64 {
-		return false
-	}
-	_, err := hex.DecodeString(value)
-	return err == nil && value == strings.ToLower(value)
 }
 
 func (w Replacement) valid() bool {
