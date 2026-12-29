@@ -41,13 +41,16 @@ func TestSourcesAliasExclusion(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, exe, "-test.run=^TestSourcesAliasExclusion$")
-	cmd.Env = []string{"ZHINIAN_TEST_SECOND_ROOT=" + second, "ZHINIAN_TEST_SHARED_SOURCES=" + alias, "LOCALAPPDATA=" + tmp}
-	runErr := cmd.Run()
-	release(t, first)
-	if runErr != nil {
-		t.Fatal("另一个进程没有按同一库互斥", runErr)
+	// 启动器可能重定向应用数据目录。同一个库不能因此获得两把互不相干的锁。
+	for _, base := range []string{tmp, t.TempDir()} {
+		cmd := exec.CommandContext(ctx, exe, "-test.run=^TestSourcesAliasExclusion$")
+		cmd.Env = []string{"ZHINIAN_TEST_SECOND_ROOT=" + second, "ZHINIAN_TEST_SHARED_SOURCES=" + alias, "LOCALAPPDATA=" + base}
+		if err := cmd.Run(); err != nil {
+			release(t, first)
+			t.Fatal("另一个进程没有按同一库互斥，重定向应用数据目录", base != tmp, err)
+		}
 	}
+	release(t, first)
 	next := own(t, second)
 	defer release(t, next)
 	after, err := next.OpenSources(alias, false)

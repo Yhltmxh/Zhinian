@@ -375,7 +375,7 @@ A-02 在本地固定 NTFS 卷使用数据根下的 `.zhinian.lock`，创建 `pri
 
 同一数据根用 [CreateFileW](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilew) 持有不共享的专用锁文件句柄。除数据根的锁外，按已解析的库目录身份在当前用户的应用数据区互斥，避免两个数据根经别名共用同一库。按固定顺序获取，部分失败全部释放，不往用户库里放锁文件。锁文件存在不等于持锁。第二次启动只通知原实例打开工作台，握手失败提示检查，不抢锁、不再跑队列。实例联络信息仅当前用户可读，验证一次性随机凭据，不能据 PID 或端口直接授权。登录自启暂默认关闭，静默启动不弹浏览器。
 
-A-03 按需锁定 `sources/`。显式指定库时只接受已存在且独立于数据根的目录。Windows 在 `%LOCALAPPDATA%/ZhinianLibraryLocks/` 下按 NTFS 卷序列号和目录文件索引的摘要持锁，Linux 开发环境锁目录本身。实际目录、指定别名、数据根或私有区移位时停止写入。私有暂存与资料库不能确认同卷时拒绝创建原文。
+A-03 按需锁定 `sources/`。显式指定库时只接受已存在且独立于数据根的目录。Windows 按 NTFS 卷序列号和目录文件索引的摘要创建[全局命名对象](https://learn.microsoft.com/en-us/windows/win32/termserv/kernel-object-namespaces)，再在 `%LOCALAPPDATA%/ZhinianLibraryLocks/` 下持文件锁。两者都成功才可继续。即使启动器改变环境变量也不能绕过互斥。[对象已存在](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-createmutexw)或无法取得时拒绝打开，代价是预占同名对象也会使库暂不可用。Linux 开发环境锁目录本身。实际目录、指定别名、数据根或私有区移位时停止写入。私有暂存与资料库不能确认同卷时拒绝创建原文。
 
 `private/run/contact.json` 只保存实际回环地址和一次性唤醒凭据。Windows 用当前用户 [DPAPI](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata) 保护，失败不回退为明文。Linux 开发环境仅用当前用户的目录和文件权限隔离。启动器只向该地址发送 `POST /api/activate`，用 `X-Zhinian-Activation` 提交一次性证明，禁代理和重定向。请求和回执分别核对方向及地址，先轮换再唤醒，凭据不能换取页面会话。联络文件不进入备份。
 

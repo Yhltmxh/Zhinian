@@ -19,7 +19,7 @@ type Sources struct {
 	data     *Data
 	root     *os.Root
 	handle   *os.File
-	lock     *os.File
+	unlock   func() error
 	key      fileKey
 	path     string
 	selected string
@@ -93,7 +93,7 @@ func (d *Data) OpenSources(path string, create bool) (*Sources, error) {
 		err = s.verify()
 	}
 	if err == nil {
-		s.lock, err = lockSources(handle, s.Identity())
+		s.unlock, err = lockSources(handle, s.Identity())
 	}
 	if err != nil {
 		return nil, errors.Join(err, s.close())
@@ -104,8 +104,8 @@ func (d *Data) OpenSources(path string, create bool) (*Sources, error) {
 
 func (s *Sources) close() error {
 	err := errors.Join(s.root.Close(), s.handle.Close())
-	if s.lock != nil {
-		err = errors.Join(err, s.lock.Close())
+	if s.unlock != nil {
+		err = errors.Join(err, s.unlock())
 	}
 	return err
 }

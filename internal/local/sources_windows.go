@@ -21,8 +21,35 @@ func fileIdentity(f *os.File) (fileKey, error) {
 	return fileKey{volume: uint64(info.VolumeSerialNumber), value: fmt.Sprintf("%08x%08x", info.FileIndexHigh, info.FileIndexLow)}, nil
 }
 
+// 进程可以使用不同的应用数据目录。先利用全局命名对象的存续期互斥，再取得文件锁。
+// 不按线程获取所有权，避免 goroutine 换线程后无法释放。已有对象也会返回须关闭的句柄。
+func lockSources(f *os.File, id string) (func() error, error) {
+	name, err := windows.UTF16PtrFromString(`Global\Zhinian-Sources-` + id)
+	if err != nil {
+		return nil, err
+	}
+	marker, err := windows.CreateMutex(nil, false, name)
+	if err != nil {
+		if errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
+			err = ErrInUse
+		}
+		if marker != 0 {
+			err = errors.Join(err, windows.CloseHandle(marker))
+		}
+		return nil, err
+	}
+	lock, err := sourceLockFile(f, id)
+	if err != nil {
+		if lock != nil {
+			err = errors.Join(err, lock.Close())
+		}
+		return nil, errors.Join(err, windows.CloseHandle(marker))
+	}
+	return func() error { return errors.Join(lock.Close(), windows.CloseHandle(marker)) }, nil
+}
+
 // 全部数据根共用当前用户的受控锁目录，避免把锁或临时内容交给 Obsidian。
-func lockSources(f *os.File, id string) (lock *os.File, err error) {
+func sourceLockFile(f *os.File, id string) (lock *os.File, err error) {
 	base, err := os.UserCacheDir()
 	if err != nil || !filepath.IsAbs(base) {
 		return nil, errUnsafe

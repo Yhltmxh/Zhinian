@@ -21,7 +21,7 @@ func fileIdentity(f *os.File) (fileKey, error) {
 }
 
 // 开发环境直接锁资料库目录，不在库内留下锁文件。
-func lockSources(f *os.File, _ string) (*os.File, error) {
+func lockSources(f *os.File, _ string) (func() error, error) {
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		if errors.Is(err, syscall.EWOULDBLOCK) {
 			err = ErrInUse
