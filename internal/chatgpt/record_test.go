@@ -112,3 +112,11 @@ func TestOtherAttachmentLocations(t *testing.T) {
 		}
 	}
 }
+
+func TestMalformedOther(t *testing.T) {
+	for _, raw := range []string{"\"\xff\"", `[{"field":1,"field":2}]`} {
+		if _, why := decode([]byte(raw), "set-1", "位置"); why != invalid {
+			t.Fatal("未知类型掩盖了损坏的编码或重复键")
+		}
+	}
+}

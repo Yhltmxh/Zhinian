@@ -61,7 +61,10 @@ func decode(raw []byte, collection, location string) (archive.Input, issue) {
 		// ConversationID 用于辨认映射缺失的损坏会话。
 		ConversationID jsontext.Value `json:"conversation_id"`
 	}
-	if jsontext.Value(raw).Kind() != '{' {
+	if value := jsontext.Value(raw); value.Kind() != '{' {
+		if !value.IsValid() {
+			return empty, invalid
+		}
 		return empty, unknown
 	}
 	if json.Unmarshal(raw, &probe) != nil {
