@@ -1,5 +1,7 @@
 package policy
 
+import "context"
+
 const (
 	// ArchiveOnly 拒绝对匹配类别做模型筛选和提炼，不撤销本机阅读。
 	ArchiveOnly Action = "archiveOnly"
@@ -118,4 +120,31 @@ func (a Action) canEnd(prior Action) bool {
 		return prior == Collect || prior == Read || prior == Store || prior == Backup
 	}
 	return false
+}
+
+// RuleReceipt 仅按旧修订核对已经落盘的只归档决定，不从已变化的归属重新推断范围。
+// 调用者只给出原版本和类别，当前读权消失也不返回原文或分类。
+func (p *Policy) RuleReceipt(ctx context.Context, c LocalCommand, by string) (Receipt, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return Receipt{}, err
+	}
+	d, err := p.load()
+	if err != nil {
+		return Receipt{}, err
+	}
+	if c.Action != ArchiveOnly || c.Rule != nil || c.ExpectedRevision >= uint64(len(d.Entries)) {
+		return Receipt{}, ErrConflict
+	}
+	e := d.Entries[c.ExpectedRevision]
+	if e.Command.Rule == nil || e.Command.Rule.By != by {
+		return Receipt{}, ErrConflict
+	}
+	c.Rule = e.Command.Rule
+	if c.hash() != e.Hash {
+		return Receipt{}, ErrConflict
+	}
+	id := d.grantID(c.RequestKey)
+	return Receipt{ID: id, Revision: c.ExpectedRevision + 1, Current: uint64(len(d.Entries)), Revoked: d.revoked(id)}, nil
 }

@@ -30,6 +30,8 @@ func (a *App) ConfirmDelivery(ctx context.Context, result any) error {
 		return ctx.Err()
 	case ArchiveDetail:
 		before = v.head
+	case SampleView:
+		before = v.Head
 	case Catalog:
 		before = v.head
 	case PermissionView:
