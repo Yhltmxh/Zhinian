@@ -98,5 +98,9 @@ func (s *libraryRoot) libraryLockFile(id string) (lock *os.File, err error) {
 		return nil, err
 	}
 	defer func() { err = errors.Join(err, dir.Close()) }()
+	// 最后一级也可能已被其他启动器指定为数据目录，不能仅凭其上层属于应用区就写锁。
+	if err := s.tree.share(dir.Name()); err != nil {
+		return nil, err
+	}
 	return acquire(dir)
 }

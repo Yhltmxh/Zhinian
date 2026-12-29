@@ -176,3 +176,34 @@ func TestWindowsLocksOutsideDefaultLibraries(t *testing.T) {
 		})
 	}
 }
+
+func TestWindowsLockLeafReserved(t *testing.T) {
+	base := t.TempDir()
+	t.Setenv("LOCALAPPDATA", base)
+	root := t.TempDir()
+	first := own(t, t.TempDir())
+	vault, err := first.OpenVault(root)
+	if err != nil {
+		release(t, first)
+		t.Fatal(err)
+	}
+	leaf := filepath.Join(base, "ZhinianLibraryLocks", vault.Identity())
+	if duplicate, err := OpenData(leaf); !errors.Is(err, ErrLibrary) {
+		if duplicate != nil {
+			release(t, duplicate)
+		}
+		t.Error("占用中的库锁目录可被误认为重复启动的数据根", err)
+	}
+	release(t, first)
+	// 旧运行目录丢失锁文件、仍保留叶目录时，不能在别的用途已占用的目录中重建锁。
+	if err := os.Remove(filepath.Join(leaf, leaseName)); err != nil {
+		t.Fatal(err)
+	}
+	data := own(t, leaf)
+	defer release(t, data)
+	again := own(t, t.TempDir())
+	defer release(t, again)
+	if _, err := again.OpenVault(root); !errors.Is(err, ErrLibrary) {
+		t.Error("未在打开专用锁前识别已有数据根", err)
+	}
+}
