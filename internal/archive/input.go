@@ -7,9 +7,12 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/Yhltmxh/Zhinian/internal/policy"
 )
 
 // ErrInvalid 表示单条会话身份、内容或定位不完整，不应影响同批其他记录。
@@ -82,9 +85,18 @@ func (r Ref) StoreScope(location string) string {
 // time.Parse 可接受一位小时、逗号小数或越界的时区偏移。输入仅允许纳秒精度的明确时区。
 var timestamp = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$`)
 
+// ChatGPTCollection 将用户为一个账号选定的本机编号转换为稳定集合，不依赖导出文件名。
+func ChatGPTCollection(number int) (string, error) {
+	collection := "set-" + strconv.Itoa(number)
+	if !policy.KnownSource("chatgpt", collection) {
+		return "", ErrInvalid
+	}
+	return collection, nil
+}
+
 // Identify 分开计算会话身份和版本。只检验输入，不读取磁盘或决定权限。
 func Identify(in Input) (Ref, error) {
-	if in.Source != "example" || in.Collection != "sample" || !label(in.Key) || !label(in.Location) || !label(in.Title) ||
+	if !policy.KnownSource(in.Source, in.Collection) || !label(in.Key) || !label(in.Location) || !label(in.Title) ||
 		len(in.Messages) == 0 || len(in.Messages) > 4096 {
 		return Ref{}, ErrInvalid
 	}

@@ -105,3 +105,27 @@ func TestPublishedTextIndependentOfBatchLocation(t *testing.T) {
 		t.Fatal("重新批准同一内容时把早先的临时位置带入阅读版")
 	}
 }
+
+func TestChatGPTInput(t *testing.T) {
+	in := exampleInput()
+	first, err := ChatGPTCollection(1)
+	if _, zero := ChatGPTCollection(0); zero == nil || err != nil || first != "set-1" {
+		t.Fatal("集合编号未核实")
+	}
+	in.Source, in.Collection = "chatgpt", first
+	one := mustRef(t, in)
+	body := string(markdown(in, one))
+	if !strings.Contains(body, "ChatGPT") || strings.Contains(body, "内置样本") {
+		t.Fatal("混淆数据源")
+	}
+	in.Collection = "set-9999"
+	if other := mustRef(t, in); other.ID == one.ID || other.Scope() == one.Scope() {
+		t.Fatal("跨账号合并同键会话")
+	}
+	for _, collection := range []string{"sample", "set-0", "set-1/", "set-01", "set-10000", "set-２", ""} {
+		in.Collection = collection
+		if _, err := Identify(in); err == nil {
+			t.Fatal("误认本地集合")
+		}
+	}
+}

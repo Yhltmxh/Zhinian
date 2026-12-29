@@ -392,3 +392,21 @@ func TestBlankPolicyIdentityIsBoundBeforeFirstDecision(t *testing.T) {
 		t.Fatal("旧键丢失身份仍算同一次决定")
 	}
 }
+
+func TestSeparateCollections(t *testing.T) {
+	p := accessPolicy(t, t.TempDir())
+	c := decision(Read, 0, '8')
+	c.Source, c.Collection = "chatgpt", "set-1"
+	approve(t, p, c)
+	for _, want := range []Access{
+		{Action: Read, Source: "example", Collection: "sample", Record: sample},
+		{Action: Read, Source: c.Source, Collection: "set-2", Record: sample},
+		{Action: Read, Source: c.Source, Collection: c.Collection, Record: sample},
+	} {
+		allowed(t, p, want, want.Source == c.Source && want.Collection == c.Collection)
+	}
+	c.Collection = "set-01"
+	if c.valid() {
+		t.Fatal("允许集合别名")
+	}
+}

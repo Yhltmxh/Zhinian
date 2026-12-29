@@ -56,7 +56,11 @@ func markdown(in Input, ref Ref) []byte {
 	var out bytes.Buffer
 	fmt.Fprintf(&out, "# %s\n\n", inline(in.Title))
 	// 临时位置仅留在私有证据。换批重授后补写时，不能把前一次的位置带入新发布的文件。
-	fmt.Fprintf(&out, "原始对话 · 内置样本 · %s / %s\n\n", inline(in.Source), inline(in.Collection))
+	source := "内置样本"
+	if in.Source == "chatgpt" {
+		source = "ChatGPT"
+	}
+	fmt.Fprintf(&out, "原始对话 · %s · %s / %s\n\n", source, inline(in.Source), inline(in.Collection))
 	fmt.Fprintf(&out, "会话 %s · 版本 1 · 来源标识 %s\n\n", ref.ID, inline(in.Key))
 	for _, m := range in.Messages {
 		at := m.At

@@ -145,6 +145,13 @@ func (c LocalCommand) hash() string {
 	return sum(b)
 }
 
+var chatCollection = regexp.MustCompile(`^set-[1-9][0-9]{0,3}$`)
+
+// KnownSource 仅接受已接入的来源和规范集合名。匹配成功不表示获准操作。
+func KnownSource(source, collection string) bool {
+	return source == "example" && collection == "sample" || source == "chatgpt" && chatCollection.MatchString(collection)
+}
+
 func (c LocalCommand) valid() bool {
 	if !keyPattern.MatchString(c.RequestKey) {
 		return false
@@ -155,7 +162,7 @@ func (c LocalCommand) valid() bool {
 	if c.Action == Revoke {
 		return c.Source == "" && c.Collection == "" && len(c.Records) == 0 && c.Grant != ""
 	}
-	if c.Source != "example" || c.Collection != "sample" || c.Grant != "" {
+	if !KnownSource(c.Source, c.Collection) || c.Grant != "" {
 		return false
 	}
 	if c.Action == Collect {
