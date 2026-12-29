@@ -23,7 +23,7 @@ func (k fileKey) id() string { return digest([]byte(fmt.Sprintf("%x:%s", k.volum
 // Sources 固定当前实例的资料库，目录句柄和锁随 Data 关闭。只能由 archive 在授权范围内写入。
 type Sources struct{ *libraryRoot }
 
-// 两库只共用身份、互斥和对实际目录的核对。name 也是默认子目录，限定为 vault 或 sources。
+// 两库和可选的备份目标只共用身份、互斥和目录复核。只有两库能以 name 作默认子目录。
 type libraryRoot struct {
 	name     string
 	data     *Data
@@ -162,7 +162,7 @@ func (s *libraryRoot) verify() error {
 	return s.verifyLocked()
 }
 
-// Linux 上即使另一库的句柄仍可用，它也可能已被移入本库。不能只看旧目录名。
+// Linux 上即使另一个目录的句柄仍可用，它也可能已被移入本目录。不能只看旧目录名。
 func (s *libraryRoot) position() (os.FileInfo, error) {
 	opened, err := s.handle.Stat()
 	if err != nil {
@@ -184,14 +184,20 @@ func (s *libraryRoot) verifyLocked() error {
 	if err != nil {
 		return err
 	}
-	var peer *libraryRoot
-	if s.name == "vault" && s.data.sources != nil {
-		peer = s.data.sources.libraryRoot
+	var peers []*libraryRoot
+	if s.data.vault != nil {
+		peers = append(peers, s.data.vault.dir)
 	}
-	if s.name == "sources" && s.data.vault != nil {
-		peer = s.data.vault.dir
+	if s.data.sources != nil {
+		peers = append(peers, s.data.sources.libraryRoot)
 	}
-	if peer != nil {
+	if s.data.backup != nil {
+		peers = append(peers, s.data.backup.dir)
+	}
+	for _, peer := range peers {
+		if peer == s {
+			continue
+		}
 		info, err := peer.position()
 		if err != nil || containsDir(opened, peer.path) || containsDir(info, s.path) {
 			return errUnsafe
@@ -218,8 +224,8 @@ func (s *libraryRoot) verifyLocked() error {
 	if err := s.data.verifyBoundary(); err != nil {
 		return err
 	}
-	// 资料库已支持发布，必须能在同卷私有区暂存。主库仅发现时可位于其他本地卷。
-	if s.name == "vault" {
+	// 资料库新建依赖数据根内的同卷私有区。备份只在目的地内暂存，主库替换另核同卷。
+	if s.name == "vault" || s.name == "backup" {
 		return nil
 	}
 	private, err := s.data.private.Open(".")

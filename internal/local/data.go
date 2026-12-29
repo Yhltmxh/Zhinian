@@ -24,6 +24,7 @@ type Data struct {
 	libraryMu sync.Mutex
 	vault     *Vault
 	sources   *Sources
+	backup    *BackupTarget
 	root      *os.Root
 	private   *os.Root
 	lock      *os.File
@@ -186,6 +187,9 @@ func (d *Data) Close() error {
 	}
 	if d.vault != nil {
 		err = errors.Join(err, d.vault.dir.close())
+	}
+	if d.backup != nil {
+		err = errors.Join(err, d.backup.dir.close())
 	}
 	return errors.Join(err, d.private.Close(), d.root.Close(), d.lock.Close(), d.tree.close())
 }
