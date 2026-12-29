@@ -48,7 +48,9 @@ function summary(value: unknown, size: number) {
     !count(oversize) ||
     !count(unselected) ||
     !count(restricted) ||
-    !count(unverified)
+    !count(unverified) ||
+    Math.max(skipped, excluded, oversize, unselected, restricted, unverified) >
+      0x7fffffff
   )
     return invalid();
   return {
@@ -235,3 +237,20 @@ export function backupPanel(value: unknown, status: Permissions) {
 
 /** 可展示的范围与签收记录共同绑定当前许可修订。 */
 export type BackupPanel = ReturnType<typeof backupPanel>;
+
+/** 同一身份和编号下不让旧进度覆盖新回执。隔离或缺失的记录不从旧列表补回。 */
+export function newerBackups(
+  previous: BackupPanel | null,
+  current: BackupPanel,
+): BackupPanel {
+  if (!previous || previous.head.identity !== current.head.identity)
+    return current;
+  const prior = new Map(previous.jobs.map((j) => [j.id, j]));
+  return {
+    ...current,
+    jobs: current.jobs.map((j) => {
+      const old = prior.get(j.id);
+      return old && old.revision > j.revision ? old : j;
+    }),
+  };
+}

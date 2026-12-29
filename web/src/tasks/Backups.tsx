@@ -1,5 +1,5 @@
 /** 手动备份共用配对会话和授权更新。页面只自动读取清单，找回签收也不会重发决定。 */
-import { useEffect, useState } from "react";
+import { useEffect, useEffectEvent, useState } from "react";
 import { useDecision } from "../LocalDecisions.tsx";
 import { useAction } from "../action.ts";
 import { feedback, Rejected, request, SessionExpired } from "../api.ts";
@@ -10,6 +10,7 @@ import { BackupRecords } from "./BackupRecords.tsx";
 import {
   backupPanel,
   backupReceipt,
+  newerBackups,
   type BackupCommand,
   type BackupPanel,
 } from "./backups.ts";
@@ -42,21 +43,40 @@ export function Backups({ token, expire, backup, setBackup }: BackupProps) {
   const decide = useDecision();
   const action = useAction(expire);
   const [view, setView] = useState<BackupPanel | null>(null);
+  const [ready, setReady] = useState(false);
   const [problem, setProblem] = useState("");
   const [selected, setSelected] = useState("");
   const [message, setMessage] = useState("");
   const [warning, setWarning] = useState("");
+  // 同一修订的正常轮询不能反复中断耗时清单。身份变动或撤权仍须立即废弃在途结果。
+  const identity = status?.head.identity;
+  const revision = status?.head.revision;
+  const latest = useEffectEvent(() => status);
   useEffect(() => {
-    if (!status || action.pending) return;
+    if (!identity || revision === undefined || action.pending) {
+      setReady(false);
+      return;
+    }
     const controller = new AbortController();
     const { signal } = controller;
     let next: number | undefined;
     const read = async () => {
       try {
-        const data = backupPanel(
-          await request("/api/backups", token, undefined, signal),
-          status,
+        const raw = await request(
+          "/api/backups",
+          token,
+          undefined,
+          AbortSignal.any([signal, AbortSignal.timeout(30000)]),
         );
+        const checked = latest();
+        if (
+          signal.aborted ||
+          !checked ||
+          checked.head.identity !== identity ||
+          checked.head.revision !== revision
+        )
+          return;
+        const data = backupPanel(raw, checked);
         if (backup) {
           const id = await expectedID(backup, "B");
           const found = data.jobs.find((j) => j.id === id);
@@ -70,10 +90,13 @@ export function Backups({ token, expire, backup, setBackup }: BackupProps) {
           }
         }
         if (signal.aborted) return;
-        setView(data);
+        setView((last) => newerBackups(last, data));
+        setReady(true);
         setProblem("");
-        if (data.jobs.some((j) => "grant" in j))
-          next = window.setTimeout(() => void read(), 750);
+        next = window.setTimeout(
+          () => void read(),
+          data.jobs.some((j) => "grant" in j) ? 750 : 5000,
+        );
       } catch (err) {
         if (signal.aborted) return;
         if (err instanceof SessionExpired) {
@@ -81,6 +104,7 @@ export function Backups({ token, expire, backup, setBackup }: BackupProps) {
           return;
         }
         setProblem(feedback(err));
+        next = window.setTimeout(() => void read(), 5000);
       }
     };
     void read();
@@ -88,9 +112,10 @@ export function Backups({ token, expire, backup, setBackup }: BackupProps) {
       controller.abort();
       window.clearTimeout(next);
     };
-  }, [token, expire, status, backup, setBackup, action.pending]);
+  }, [token, expire, identity, revision, backup, setBackup, action.pending]);
 
   const panel =
+    ready &&
     status &&
     view &&
     status.head.identity === view.head.identity &&
@@ -99,6 +124,12 @@ export function Backups({ token, expire, backup, setBackup }: BackupProps) {
       ? view
       : null;
   const active = panel?.jobs.some((j) => "grant" in j);
+  const mayRepeat =
+    panel &&
+    backup &&
+    !active &&
+    panel.isolated === 0 &&
+    sameSelection(panel, backup);
   function submit(c: BackupCommand) {
     action.submit(
       async (signal) => {
@@ -165,16 +196,27 @@ export function Backups({ token, expire, backup, setBackup }: BackupProps) {
         !action.pending && <p role="status">正在核对目录和备份记录…</p>
       )}
       {action.pending ? (
-        <p role="status">
-          {backup ? "正在提交本次选择…" : "正在撤销本次备份…"}
-        </p>
+        <div className="row spread">
+          <p role="status">
+            {backup ? "正在提交本次选择…" : "正在撤销本次备份…"}
+          </p>
+          <button
+            onClick={() => {
+              action.stopWaiting();
+              changed();
+            }}
+          >
+            {backup ? "停止等待并查询签收" : "停止等待并核对进度"}
+          </button>
+          <small>停止网页等待不会取消已签收的任务。</small>
+        </div>
       ) : (
         panel && (
           <>
             {backup ? (
               <div className="backup-choice">
                 <p>尚未查到原签收。放弃重交不会取消已签收的任务。</p>
-                {sameSelection(panel, backup) && !active ? (
+                {mayRepeat ? (
                   <p>
                     再次提交会按原选择备份一次。目标为{" "}
                     <bdi>{panel.target?.name}</bdi>，范围包括
@@ -200,11 +242,8 @@ export function Backups({ token, expire, backup, setBackup }: BackupProps) {
                   >
                     放弃重交
                   </button>
-                  {sameSelection(panel, backup) && !active && (
-                    <button
-                      disabled={panel.isolated > 0}
-                      onClick={() => submit(backup)}
-                    >
+                  {mayRepeat && (
+                    <button onClick={() => submit(backup)}>
                       重交原选择并备份
                     </button>
                   )}
@@ -228,13 +267,8 @@ export function Backups({ token, expire, backup, setBackup }: BackupProps) {
           </>
         )
       )}
-      {panel && (
-        <BackupRecords
-          selected={selected}
-          panel={panel}
-          pending={action.pending}
-          revoke={revoke}
-        />
+      {panel && !action.pending && (
+        <BackupRecords selected={selected} panel={panel} revoke={revoke} />
       )}
     </section>
   );

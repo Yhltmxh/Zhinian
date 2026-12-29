@@ -31,15 +31,13 @@ interface RecordProps {
   panel: BackupPanel;
   /** 当前页面刚取得或查回的签收，按编号定位一次。 */
   selected: string;
-  /** 发出任何命令后等待新查询。 */
-  pending: boolean;
   /** 只撤销这一份的决定，不移除已有成品。 */
   revoke: (grant: string, id: string) => void;
 }
 
 function result(
   j: BackupJob,
-  { panel, pending, revoke }: RecordProps,
+  { panel, revoke }: RecordProps,
   focus?: React.RefObject<HTMLElement | null>,
 ) {
   const scope = [
@@ -116,11 +114,7 @@ function result(
           <p>
             本次签收后可关页。撤销只停止后续复制和发布，已完成的副本会保留。
           </p>
-          <button
-            className="stop"
-            disabled={pending}
-            onClick={() => revoke(j.grant, j.id)}
-          >
+          <button className="stop" onClick={() => revoke(j.grant, j.id)}>
             撤销本次备份
           </button>
         </div>

@@ -849,8 +849,19 @@ try {
   stage = "重新打开备份记录不重发";
   await goTo(observer, "归档");
   await goTo(observer, "任务");
+  stage = "备份列表慢于一轮权限刷新仍能完成";
+  let backupReads = 0;
+  await observer.route("**/api/backups", async (route) => {
+    assert.equal(route.request().method(), "GET");
+    const response = await route.fetch();
+    if (++backupReads === 1)
+      await new Promise((resolve) => setTimeout(resolve, 4800));
+    await route.fulfill({ response });
+  });
   await openBackups.click();
-  await doneBackup.waitFor();
+  await doneBackup.waitFor({ timeout: 9000 });
+  assert.equal(backupReads, 1);
+  await observer.unroute("**/api/backups");
   assert.ok(await submitBackup.isDisabled());
   assert.deepEqual(await readdir(outputDir), [backupId + ".zip"]);
   stage = "未到达的签收需要用户用原选择重交";
@@ -858,6 +869,8 @@ try {
   await backupCheck(/主库/).check();
   let lost;
   let postCount = 0;
+  const reached = Promise.withResolvers();
+  const releaseBackup = Promise.withResolvers();
   await observer.route("**/api/backups", async (route) => {
     const req = route.request();
     if (req.method() !== "POST") return route.continue();
@@ -867,7 +880,11 @@ try {
     }
     // 只比是否一致，不在测试异常中输出整个决定。
     assert.ok(req.postData() === lost);
-    return route.continue();
+    const response = await route.fetch();
+    assert.equal(response.status(), 202);
+    reached.resolve();
+    await releaseBackup.promise;
+    return route.fulfill({ response });
   });
   await submitBackup.click();
   const resend = button(observer, "重交原选择并备份");
@@ -883,6 +900,21 @@ try {
   await stateOf(observer, "进行中").waitFor();
   stage = "在上一任务项落稳前撤销备份，不动已有副本";
   await resend.click();
+  const limit = setTimeout(
+    () => reached.reject(new Error("未收到备份回执")),
+    8000,
+  );
+  try {
+    await reached.promise;
+  } finally {
+    clearTimeout(limit);
+  }
+  try {
+    await button(observer, "停止等待并查询签收").click();
+    await backupPane.getByText(/已查回本次签收/).waitFor();
+  } finally {
+    releaseBackup.resolve();
+  }
   const cancelBackup = button(observer, "撤销本次备份");
   await cancelBackup.waitFor();
   assert.equal(postCount, 2);

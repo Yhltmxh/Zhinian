@@ -2,7 +2,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { backupJob, backupPanel, backupReceipt } from "../src/tasks/backups.ts";
+import {
+  backupJob,
+  backupPanel,
+  backupReceipt,
+  newerBackups,
+} from "../src/tasks/backups.ts";
 import { request, Rejected } from "../src/api.ts";
 
 const identity = "e".repeat(64);
@@ -153,6 +158,7 @@ test("区分校验完成、执行中和需人工核对，防止缺项被默认�
     { excluded: undefined },
     { sources: 1 },
     { unverified: 0.1 },
+    { skipped: 2 ** 31 },
     { restricted: -1 },
     { vault: 50001 },
     { bytes: NaN },
@@ -200,5 +206,18 @@ test("备份与扫描或上传互斥时说明需要等待，存储故障不推�
   await assert.rejects(
     send("backups"),
     (e) => !(e instanceof Rejected) && e.message.includes("重启"),
+  );
+});
+
+test("同一签收不倒退，隔离项和其他身份的结果不从旧视图补回", () => {
+  const past = backupPanel(panel, status);
+  const early = backupPanel({ ...panel, jobs: [queued] }, status);
+  const isolated = backupPanel({ ...panel, jobs: [] }, status);
+  assert.equal(newerBackups(past, early).jobs[0].state, "verified");
+  assert.equal(newerBackups(early, past).jobs[0].state, "verified");
+  assert.deepEqual(newerBackups(past, isolated), isolated);
+  assert.deepEqual(
+    newerBackups({ ...past, head: { identity: target, revision: 5 } }, early),
+    early,
   );
 });

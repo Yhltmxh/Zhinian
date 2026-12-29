@@ -43,5 +43,12 @@ export function useAction(expire?: () => void) {
         }
       });
   }
-  return { pending, error, submit };
+  // 放弃本页等待只终止传输。后端可能已经签收，调用方必须保留原键、重新核对结果。
+  function stopWaiting() {
+    const inFlight = active.current;
+    active.current = null;
+    inFlight?.abort();
+    setPending(false);
+  }
+  return { pending, error, submit, stopWaiting };
 }
