@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 )
 
@@ -131,5 +132,16 @@ func TestVaultRedirect(t *testing.T) {
 	makeAlias(t, tmp, "alias", "two")
 	if _, err := d.OpenVault(""); err == nil {
 		t.Fatal("主库根被重定向后仍相信原选择")
+	}
+}
+
+func TestVaultCannotBecomeWriter(t *testing.T) {
+	if reflect.TypeFor[*Vault]().ConvertibleTo(reflect.TypeFor[*Sources]()) {
+		t.Error("主库可经普通类型转换获得资料库的新建接口")
+	}
+	s := &Sources{&libraryRoot{name: "vault"}}
+	w := SourceWrite{Operation: "O1", Root: s.Identity(), Record: digest([]byte("合成")), Path: "example/C1/对话.md"}
+	if w.valid(s) {
+		t.Fatal("资料库写入意图接受了主库角色")
 	}
 }

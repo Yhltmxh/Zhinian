@@ -182,7 +182,7 @@ func (s *libraryRoot) verifyLocked() error {
 		peer = s.data.sources.libraryRoot
 	}
 	if s.name == "sources" && s.data.vault != nil {
-		peer = s.data.vault.libraryRoot
+		peer = s.data.vault.dir
 	}
 	if peer != nil {
 		info, err := peer.position()

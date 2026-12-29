@@ -167,7 +167,7 @@ func (d *Data) Close() error {
 		err = d.sources.close()
 	}
 	if d.vault != nil {
-		err = errors.Join(err, d.vault.close())
+		err = errors.Join(err, d.vault.dir.close())
 	}
 	return errors.Join(err, d.private.Close(), d.root.Close(), d.lock.Close())
 }

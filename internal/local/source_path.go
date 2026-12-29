@@ -19,7 +19,7 @@ func (w SourceWrite) valid(s *Sources) bool {
 	}
 	base, ok := strings.CutSuffix(parts[2], ".md")
 	_, err := hex.DecodeString(w.Record)
-	return ok && (base == "对话" || allowedName(base)) && allowedName(w.Operation) &&
+	return s.name == "sources" && ok && (base == "对话" || allowedName(base)) && allowedName(w.Operation) &&
 		(w.Alongside == "" || allowedName(w.Alongside) && w.Alongside != w.Operation) &&
 		w.Root == s.Identity() && len(w.Record) == 64 && err == nil && strings.ToLower(w.Record) == w.Record
 }
