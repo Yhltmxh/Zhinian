@@ -47,7 +47,7 @@ func TestCategoryIsSeparateAcrossVersionsAndProjects(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, bad := range []string{" ", "\t", "\x00", "换\n行", "\u200b", "\ufeff", "保密\u200b", "保\u202e密", "名\u2028称", "\u0301", "\u3164", "名\ufe0f", strings.Repeat("a", 129), " 边界"} {
+	for _, bad := range []string{" ", "\t", "\x00", "换\n行", "\u200b", "\ufeff", "保密\u200b", "保\u202e密", "名\u2028称", "\u0301", "\u3164", "\u2800", "保密\u2800", "名\ufe0f", strings.Repeat("a", 129), " 边界"} {
 		if _, err := a.Classify(ctx, first, h, key, Category{Domain: bad}); !errors.Is(err, ErrInvalid) {
 			t.Fatal("错误分类", err)
 		}

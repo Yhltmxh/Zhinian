@@ -50,7 +50,8 @@ func (c Category) valid() bool {
 		// 手动标签用于匹配拒绝规则。不可见的格式字符不能制造看似相同的第二个标签。
 		visible := s == ""
 		for _, r := range s {
-			if !unicode.IsPrint(r) || unicode.In(r, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector) {
+			// 空盲文符号属于可打印字符，但没有可见点。
+			if r == '\u2800' || !unicode.IsPrint(r) || unicode.In(r, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector) {
 				return false
 			}
 			if r != ' ' && !unicode.IsMark(r) {
