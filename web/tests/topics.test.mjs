@@ -90,3 +90,15 @@ test("完整输入包含空格的属性标签时菜单仍有准确选项", () =>
   assert.equal(result.tags.get(" 报文 "), 1);
   assert.deepEqual(topics(all, " 报文 ", "网络", " 报文 ").notes, [special]);
 });
+
+test("检索标题时不为不存在的同名标签挤掉末个有效选项", () => {
+  const notes = Array.from({ length: 128 }, (_, i) =>
+    note(i + ".md", "文库", ["T" + i], "书"),
+  );
+  const result = topics(notes, "书");
+  assert.equal(result.tags.size, 128);
+  assert.equal(result.tags.get("T127"), 1);
+  assert.equal(result.limited, false);
+  const more = topics([...notes, note("加.md", "文库", ["T128"], "书")], "书");
+  assert.equal(more.limited, true);
+});
