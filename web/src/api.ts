@@ -38,6 +38,21 @@ export function count(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
+// Date.parse 可将无效日期滚入下一个月。转回 UTC 比较日期与时分秒，保留原始纳秒文本。
+/** 校验后台 UTC 时间，避免将不存在的日期归到下个月。 */
+export function instant(v: unknown): v is string {
+  if (
+    typeof v !== "string" ||
+    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/u.test(v)
+  )
+    return false;
+  const d = new Date(v);
+  return (
+    Number.isFinite(d.getTime()) &&
+    d.toISOString().slice(0, 19) === v.slice(0, 19)
+  );
+}
+
 /** 只检查有内容，保留原串的换行和缩进。 */
 export function nonempty(value: unknown): value is string {
   return typeof value === "string" && value.trim() !== "";
@@ -139,8 +154,15 @@ export async function request(
       throw new RequestError("刚刚申请过配对码，请等 5 秒再试。");
     if (res.status === 503 && path === "/api/ticket")
       throw new RequestError("无法显示新配对码，请检查知年启动窗口。");
+    if (res.status === 403)
+      throw new Rejected("当前操作未获许可，请刷新并核对本机权限。");
+    if (res.status === 410) throw new Rejected("临时选择已失效，请重新预检。");
     if (res.status === 409) {
       const detail: unknown = await res.json();
+      if (record(detail) && detail.error === "capacity")
+        throw new Rejected(
+          "本机授权记录已达容量上限，仍可查看和撤销原有许可。",
+        );
       if (record(detail) && detail.error === "isolated")
         throw new Rejected("这项任务的进度无法核实，已隔离并停止处理。");
       throw new Rejected(

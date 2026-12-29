@@ -1,5 +1,5 @@
 /** 任务页核对本机回执与列表。命令键和原始输入不进入进度视图。 */
-import { count, invalid, record } from "../api.ts";
+import { count, instant, invalid, record } from "../api.ts";
 
 /** 一条输入的当前结论。原因码经过配对校验，界面按本地文案解释。 */
 export interface Item {
@@ -60,20 +60,6 @@ function item(input: unknown, kind: Job["kind"]): Item {
   )
     return { outcome, reason };
   return invalid();
-}
-
-// Date.parse 可将无效日期滚入下一个月。转回 UTC 比较日期与时分秒，保留原始纳秒文本。
-function instant(v: unknown): v is string {
-  if (
-    typeof v !== "string" ||
-    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/u.test(v)
-  )
-    return false;
-  const d = new Date(v);
-  return (
-    Number.isFinite(d.getTime()) &&
-    d.toISOString().slice(0, 19) === v.slice(0, 19)
-  );
 }
 
 /** 历史定位和回执均只接受不含路径的任务 ID。 */
