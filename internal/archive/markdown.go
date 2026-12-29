@@ -62,6 +62,14 @@ func markdown(in Input, ref Ref) []byte {
 	}
 	fmt.Fprintf(&out, "原始对话 · %s · %s / %s\n\n", source, inline(in.Source), inline(in.Collection))
 	fmt.Fprintf(&out, "会话 %s · 版本 1 · 来源标识 %s\n\n", ref.ID, inline(in.Key))
+	if in.Created != "" {
+		fmt.Fprintf(&out, "会话开始于 %s\n\n", in.Created)
+	}
+	if in.ProjectKey != "" {
+		fmt.Fprintf(&out, "来源项目 %s · %s\n\n", inline(in.ProjectName), inline(in.ProjectKey))
+	} else if in.Source == "chatgpt" {
+		out.WriteString("来源项目未归类\n\n")
+	}
 	for _, m := range in.Messages {
 		at := m.At
 		if at == "" {

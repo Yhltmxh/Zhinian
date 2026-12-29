@@ -30,6 +30,12 @@ type Input struct {
 	Location string `json:"location"`
 	// Title 是当时的标题，不能用来生成文件路径。
 	Title string `json:"title"`
+	// Created 是能从导出确认的会话开始时间，不能用最近导出时间代替。
+	Created string `json:"created,omitzero"`
+	// ProjectKey 与名称同时可核实时才有值，属于本次来源和集合。
+	ProjectKey string `json:"projectKey,omitzero"`
+	// ProjectName 只供显示，不作为项目身份。
+	ProjectName string `json:"projectName,omitzero"`
 	// Messages 按来源中可核对的顺序排列。
 	Messages []Message `json:"messages"`
 }
@@ -94,10 +100,19 @@ func ChatGPTCollection(number int) (string, error) {
 	return collection, nil
 }
 
+func optionalTime(s string) bool {
+	if s == "" {
+		return true
+	}
+	_, err := time.Parse(time.RFC3339Nano, s)
+	return err == nil && timestamp.MatchString(s)
+}
+
 // Identify 分开计算会话身份和版本。只检验输入，不读取磁盘或决定权限。
 func Identify(in Input) (Ref, error) {
 	if !policy.KnownSource(in.Source, in.Collection) || !label(in.Key) || !label(in.Location) || !label(in.Title) ||
-		len(in.Messages) == 0 || len(in.Messages) > 4096 {
+		len(in.Messages) == 0 || len(in.Messages) > 4096 || !optionalTime(in.Created) ||
+		(in.ProjectKey != "" || in.ProjectName != "") && (!label(in.ProjectKey) || !label(in.ProjectName)) {
 		return Ref{}, ErrInvalid
 	}
 	seen := make(map[string]bool, len(in.Messages))
@@ -106,10 +121,8 @@ func Identify(in Input) (Ref, error) {
 			speaker(m.Role) == "" || strings.TrimSpace(m.Text) == "" || strings.ContainsRune(m.Text, 0) {
 			return Ref{}, ErrInvalid
 		}
-		if m.At != "" {
-			if _, err := time.Parse(time.RFC3339Nano, m.At); err != nil || !timestamp.MatchString(m.At) {
-				return Ref{}, ErrInvalid
-			}
+		if !optionalTime(m.At) {
+			return Ref{}, ErrInvalid
 		}
 		seen[m.Key] = true
 	}
