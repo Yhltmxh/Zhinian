@@ -1,0 +1,194 @@
+package app
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"slices"
+	"time"
+
+	"github.com/Yhltmxh/Zhinian/internal/archive"
+	"github.com/Yhltmxh/Zhinian/internal/policy"
+)
+
+// ReadCommand 单独批准已归档的指定版本在本机展示，不授予外发或写入许可。
+type ReadCommand struct {
+	// Decision 包含用户同意时的修订、策略身份及此次决定键。
+	Decision
+	// Selected 是归档清单里的确切版本标识，不能为空。
+	Selected []string `json:"selected"`
+}
+
+// ArchiveRow 是一条已完成的归档。没有读权时只返回任务中的非正文定位。
+type ArchiveRow struct {
+	// ID 绑定签收任务与选定版本，未授权清单不显示会话键或内容指纹。
+	ID string `json:"id"`
+	// JobID 可回到最初完成这次归档的任务。
+	JobID string `json:"jobId"`
+	// Number 是在签收清单中的位置，从 1 开始。
+	Number int `json:"number"`
+	// Submitted 是任务签收时间，不能当作对话时间。
+	Submitted time.Time `json:"submitted"`
+	// State 分为 locked、available 和 unavailable，分别表示未获读权、可读和记录待核。
+	State string `json:"state"`
+	// Title 只有核准读取后才返回。
+	Title string `json:"title,omitzero"`
+	// Messages 是获准展示的消息条数。
+	Messages int `json:"messages,omitzero"`
+}
+
+// Catalog 按最近签收顺序列出原文版本，原样重导不重复展示。
+type Catalog struct {
+	// Rows 为受读权约束的列表。
+	Rows []ArchiveRow `json:"rows"`
+	// Isolated 是无法核实签收或进度的任务数，不能推断其中有几条会话。
+	Isolated int `json:"isolated"`
+}
+
+type archiveEntry struct {
+	ref    archive.Ref
+	row    ArchiveRow
+	reused bool
+}
+
+// archiveIndex 仅按已签收任务的完成事实定位，不能通过枚举磁盘或猜测版本得到新读权。
+// 重导优先保留原任务引用。单个坏任务不影响其他会话。
+func (a *App) archiveIndex(ctx context.Context) (map[string]archiveEntry, int, error) {
+	ids, err := a.data.SnapshotIDs("tasks")
+	if err != nil {
+		return nil, 0, ErrStorage
+	}
+	entries := make(map[string]archiveEntry)
+	isolated := 0
+	for _, id := range ids {
+		if err := ctx.Err(); err != nil {
+			return nil, 0, err
+		}
+		r, _, err := a.load(id)
+		if err != nil {
+			isolated++
+			continue
+		}
+		if r.Kind != "import" {
+			continue
+		}
+		b, err := r.batch()
+		if err != nil {
+			isolated++
+			continue
+		}
+		for i, item := range r.Items {
+			if item.Outcome != "done" && item.Outcome != "reused" {
+				continue
+			}
+			ref := b.Records[i].Ref
+			key := ref.Scope()
+			reused := item.Outcome == "reused"
+			if old, ok := entries[key]; ok {
+				if !old.reused && reused || old.reused == reused && !r.Created.Before(old.row.Submitted) {
+					continue
+				}
+			}
+			// 清单只返回供本机选择的引用，不把临时接收的指纹当成阅读标识。
+			row := ArchiveRow{ID: checksum([]byte("catalog\x00" + id + key)), JobID: id, Number: i + 1, Submitted: r.Created, State: "locked"}
+			entries[key] = archiveEntry{ref: ref, row: row, reused: reused}
+		}
+	}
+	index := make(map[string]archiveEntry, len(entries))
+	for _, e := range entries {
+		index[e.row.ID] = e
+	}
+	return index, isolated, nil
+}
+
+// Archives 以已签收的成功引用列清单，标题与消息数量必须经过当前按版本读权。
+// 列表生成期间允许撤权，交付前核对修订，发生变化时丢弃整份旧结果。
+func (a *App) Archives(ctx context.Context) (Catalog, error) {
+	before, err := a.policy.Head()
+	if err != nil {
+		return Catalog{}, permissionError(err)
+	}
+	index, count, err := a.archiveIndex(ctx)
+	if err != nil {
+		return Catalog{}, err
+	}
+	result := Catalog{Isolated: count}
+	for _, e := range index {
+		detail, err := a.archive.Read(ctx, e.ref)
+		row := e.row
+		switch {
+		case err == nil:
+			row.State, row.Title, row.Messages = "available", detail.Input.Title, len(detail.Input.Messages)
+		case ctx.Err() != nil:
+			return Catalog{}, ctx.Err()
+		case errors.Is(err, policy.ErrDenied):
+			row.State = "locked"
+		case errors.Is(err, policy.ErrUnverified):
+			return Catalog{}, ErrStorage
+		default:
+			row.State = "unavailable"
+		}
+		result.Rows = append(result.Rows, row)
+	}
+	slices.SortFunc(result.Rows, func(x, y ArchiveRow) int {
+		return cmp.Or(y.Submitted.Compare(x.Submitted), cmp.Compare(x.JobID, y.JobID), cmp.Compare(x.Number, y.Number))
+	})
+	after, err := a.policy.Head()
+	if err != nil {
+		return Catalog{}, permissionError(err)
+	}
+	if after != before {
+		return Catalog{}, ErrConflict
+	}
+	return result, nil
+}
+
+// AllowRead 只接收后台可核实的已归档选择，重复决定按原键核对。
+func (a *App) AllowRead(ctx context.Context, c ReadCommand) (policy.Receipt, error) {
+	if !commandKey.MatchString(c.RequestKey) || !digestID.MatchString(c.ExpectedIdentity) || len(c.Selected) == 0 || len(c.Selected) > 1000 {
+		return policy.Receipt{}, ErrInvalid
+	}
+	index, _, err := a.archiveIndex(ctx)
+	if err != nil {
+		return policy.Receipt{}, err
+	}
+	cmd := c.command(policy.Read)
+	for _, key := range c.Selected {
+		e, ok := index[key]
+		if !ok {
+			return policy.Receipt{}, ErrInvalid
+		}
+		delete(index, key)
+		cmd.Records = append(cmd.Records, e.ref.Scope())
+		if cmd.Source == "" {
+			cmd.Source, cmd.Collection = e.ref.Source, e.ref.Collection
+		}
+		if cmd.Source != e.ref.Source || cmd.Collection != e.ref.Collection {
+			return policy.Receipt{}, ErrInvalid
+		}
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.stopped {
+		return policy.Receipt{}, ErrStopped
+	}
+	receipt, _, err := a.policy.Decide(ctx, cmd)
+	return receipt, permissionError(err)
+}
+
+// Original 在交付时核实本机读权，返回当时保存的原话。
+func (a *App) Original(ctx context.Context, id string) (archive.Original, error) {
+	if !digestID.MatchString(id) {
+		return archive.Original{}, ErrNotFound
+	}
+	index, _, err := a.archiveIndex(ctx)
+	if err != nil {
+		return archive.Original{}, err
+	}
+	e, ok := index[id]
+	if !ok {
+		return archive.Original{}, ErrNotFound
+	}
+	detail, err := a.archive.Read(ctx, e.ref)
+	return detail, permissionError(err)
+}
