@@ -42,6 +42,11 @@ func (a *App) ConfirmDelivery(ctx context.Context, result any) error {
 			return ErrDenied
 		}
 		return ctx.Err()
+	case BackupPanel:
+		if a.backupTarget() != v.Target {
+			return ErrDirectory
+		}
+		before = v.Head
 	case Locations:
 		before = v.Head
 	case DirectoryView:

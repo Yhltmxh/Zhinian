@@ -45,9 +45,11 @@ type App struct {
 	mu       sync.Mutex
 	worker   context.CancelFunc
 	scan     context.CancelFunc
-	stopped  bool
-	active   activeItem
-	wake     chan struct{}
+	// 只调度本进程签收的一次备份。重启按原回执核对，不自动重新复制。
+	backup  string
+	stopped bool
+	active  activeItem
+	wake    chan struct{}
 }
 
 // New 在已独占的数据目录上装配当前用户的业务入口。目录由启动方管理。
@@ -357,13 +359,17 @@ func (a *App) enqueue(ctx context.Context, r jobRecord) (Job, error) {
 func (a *App) enqueueProgress(r jobRecord, prior uint64) (Job, error) {
 	job, err := a.save(r, prior)
 	if err == nil {
-		// 仅负责唤醒。通知合并甚至丢失，下一轮仍可从已签收记录恢复。
-		select {
-		case a.wake <- struct{}{}:
-		default:
-		}
+		a.notifyWorker()
 	}
 	return job, err
+}
+
+// 通知只负责唤醒。通知合并甚至丢失，下一轮仍能查到已签收记录。
+func (a *App) notifyWorker() {
+	select {
+	case a.wake <- struct{}{}:
+	default:
+	}
 }
 
 // GetJob 按 ID 查询，不推动任务或重复提交。损坏项只返回隔离提示。

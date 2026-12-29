@@ -108,12 +108,22 @@ func (a *App) location(kind, namespace string) (Directory, string) {
 		return Directory{}, ""
 	}
 	// 授权前必须能辨认末级名。单库无法显示时不提供选择号，也不影响另一库。
-	visible := func(r rune) bool { return unicode.IsGraphic(r) && !unicode.IsSpace(r) }
-	if !utf8.ValidString(name) || strings.ContainsAny(name, "/\\") || strings.IndexFunc(name, unicode.IsControl) >= 0 || strings.IndexFunc(name, visible) < 0 {
+	if !directoryName(name) {
 		return Directory{}, ""
 	}
-	id := checksum([]byte("directory\x00" + namespace + "\x00" + kind + "\x00" + root))
-	return Directory{ID: id, Name: name}, root
+	return Directory{ID: directoryID(kind, namespace, root), Name: name}, root
+}
+
+func directoryName(name string) bool {
+	visible := func(r rune) bool { return unicode.IsGraphic(r) && !unicode.IsSpace(r) }
+	return utf8.ValidString(name) && !strings.ContainsAny(name, "/\\") && strings.IndexFunc(name, unicode.IsControl) < 0 && strings.IndexFunc(name, visible) >= 0
+}
+
+func directoryID(kind, namespace, root string) string {
+	if root == "" {
+		return ""
+	}
+	return checksum([]byte("directory\x00" + namespace + "\x00" + kind + "\x00" + root))
 }
 
 // Directories 返回当前可选的目录和对应许可，不创建库或读取文件正文。
