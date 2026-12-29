@@ -164,6 +164,12 @@ func (v *View) resolveLinks(ctx context.Context, set local.MarkdownSet, records 
 	}
 	for _, name := range set.Attachments {
 		item := Link{State: "attachment", Path: name}
+		for part := range strings.SplitSeq(name, "/") {
+			if blank(part) {
+				item = Link{State: "missing"}
+				break
+			}
+		}
 		index.offer(false, name, item)
 		index.offer(true, path.Base(name), item)
 	}

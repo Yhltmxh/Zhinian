@@ -224,6 +224,14 @@ test("链接须出自选中文本且只定位到当前清单唯一目标", () =>
     { attachments: 0 },
   ])
     assert.throws(() => checkedView({ ...value, ...patch }, cmd), /格式/);
+  function sized(text) {
+    return checkedView(
+      { ...value, page: { ...info, text, links: [{ ...link, text }] } },
+      cmd,
+    );
+  }
+  assert.ok(sized("[[" + "星".repeat(1364) + "]]"));
+  assert.throws(() => sized("[[" + "星".repeat(1365) + "]]"), /格式/);
   const limit = {
     ...info,
     links: Array(128).fill(link),

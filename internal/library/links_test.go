@@ -213,3 +213,21 @@ func TestComparisonIsNotMarkup(t *testing.T) {
 		}
 	}
 }
+
+func TestInvisibleAttachmentStaysUnresolved(t *testing.T) {
+	files := []local.MarkdownFile{{Path: "索引.md", Text: "![图](%C2%A0) [附件](文件夹/%EF%BB%BF)"}}
+	r := archive.Readings{Set: local.MarkdownSet{Files: files, Attachments: []string{"\u00a0", "文件夹/\ufeff"}}, Marks: []archive.ReadingMark{{}}}
+	list, _, err := SourceView(t.Context(), r, "当前许可", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _, err := SourceView(t.Context(), r, "当前许可", list.Notes[0].ID)
+	if err != nil || len(got.Page.Links) != 2 {
+		t.Fatal(err)
+	}
+	for _, link := range got.Page.Links {
+		if link.Path != "" || link.State != "missing" {
+			t.Fatal("不可辨认的附件位置交给了页面")
+		}
+	}
+}

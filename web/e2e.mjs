@@ -594,7 +594,7 @@ try {
   await writeFile(pathBefore, manual);
   await writeFile(
     join(libraryDir, "索引.md"),
-    "---\nzn_id: N4\naliases: [连接过程]\n---\n# TCP 笔记\n\n[连接说明](计算机网络/连接.md) ![图](图.png) [[同名]] [[还没有]] [外站](https://example.invalid)",
+    "---\nzn_id: N4\naliases: [连接过程]\n---\n# TCP 笔记\n\n[连接说明](计算机网络/连接.md) ![图](图.png) [[同名]] [[还没有]] ![空白](%C2%A0) [外站](https://example.invalid)",
   );
   await writeFile(join(libraryDir, "图.png"), "合成附件");
   await button(observer, "刷新归档").click();
@@ -633,6 +633,7 @@ try {
     ),
   );
   stage = "相似文件位置和空白属性独立展示";
+  await writeFile(join(libraryDir, "\u00a0"), "附件");
   await writeFile(join(libraryDir, " .md"), "---\ntags: ['#  ']\n---\n无标题");
   for (const name of ["A B.md", "A  B.md"]) {
     await writeFile(
@@ -656,7 +657,7 @@ try {
   await diskList.getByRole("button", { name: /TCP 笔记/ }).click();
   const links = diskPage.getByRole("region", { name: "同库链接" });
   await links.getByText("同名或归属待核对").waitFor();
-  await links.getByText("未找到可读目标").waitFor();
+  assert.equal(await links.getByText("未找到可读目标").count(), 2);
   await links.getByText("图.png", { exact: true }).waitFor();
   assert.equal(await links.getByRole("button").count(), 1);
   assert.equal(await links.locator("img,a").count(), 0);

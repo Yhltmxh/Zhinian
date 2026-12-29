@@ -182,12 +182,14 @@ function fileLinks(
   if (!Array.isArray(value) || value.length > 128) return false;
   const targets = new Map(view.notes.map((n) => [n.id, n]));
   const files = new Set<string>();
+  const utf8 = new TextEncoder();
   let offset = 0;
   for (const item of value) {
     if (
       !record(item) ||
       !nonempty(item.text) ||
       item.text.length > 4096 ||
+      utf8.encode(item.text).length > 4096 ||
       /\p{Cc}/u.test(item.text)
     )
       return false;
