@@ -74,3 +74,41 @@ func (l *Library) loadBook(root string) (book, uint64, error) {
 	}
 	return b, snap.Revision, nil
 }
+
+// 全部原件失联时仍能逐项登记保护。预留量与当前 JSON 格式一同测试。
+func (b book) fits(size int) bool {
+	for _, f := range b.Files {
+		if !f.Missing {
+			size += len(`,"missing":true`)
+		}
+		if f.Protection == "" {
+			size += len(`,"protection":"missing"`)
+		}
+	}
+	return size <= local.SnapshotLimit
+}
+
+// 调用者持提交锁。无变化时也核实同一修订，防止较慢的旧扫描越过已提交的外改。
+func (l *Library) commitBook(root string, rev uint64, body []byte) error {
+	if body == nil {
+		current, err := l.data.ReadSnapshot("library", "L"+root)
+		if errors.Is(err, fs.ErrNotExist) && rev == 0 {
+			return nil
+		}
+		if err != nil {
+			return ErrUnavailable
+		}
+		if current.Revision != rev {
+			return ErrChanged
+		}
+		return nil
+	}
+	_, err := l.data.SaveSnapshot("library", "L"+root, rev, body)
+	if errors.Is(err, local.ErrRevision) {
+		return ErrChanged
+	}
+	if err != nil {
+		return ErrUnavailable
+	}
+	return nil
+}

@@ -100,8 +100,11 @@ func (l *Library) Scan(ctx context.Context, grant, selected string) (View, error
 	if !slices.Equal(b.Files, next) {
 		b.Files = next
 		body, err = json.Marshal(b)
-		if err != nil || len(body) > local.SnapshotLimit {
+		if err != nil {
 			return View{}, ErrUnavailable
+		}
+		if !b.fits(len(body)) {
+			return View{}, local.ErrScanLimit
 		}
 	}
 	// 重新核对许可后只提交保护事实。即使浏览者选的是过期位置，也应记住已发现的外改。
@@ -113,10 +116,8 @@ func (l *Library) Scan(ctx context.Context, grant, selected string) (View, error
 	if _, err := l.data.OpenVault(""); err != nil {
 		return View{}, ErrUnavailable
 	}
-	if body != nil {
-		if _, err := l.data.SaveSnapshot("library", "L"+want.Record, revision, body); err != nil {
-			return View{}, ErrUnavailable
-		}
+	if err := l.commitBook(want.Record, revision, body); err != nil {
+		return View{}, err
 	}
 	if selected != "" && view.Page == nil {
 		return View{}, ErrChanged
