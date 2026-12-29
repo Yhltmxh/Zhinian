@@ -10,6 +10,7 @@ import (
 	"os"
 	"path"
 	"strings"
+	"sync/atomic"
 	"unicode/utf8"
 )
 
@@ -56,6 +57,8 @@ type replacementRecord struct {
 	Proposal string `json:"proposal"`
 	// Pending 仅在暂存身份核实后登记。
 	Pending string `json:"pending,omitzero"`
+	// State 准备时为空，尝试替换和终态必须同时与快照代数吻合。
+	State string `json:"state,omitzero"`
 }
 
 func validFingerprint(value string) bool {
@@ -90,10 +93,30 @@ func (d *Data) readReplacement(id string) (replacementRecord, uint64, error) {
 	if json.Unmarshal(snap.Body, &r, json.RejectUnknownMembers(true)) != nil || r.Schema != 1 || !r.Write.valid() || r.Write.Operation != id ||
 		r.Size <= 0 || r.Size > SnapshotLimit || r.OldSize < 0 || r.OldSize > SnapshotLimit || !validFingerprint(r.Parents) ||
 		!validFingerprint(r.Area) || !validFingerprint(r.Previous) || !validFingerprint(r.Proposal) ||
-		!(snap.Revision == 1 && r.Pending == "" || snap.Revision == 2 && validFingerprint(r.Pending)) {
+		!r.validState(snap.Revision) {
 		return replacementRecord{}, 0, ErrDamaged
 	}
 	return r, snap.Revision, nil
+}
+
+func (r replacementRecord) validState(rev uint64) bool {
+	if rev == 1 {
+		return r.Pending == "" && r.State == ""
+	}
+	if !validFingerprint(r.Pending) {
+		return false
+	}
+	switch r.State {
+	case "":
+		return rev == 2
+	case "attempt":
+		return rev == 3
+	case "stale", "frozen":
+		return rev == 3 || rev == 4
+	case "applied":
+		return rev == 4
+	}
+	return false
 }
 
 // 未核对完的操作继续占住旧位置、业务编号和原件身份，不能换个操作号覆盖。
@@ -115,8 +138,16 @@ func (d *Data) availableFor(ctx context.Context, w Replacement) error {
 		if err != nil {
 			return err
 		}
-		if strings.EqualFold(id, w.Operation) || r.constrains(w) {
+		if strings.EqualFold(id, w.Operation) {
 			return ErrReplacementChanged
+		}
+		if r.constrains(w) {
+			if r.State == "frozen" {
+				return ErrReplacementFrozen
+			}
+			if r.State != "applied" || r.Write.Decision == w.Decision {
+				return ErrReplacementChanged
+			}
 		}
 	}
 	return d.checkHistory(ctx, owners)
@@ -205,6 +236,8 @@ func (s *editSite) remember(ctx context.Context, w Replacement, body []byte) (re
 type StagedReplacement struct {
 	vault  *Vault
 	record replacementRecord
+	// 调用方即使按值复制句柄，也不能复用已取消或已经结束的尝试。
+	used *atomic.Bool
 }
 
 // StageReplacement 在同一数据根的提交锁内使用。library 必须先复查读写权、确认及取消。
@@ -256,5 +289,5 @@ func (v *Vault) StageReplacement(ctx context.Context, w Replacement, body []byte
 	if err := d.saveReplacement(r, 1); err != nil {
 		return nil, err
 	}
-	return &StagedReplacement{vault: v, record: r}, ctx.Err()
+	return &StagedReplacement{vault: v, record: r, used: new(atomic.Bool)}, ctx.Err()
 }
