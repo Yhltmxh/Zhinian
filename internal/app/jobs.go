@@ -24,7 +24,10 @@ var ErrConflict = errors.New("命令与现有记录冲突，请重新查看")
 // ErrInvalid 表示命令格式不合法，未开始执行。
 var ErrInvalid = errors.New("请核对提交内容")
 
-// ErrIsolated 表示签收或进度无法核实。原件仍在，不能按旧进度续办。
+// ErrStorage 表示无法完成任务存取。保存状态不明时先查清单，不展示路径或内部文件名。
+var ErrStorage = errors.New("无法核实任务状态，请检查本机存储后刷新任务列表")
+
+// ErrIsolated 表示签收或进度无法核实。保留现有证据，不能按旧进度续办。
 var ErrIsolated = errors.New("任务记录需要核对，已停止处理")
 
 // ErrNotFound 用于不存在或不合法的任务 ID，不回显调用者提交的值。
@@ -167,14 +170,17 @@ func (a *App) load(id string) (jobRecord, Job, error) {
 func (a *App) save(r jobRecord, revision uint64) (Job, error) {
 	b, err := json.Marshal(r)
 	if err != nil {
-		return Job{}, err
+		return Job{}, ErrStorage
 	}
 	s, err := a.data.SaveSnapshot("tasks", jobID(r.RequestKey), revision, b)
 	if errors.Is(err, local.ErrRevision) {
 		return Job{}, ErrConflict
 	}
+	if errors.Is(err, local.ErrDamaged) {
+		return Job{}, ErrIsolated
+	}
 	if err != nil {
-		return Job{}, err
+		return Job{}, ErrStorage
 	}
 	return r.view(s), nil
 }
@@ -187,7 +193,7 @@ func (a *App) Submit(ctx context.Context, cmd DemoCommand) (Job, error) {
 	}
 	input, err := json.Marshal([]jsontext.Value{demoFixture, demoFixture, jsontext.Value(`{"title":"缺少消息的合成记录"}`)})
 	if err != nil {
-		return Job{}, err
+		return Job{}, ErrStorage
 	}
 	r := jobRecord{Schema: 1, RequestKey: cmd.RequestKey, Kind: "demo", Input: input, Slow: cmd.Slow, State: "queued"}
 	r.Hash = r.fingerprint()
@@ -227,7 +233,7 @@ func (a *App) GetJob(id string) (Job, error) {
 func (a *App) Jobs() (JobList, error) {
 	ids, err := a.data.SnapshotIDs("tasks")
 	if err != nil {
-		return JobList{}, err
+		return JobList{}, ErrStorage
 	}
 	var list JobList
 	for _, id := range ids {

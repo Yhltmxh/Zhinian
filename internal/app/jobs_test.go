@@ -183,6 +183,8 @@ func TestOneBrokenJobStaysIsolated(t *testing.T) {
 	}
 }
 
+// 子进程 ready 时仅持有目录，尚未调用 Submit。收到任务 ID 时已完成签收。
+// 两个时点都直接结束进程，避免 Close 或正常退出掩盖尚未落盘的问题。
 func TestKillAtReceipt(t *testing.T) {
 	if path := os.Getenv("ZHINIAN_TEST_RECEIPT"); path != "" {
 		a := openApp(t, path)
@@ -221,6 +223,7 @@ func TestKillAtReceipt(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() {
+				// 仅测试中途失败时尽力回收。正常流程在下方检查强停及退出结果。
 				if cmd.ProcessState == nil {
 					_ = cmd.Process.Kill()
 					_ = cmd.Wait()
@@ -283,5 +286,19 @@ func TestInconsistentCommandIsIsolated(t *testing.T) {
 	}
 	if _, err := a.GetJob(j.ID); !errors.Is(err, ErrIsolated) {
 		t.Fatal("只检查文件未复核命令")
+	}
+}
+
+func TestListFailureHidesPath(t *testing.T) {
+	dir := t.TempDir()
+	a := openApp(t, dir)
+	closeApp(t, a)
+	list, err := a.Jobs()
+	if !errors.Is(err, ErrStorage) || len(list.Jobs) != 0 {
+		t.Fatal("不可读时误报空清单")
+	}
+	var pathErr *os.PathError
+	if errors.As(err, &pathErr) || strings.Contains(err.Error(), dir) {
+		t.Fatal("任务列表返回内部文件错误")
 	}
 }
