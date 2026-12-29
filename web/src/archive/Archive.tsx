@@ -264,7 +264,7 @@ export function Archive({ token, expire, openTask }: ArchiveProps) {
       {!status && !error && <p role="status">正在核对本机权限…</p>}
       {status && manage && (
         <Grants
-          key={version}
+          key={"grants-" + version}
           token={token}
           expire={expire}
           status={status}
@@ -273,7 +273,7 @@ export function Archive({ token, expire, openTask }: ArchiveProps) {
       )}
       {status && (
         <ArchiveList
-          key={version}
+          key={"list-" + version}
           token={token}
           expire={expire}
           openTask={openTask}

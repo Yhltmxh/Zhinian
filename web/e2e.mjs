@@ -457,11 +457,29 @@ try {
     .locator("article")
     .getByText(example.title, { exact: true })
     .waitFor();
+  stage = "权限面板收起、重开和刷新后不残留旧许可";
+  const grants = restart.getByRole("region", { name: "本机权限" });
   await button(restart, "管理本机权限").click();
+  await grants.waitFor();
+  await button(restart, "收起本机权限").click();
+  assert.equal(await grants.count(), 0);
+  await button(restart, "管理本机权限").click();
+  await button(restart, "刷新归档").click();
+  await grants.waitFor();
+  await restart.locator("article").waitFor();
+  assert.equal(await grants.count(), 1);
+  stage = "另一页面撤销阅读后清除旧原话和旧许可";
   await restart.getByRole("button", { name: /撤销本机阅读/ }).click();
   await button(restart, "确认撤销").click();
   await button(restart, "允许阅读此会话").waitFor();
   assert.equal(await restart.locator("article").count(), 0);
+  assert.equal(await grants.count(), 0);
+  await button(restart, "管理本机权限").click();
+  await grants.waitFor();
+  assert.equal(
+    await grants.getByRole("button", { name: /撤销本机阅读/ }).count(),
+    0,
+  );
   await observer.bringToFront();
   await allowRead.waitFor();
   assert.equal(await original.count(), 0);
