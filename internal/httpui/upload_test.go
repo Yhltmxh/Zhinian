@@ -34,6 +34,16 @@ func uploadRequest(token, id string) *http.Request {
 	return r
 }
 
+func TestRevokeBeforePreviewDelivery(t *testing.T) {
+	s, token := taskServer(t, t.TempDir())
+	defer s.App.Stop()
+	grant := permission(t, s, token)
+	revokeOnCheck(t, s, token, grant, 2)
+	if w := serve(s, uploadRequest(token, grant)); w.Code != 410 || w.Body.String() != `{"error":"expired"}` {
+		t.Fatal("上传结束后撤权仍交付清单", w.Code)
+	}
+}
+
 func TestUploadAPI(t *testing.T) {
 	t.Setenv("LOCALAPPDATA", t.TempDir())
 	s, token := taskServer(t, t.TempDir())

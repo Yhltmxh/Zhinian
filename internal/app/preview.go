@@ -131,6 +131,11 @@ type PermissionView struct {
 func (a *App) Permissions() (PermissionView, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	return a.permissionsLocked()
+}
+
+// 由查询与交付复核共用。持 a.mu 才能让内存预检与许可清单对应。
+func (a *App) permissionsLocked() (PermissionView, error) {
 	s, err := a.policy.Status()
 	if err != nil {
 		return PermissionView{}, permissionError(err)

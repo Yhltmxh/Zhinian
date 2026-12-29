@@ -1,6 +1,7 @@
 package httpui
 
 import (
+	"encoding/json/v2"
 	"io"
 	"net/http"
 	"strconv"
@@ -34,12 +35,7 @@ func (s *Server) archive(w http.ResponseWriter, r *http.Request) {
 			fail(w, 404, "missing")
 			return
 		}
-		// 从磁盘重建清单可能跨过当前页面的配对期限。
-		if !s.authenticated(r) {
-			fail(w, 401, "session_expired")
-			return
-		}
-		businessReply(w, 200, result, err)
+		s.sendReading(w, r, result, err)
 		return
 	}
 	switch path {
@@ -58,14 +54,14 @@ func (s *Server) archive(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		p, err := s.App.UploadPreview(ctx, ticket)
-		s.sendPreview(w, r, p, err)
+		s.sendReading(w, r, p, err)
 	case "/api/imports/examples":
 		var cmd app.Decision
 		if !s.command(w, r, &cmd) {
 			return
 		}
 		p, err := s.App.PreviewExamples(ctx, cmd)
-		s.sendPreview(w, r, p, err)
+		s.sendReading(w, r, p, err)
 	case "/api/imports":
 		var cmd app.ImportCommand
 		if !s.command(w, r, &cmd) {
@@ -86,11 +82,7 @@ func (s *Server) archive(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		result, err := s.App.ScanDirectory(ctx, cmd)
-		if !s.authenticated(r) {
-			fail(w, 401, "session_expired")
-			return
-		}
-		businessReply(w, 200, result, err)
+		s.sendReading(w, r, result, err)
 	case "/api/permissions/read":
 		var cmd app.ReadCommand
 		if !s.command(w, r, &cmd) {
@@ -133,14 +125,31 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 	}
 	ticket := app.UploadTicket{Grant: grant, Collection: collection}
 	p, err := s.App.InspectUpload(r.Context(), ticket, uploadBody{Reader: r.Body, transport: http.NewResponseController(w)})
-	s.sendPreview(w, r, p, err)
+	s.sendReading(w, r, p, err)
 }
 
-// 传输与解析可能跨过配对有效期。过期连接不能获得预检标题、项目和选项。
-func (s *Server) sendPreview(w http.ResponseWriter, r *http.Request, p app.Preview, err error) {
-	if !s.authenticated(r) {
+// 预检标题、目录、原文和许可清单都可能在重建或编码时失效。先完成耗时工作，
+// 再确认会话和业务范围。撤权先于移交则丢弃全部内容，移交后慢连接不阻塞撤权。
+func (s *Server) sendReading(w http.ResponseWriter, r *http.Request, value any, err error) {
+	var data []byte
+	if err == nil {
+		data, err = json.Marshal(value)
+	}
+	end, ok := s.session(r)
+	if !ok {
 		fail(w, 401, "session_expired")
 		return
 	}
-	businessReply(w, 200, p, err)
+	if err == nil {
+		err = s.App.ConfirmDelivery(r.Context(), value)
+	}
+	if !time.Now().Before(end) {
+		fail(w, 401, "session_expired")
+		return
+	}
+	if err != nil {
+		businessReply(w, 200, nil, err)
+		return
+	}
+	writeReply(w, 200, data)
 }

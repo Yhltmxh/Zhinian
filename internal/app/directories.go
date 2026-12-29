@@ -62,6 +62,9 @@ type ScanCommand struct {
 
 // DirectoryView 限定本次查询的作用域，不提供内部版本摘要或路径访问入口。
 type DirectoryView struct {
+	// 扫描结束至传输接管期间还要复核目录身份和策略修订。
+	head policy.Head
+	kind string
 	// View 提供当前文件、状态以及可选的磁盘原文。
 	library.View
 	// ID 与请求的目录选择号对应。
@@ -198,7 +201,7 @@ func (a *App) ScanDirectory(ctx context.Context, c ScanCommand) (DirectoryView, 
 	if err != nil {
 		return DirectoryView{}, directoryError(err)
 	}
-	out := DirectoryView{View: view, ID: c.ID, Grant: c.Grant}
+	out := DirectoryView{head: status.Head, kind: c.Kind, View: view, ID: c.ID, Grant: c.Grant}
 	if scope != "" {
 		out.OriginalID = a.linkOriginal(scan, status, scope)
 	}

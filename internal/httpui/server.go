@@ -76,11 +76,17 @@ func (s *Server) issue(browser bool) error {
 }
 
 func (s *Server) authenticated(r *http.Request) bool {
+	_, ok := s.session(r)
+	return ok
+}
+
+// session 同时给出这张票据的失效时点，方便在等待授权复核时跟踪到期。
+func (s *Server) session(r *http.Request) (time.Time, bool) {
 	token := r.Header.Get("X-Zhinian-Session")
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	end, ok := s.sessions[token]
-	return ok && single(r, "X-Zhinian-Session", token) && s.now().Before(end)
+	return end, ok && single(r, "X-Zhinian-Session", token) && s.now().Before(end)
 }
 
 // exchange 在同一临界区消费票据并签发会话，避免两个页面同时兑付。
@@ -116,10 +122,15 @@ func reply(w http.ResponseWriter, status int, value any) {
 		http.Error(w, "response_error", 500)
 		return
 	}
+	writeReply(w, status, data)
+}
+
+// writeReply 只接收已编码且获准移交的响应，写连接时不再占用业务锁。
+func writeReply(w http.ResponseWriter, status int, data []byte) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	// 对端已断开时不能据此重做业务动作。
-	if _, err = w.Write(data); err != nil {
+	if _, err := w.Write(data); err != nil {
 		return
 	}
 }

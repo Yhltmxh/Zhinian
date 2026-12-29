@@ -47,6 +47,8 @@ type ArchiveRow struct {
 
 // Catalog 按最近签收顺序列出原文版本，原样重导不重复展示。
 type Catalog struct {
+	// 只供传输层交付前复核，不能从客户端回传取得。
+	head policy.Head
 	// Rows 为受读权约束的列表。
 	Rows []ArchiveRow `json:"rows"`
 	// Isolated 是无法核实签收或进度的任务数，不能推断其中有几条会话。
@@ -54,6 +56,7 @@ type Catalog struct {
 }
 
 type archiveEntry struct {
+	head   policy.Head
 	ref    archive.Ref
 	row    ArchiveRow
 	reused bool
@@ -109,7 +112,7 @@ func (a *App) archiveIndex(ctx context.Context) (map[string]archiveEntry, int, e
 				}
 			}
 			row := ArchiveRow{ID: key, JobID: id, Number: i + 1, Submitted: r.Created, State: "locked"}
-			entries[key] = archiveEntry{ref: ref, row: row, reused: reused}
+			entries[key] = archiveEntry{head: head, ref: ref, row: row, reused: reused}
 		}
 	}
 	return entries, isolated, nil
@@ -126,7 +129,7 @@ func (a *App) Archives(ctx context.Context) (Catalog, error) {
 	if err != nil {
 		return Catalog{}, err
 	}
-	result := Catalog{Isolated: count}
+	result := Catalog{head: before.Head, Isolated: count}
 	readable := make(map[archive.Ref]string)
 	descriptions := make(map[string]archive.Description)
 	for _, e := range index {
@@ -207,6 +210,8 @@ func (a *App) AllowRead(ctx context.Context, c ReadCommand) (policy.Receipt, err
 
 // ArchiveDetail 把获准的原始证据与请求中的选择编号一并交回，供页面核对响应归属。
 type ArchiveDetail struct {
+	// 与定位到此版本时的权限快照绑定。
+	head policy.Head
 	// ID 对应本机清单的这一项，不能用显示标题替代。
 	ID string `json:"id"`
 	// Original 是核实当前阅读许可后取得的版本和消息。
@@ -230,5 +235,5 @@ func (a *App) Original(ctx context.Context, id string) (ArchiveDetail, error) {
 	if err != nil {
 		return ArchiveDetail{}, permissionError(err)
 	}
-	return ArchiveDetail{ID: id, Original: detail}, nil
+	return ArchiveDetail{head: e.head, ID: id, Original: detail}, nil
 }

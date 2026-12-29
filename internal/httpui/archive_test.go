@@ -50,6 +50,22 @@ func basis(t *testing.T, s *Server, token, key string) app.Decision {
 	return app.Decision{ExpectedIdentity: status.Head.Identity, ExpectedRevision: status.Head.Revision, RequestKey: strings.Repeat(key, 32)}
 }
 
+// 在业务读取完成后的会话复核点撤权，覆盖查出结果和响应移交之间的窗口。
+func revokeOnCheck(t *testing.T, s *Server, token, grant string, nth int) app.RevokeCommand {
+	t.Helper()
+	revoke := app.RevokeCommand{Decision: basis(t, s, token, "a"), Grant: grant}
+	s.now = func() time.Time {
+		nth--
+		if nth == 0 {
+			if _, err := s.App.Revoke(t.Context(), revoke); err != nil {
+				t.Fatal("未在交付前成功撤销", err)
+			}
+		}
+		return time.Now()
+	}
+	return revoke
+}
+
 func TestPairedArchiveFlow(t *testing.T) {
 	t.Setenv("LOCALAPPDATA", t.TempDir())
 	synctest.Test(t, func(t *testing.T) {
@@ -96,7 +112,11 @@ func TestPairedArchiveFlow(t *testing.T) {
 			t.Fatal("未返回原话或定位")
 		}
 		archiveAPI(t, s, token, "jobs/"+j.ID+"/resume", app.ResumeCommand{RequestKey: strings.Repeat("5", 32), ExpectedRevision: j.Revision}, 409, nil)
-		revoke := app.RevokeCommand{Decision: basis(t, s, token, "4"), Grant: receipt.ID}
+		revoke := revokeOnCheck(t, s, token, receipt.ID, 2)
+		if raw := archiveAPI(t, s, token, path, nil, 403, nil); raw != `{"error":"denied"}` {
+			t.Fatal("查得原话后撤权仍交付")
+		}
+		s.now = time.Now
 		archiveAPI(t, s, token, "permissions/revoke", revoke, 200, nil)
 		if raw := archiveAPI(t, s, token, path, nil, 403, nil); raw != `{"error":"denied"}` {
 			t.Fatal("拒绝时混入业务字段")

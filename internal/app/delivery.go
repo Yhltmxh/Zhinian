@@ -1,0 +1,64 @@
+package app
+
+import (
+	"context"
+	"slices"
+
+	"github.com/Yhltmxh/Zhinian/internal/policy"
+)
+
+// ConfirmDelivery 在慢读取或编码结束后，核对本次由业务入口产生的原始返回值。
+// 仅用于这些内容的最后移交，不能授权另一次读取。停服、修订变化或清单失效时
+// 调用方必须丢弃整份结果。成功即视为传输已接管，不持锁等待连接。
+func (a *App) ConfirmDelivery(ctx context.Context, result any) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.stopped {
+		return ErrStopped
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	// 长期读权只随策略身份或修订变化。临时清单还有到期、签收等独立失效条件。
+	var before policy.Head
+	switch v := result.(type) {
+	case Preview:
+		if _, err := a.selection(v.ID); err != nil {
+			return err
+		}
+		return ctx.Err()
+	case ArchiveDetail:
+		before = v.head
+	case Catalog:
+		before = v.head
+	case PermissionView:
+		// 接收到期和预检释放不会增加修订，仍须逐项核对。
+		current, err := a.permissionsLocked()
+		if err != nil {
+			return err
+		}
+		if v.Head != current.Head || !slices.Equal(v.Grants, current.Grants) || !slices.Equal(v.Previews, current.Previews) {
+			return ErrDenied
+		}
+		return ctx.Err()
+	case Locations:
+		before = v.Head
+	case DirectoryView:
+		d, _ := a.location(v.kind, v.head.Identity)
+		if d.ID == "" || d.ID != v.ID {
+			return ErrDirectory
+		}
+		before = v.head
+	default:
+		return ErrDenied
+	}
+	current, err := a.policy.Head()
+	if err != nil {
+		return permissionError(err)
+	}
+	if before != current {
+		return ErrDenied
+	}
+	return ctx.Err()
+}

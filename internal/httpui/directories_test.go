@@ -78,6 +78,13 @@ func TestBrowseMountedDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	archiveAPI(t, s, token, "directories/scan", query, 409, nil)
-	archiveAPI(t, s, token, "permissions/revoke", app.RevokeCommand{Decision: basis(t, s, token, "2"), Grant: grant.ID}, 200, nil)
+	query.Selected = ""
+	archiveAPI(t, s, token, "directories/scan", query, 200, &listed)
+	query.Selected = listed.Notes[0].ID
+	revokeOnCheck(t, s, token, grant.ID, 3)
+	if response := archiveAPI(t, s, token, "directories/scan", query, 403, nil); response != `{"error":"denied"}` {
+		t.Fatal("扫描完成后撤权仍返回磁盘内容")
+	}
+	s.now = time.Now
 	archiveAPI(t, s, token, "directories/scan", query, 403, nil)
 }
