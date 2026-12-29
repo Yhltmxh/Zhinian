@@ -1,0 +1,95 @@
+package chatgpt
+
+import (
+	_ "embed"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/Yhltmxh/Zhinian/internal/archive"
+)
+
+// 人工编排的字段组合，不是对真实账号格式的兼容承诺。
+//
+//go:embed testdata/linear.json
+var linear string
+
+func alter(t *testing.T, old, replacement string) string {
+	t.Helper()
+	if !strings.Contains(linear, old) {
+		t.Fatal("合成夹具缺字段")
+	}
+	return strings.Replace(linear, old, replacement, 1)
+}
+
+func TestTextConversation(t *testing.T) {
+	in, why := decode([]byte(linear), "set-2", "条目 2 · 会话 3")
+	want := archive.Input{Source: "chatgpt", Collection: "set-2", Key: "conversation-1", Location: "条目 2 · 会话 3", Title: "合成对话 · 复查计划", Created: "2024-01-01T00:00:00.123456Z", ProjectKey: "p-1", ProjectName: "演练", Messages: []archive.Message{
+		{Position: 1, Key: "m1", Role: "user", Text: "  保留这些空格。\n\n"},
+		{Position: 2, Key: "m2", Parent: "m1", Role: "assistant", At: "2024-01-01T09:00:00+08:00", Text: "    return 1\n"},
+	}}
+	if why != complete || !reflect.DeepEqual(in, want) {
+		t.Fatalf("未按父子关系还原角色、时间、原话和项目，分类 %d", why)
+	}
+	for _, change := range [][2]string{
+		{`"role": "user"`, `"role": "tool"`},
+		{`"project_name": "演练"`, `"gizmo_id": "猜测"`},
+		{`"conversation_id": "conversation-1",`, ""},
+		{`"create_time": null`, `"create_time": -0.000000001`},
+	} {
+		changed, why := decode([]byte(alter(t, change[0], change[1])), "set-2", want.Location)
+		if why != complete {
+			t.Fatal("可辨认的备用字段失效")
+		}
+		switch change[1] {
+		case `"role": "tool"`:
+			if changed.Messages[0].Role != "unknown" {
+				t.Fatal("猜测角色")
+			}
+		case `"gizmo_id": "猜测"`:
+			if changed.ProjectKey != "" || changed.ProjectName != "" {
+				t.Fatal("凭名称或工具猜测项目")
+			}
+		case "":
+			if !reflect.DeepEqual(in, changed) {
+				t.Fatal("同一会话的可用键被忽略")
+			}
+		default:
+			if changed.Messages[0].At != "1969-12-31T23:59:59.999999999Z" {
+				t.Fatal("丢失时刻精度")
+			}
+		}
+	}
+}
+
+func TestUnclearConversation(t *testing.T) {
+	for _, tc := range []struct {
+		old, new string
+		reason   issue
+	}{
+		{`"conversation_id": "conversation-1"`, `"conversation_id":"different"`, invalid},
+		{`"children": ["b"]`, `"children": ["missing"]`, unmatched},
+		{`"id": "m2"`, `"id": "m1"`, invalid},
+		{`"current_node": "b"`, `"current_node":"a"`, unmatched},
+		{`"id": "m2"`, `"id": null`, unmatched},
+		{`"attachments": []`, `"attachments":[{"id":"image"}]`, unsupported},
+		{`"content_type": "code"`, `"content_type":"image"`, unsupported},
+		{`"parts": [`, `"parts": [{"type":"asset"},`, unsupported},
+		{`"text": "    return 1\n"`, `"text": ""`, invalid},
+		{"1704067200.123456", "1704067200.1234567891", invalid},
+		{"1704067200.123456", "1e1000", invalid},
+		{"1704067200.123456", `"2025-02-29T10:00:00Z"`, invalid},
+		{`"extra":`, `"title": null,"extra":`, invalid},
+		{`"title":`, `"missing":`, invalid},
+	} {
+		in, why := decode([]byte(alter(t, tc.old, tc.new)), "set-1", "位置")
+		if why != tc.reason || !reflect.DeepEqual(in, archive.Input{}) {
+			t.Errorf("未隔离 %s，分类 %d", tc.old, why)
+		}
+	}
+	for _, other := range []string{`{"id":1,"title":"无关"}`, `[]`, `{"profile":true}`, `"text"`} {
+		if _, why := decode([]byte(other), "set-1", "位置"); why != unknown {
+			t.Error("混入其他结构")
+		}
+	}
+}
