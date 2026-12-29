@@ -75,6 +75,15 @@ export type Row = {
     }
 );
 
+/** 详情和同会话版本选择器只能接收已获准且核实的清单项。 */
+export type Readable = Extract<
+  Row,
+  {
+    /** 只有该状态具备原文编号和已核实的阅读许可。 */
+    state: "available";
+  }
+>;
+
 /** 归档按签收信息重建，无法核对的任务单列。 */
 export interface Catalog {
   /** 同一版本只出现一次。 */

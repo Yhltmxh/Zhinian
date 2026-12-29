@@ -1,5 +1,9 @@
 /** 从独立可执行文件验证浏览器交互。只输出失败环节，不保存票据和正文。 */
-import { syntheticZip, singleExport } from "./export-fixture.mjs";
+import {
+  syntheticZip,
+  singleExport,
+  extendedExport,
+} from "./export-fixture.mjs";
 import { chromium } from "playwright";
 import { spawn, execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -452,7 +456,12 @@ try {
       .count(),
     0,
   );
-  const relative = await original.locator("code").first().textContent();
+  const sourceFile = original
+    .locator("details")
+    .filter({ hasText: "来源与阅读版位置" })
+    .locator("code")
+    .first();
+  const relative = await sourceFile.textContent();
   assert.match(relative, /^example\/C[0-9a-f]{64}\/对话\.md$/u);
   const file = join(root, "sources", relative);
   const before = await readFile(file, "utf8");
@@ -470,7 +479,7 @@ try {
     ),
   );
   await original.getByText("来源与阅读版位置", { exact: true }).click();
-  await original.locator("code").first().waitFor();
+  await sourceFile.waitFor();
   assert.ok(
     await observer.evaluate(
       () => document.documentElement.scrollWidth <= innerWidth,
@@ -730,6 +739,105 @@ try {
   await original.getByText("查看 1 处缺口").click();
   await original.getByText("choices", { exact: true }).waitFor();
   assert.equal(uploadCount.length, 3);
+  stage = "增量与修订另存，逐版授权并定位改变的原话";
+  const previousFiles = await originals();
+  const primary = afterUpload.find((name) => !files.includes(name));
+  await appendFile(join(root, "sources", primary), "\n我的合成批注\n");
+  const saveExport = async (buffer, known) => {
+    await goTo(observer, "数据源");
+    await input.setInputFiles({
+      name: "version.json",
+      mimeType: "application/json",
+      buffer,
+    });
+    await collection.fill("8");
+    await inspectFile.click();
+    await observer
+      .getByText((known ? "1" : "0") + " 条已归档", { exact: true })
+      .waitFor();
+    await choice.check();
+    await save.click();
+    await button(observer, "查看归档任务").click();
+    await stateOf(observer, known ? "已复用原文" : "已归档").waitFor();
+    await goTo(observer, "归档");
+    if (!known) {
+      assert.equal(await original.count(), 0);
+      await allowRead.click();
+    }
+    await original.getByText("合成对话 · 复查计划", { exact: true }).waitFor();
+  };
+  await saveExport(extendedExport("合成追加决定"), false);
+  const versions = observer.getByRole("combobox", { name: "切换原文版本" });
+  await versions.waitFor();
+  assert.equal(await versions.locator("option").count(), 2);
+  const appendID = await versions.inputValue();
+  await original.getByText("新增", { exact: true }).waitFor();
+  const evidenceOfLast = async () => {
+    const last = original.locator(".message").nth(2);
+    await button(observer, "跳到第 3 条消息").click();
+    assert.ok(await last.evaluate((el) => el === document.activeElement));
+    await last.getByText("消息定位", { exact: true }).click();
+    const codes = await last.locator("code").allTextContents();
+    assert.equal(codes[0], "m3");
+    assert.match(codes.at(-1), /^[a-f0-9]{64}$/u);
+    return codes.at(-1);
+  };
+  const appendStamp = await evidenceOfLast();
+  assert.equal((await branchTexts.allTextContents()).at(-1), "合成追加决定");
+  const firstID = await versions
+    .locator("option")
+    .filter({ hasText: "首份" })
+    .getAttribute("value");
+  assert.ok(firstID && firstID !== appendID);
+  await versions.focus();
+  await versions.selectOption(firstID);
+  await original.locator(".message").nth(1).waitFor();
+  assert.deepEqual(await branchTexts.allTextContents(), [
+    "  保留这些空格。\n\n",
+    "    return 1\n",
+  ]);
+  assert.ok(await versions.evaluate((el) => el === document.activeElement));
+  await saveExport(extendedExport("修订后的决定"), false);
+  await original.getByText("修订", { exact: true }).waitFor();
+  await original.getByText(/先后待核对/).waitFor();
+  assert.equal(await versions.locator("option").count(), 3);
+  const editID = await versions.inputValue();
+  assert.notEqual(appendStamp, await evidenceOfLast());
+  assert.ok(
+    await observer.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  );
+  await observer.setViewportSize({ width: 1180, height: 880 });
+  await button(observer, "查看比照版本").click();
+  await original.getByText("合成追加决定", { exact: true }).waitFor();
+  assert.equal(await versions.inputValue(), appendID);
+  await versions.selectOption(editID);
+  await original.getByText("修订后的决定", { exact: true }).waitFor();
+  assert.equal(
+    await original.getByText("合成追加决定", { exact: true }).count(),
+    0,
+  );
+  stage = "旧包晚到不会把已存修订替换掉";
+  await saveExport(singleExport(), true);
+  await original.getByText("修订后的决定", { exact: true }).waitFor();
+  assert.equal(await versions.inputValue(), editID);
+  const withEdits = await originals();
+  assert.equal(withEdits.length, previousFiles.length + 2);
+  assert.ok(
+    (await readFile(join(root, "sources", primary), "utf8")).endsWith(
+      "我的合成批注\n",
+    ),
+  );
+  for (const path of withEdits.filter(
+    (name) => !previousFiles.includes(name),
+  )) {
+    const body = await readFile(join(root, "sources", path), "utf8");
+    assert.match(body, /合成追加决定|修订后的决定/);
+    assert.doesNotMatch(body, /保留这些空格|return 1|我的合成批注/);
+  }
+  assert.equal(uploadCount.length, 6);
+  console.log("跨版本定位、消息修订、旧包回导和首版人工批注保护通过");
   stage = "另一页已撤销接收时迟到的许可响应不能触发上传";
   await goTo(observer, "数据源");
   await input.setInputFiles({
@@ -775,7 +883,7 @@ try {
     release.resolve();
   }
   await observer.getByRole("alert").first().waitFor();
-  assert.equal(uploadCount.length, 3);
+  assert.equal(uploadCount.length, 6);
   await observer.getByText(/许可已变化/).waitFor();
   await observer.unroute("**/api/permissions", delay);
   await goTo(restart, "任务");
@@ -819,7 +927,7 @@ try {
   );
   await observer.getByRole("button", { name: /查回预检 · 集合 22/ }).click();
   await observer.getByText("0 条已归档", { exact: true }).waitFor();
-  assert.equal(uploadCount.length, 6);
+  assert.equal(uploadCount.length, 9);
   observer.off("request", captureUpload);
   console.log("合成 ZIP 一次上传、查回预检、选择、阅读和 JSON 重导通过");
   await observer.close();

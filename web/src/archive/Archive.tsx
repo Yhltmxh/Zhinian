@@ -5,7 +5,12 @@ import { useDecision } from "../LocalDecisions.tsx";
 import { useAction } from "../action.ts";
 import { receipt, type Permissions } from "../permissions.ts";
 import { usePermissions } from "../usePermissions.ts";
-import { catalog, type Catalog } from "./records.ts";
+import {
+  catalog,
+  sameConversation,
+  type Catalog,
+  type Readable,
+} from "./records.ts";
 import { Reader } from "./Reader.tsx";
 import { Grants } from "./Grants.tsx";
 
@@ -38,6 +43,60 @@ const date = new Intl.DateTimeFormat("zh-CN", {
   minute: "2-digit",
   hour12: false,
 });
+
+const versionLabel = {
+  initial: "首份",
+  append: "追加",
+  parallel: "并列",
+};
+
+/** 切换控件不随详情重新挂载，键盘焦点在版本选择器上保留。 */
+interface VersionProps {
+  /** 仅包含本次权限核实有效的版本。 */
+  variants: Readable[];
+  /** 正在查看的清单行。 */
+  current: Readable;
+  /** 只改变选择，不授予读权。 */
+  select: (id: string) => void;
+}
+
+function Versions({ variants, current, select }: VersionProps) {
+  const picker = useRef<HTMLSelectElement>(null);
+  if (variants.length < 2) return null;
+  const basis = variants.find((v) => v.id === current.comparedTo);
+  return (
+    <div className="version-choice row spread">
+      <label>
+        同会话 · {variants.length} 份可读
+        <select
+          ref={picker}
+          aria-label="切换原文版本"
+          value={current.id}
+          onChange={(e) => select(e.currentTarget.value)}
+        >
+          {variants.map((v, i) => (
+            <option key={v.id} value={v.id}>
+              {i + 1}. {versionLabel[v.relation]} · {v.messages} 条 · #
+              {v.ref.version.slice(0, 8)}
+              {basis?.id === v.id ? "（比照）" : ""}
+            </option>
+          ))}
+        </select>
+      </label>
+      {basis && (
+        <button
+          className="quiet"
+          onClick={() => {
+            select(basis.id);
+            picker.current?.focus();
+          }}
+        >
+          查看比照版本
+        </button>
+      )}
+    </div>
+  );
+}
 
 function ArchiveList({
   token,
@@ -81,6 +140,13 @@ function ArchiveList({
   const current = selected
     ? list.rows.find((r) => r.id === selected)
     : list.rows[0];
+  const variants =
+    current?.state === "available"
+      ? list.rows.filter(
+          (r): r is Readable =>
+            r.state === "available" && sameConversation(current.ref, r.ref),
+        )
+      : [];
   function allow(id: string) {
     const cmd = { ...decide(status.head, "read", id), selected: [id] };
     select(id);
@@ -111,7 +177,7 @@ function ArchiveList({
         <div className="task-grid archive-grid">
           <section className="panel task-list" aria-label="归档列表">
             <h2>
-              会话 <small>{list.rows.length}</small>
+              原文版本 <small>{list.rows.length}</small>
             </h2>
             <ul>
               {list.rows.map((row) => (
@@ -130,7 +196,11 @@ function ArchiveList({
                         : "所选会话 " + row.number}
                     </strong>
                     <span className="row spread">
-                      <small>{date.format(new Date(row.submitted))}</small>
+                      <small>
+                        {date.format(new Date(row.submitted))}
+                        {row.state === "available" &&
+                          " · " + versionLabel[row.relation]}
+                      </small>
                       {row.state === "available" ? (
                         <span className="tag">{row.messages} 条消息</span>
                       ) : (
@@ -157,12 +227,19 @@ function ArchiveList({
               tabIndex={-1}
             >
               {current.state === "available" ? (
-                <Reader
-                  key={current.id}
-                  token={token}
-                  selected={current}
-                  failed={failed}
-                />
+                <>
+                  <Versions
+                    current={current}
+                    variants={variants}
+                    select={select}
+                  />
+                  <Reader
+                    key={current.id}
+                    token={token}
+                    selected={current}
+                    failed={failed}
+                  />
+                </>
               ) : current.state === "locked" ? (
                 <div className="locked">
                   <span className="tag">已归档</span>
@@ -236,7 +313,9 @@ export function Archive({ token, expire, openTask }: ArchiveProps) {
           <h1 ref={heading} tabIndex={-1}>
             归档
           </h1>
-          <p>按任务查看会话。阅读原话需单独授权。</p>
+          <p>
+            按签收时间排列。每份原文单独授权，可在同一会话的可读版本间切换。
+          </p>
         </div>
         <div className="row">
           <button

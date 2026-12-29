@@ -62,3 +62,21 @@ export function syntheticZip() {
 export function singleExport() {
   return Buffer.from(JSON.stringify(conversation));
 }
+
+/** 沿用同一会话与消息键，传入不同文字可分别核对追加和修订。 */
+export function extendedExport(text) {
+  const data = structuredClone(conversation);
+  data.mapping.b.children = ["c"];
+  data.mapping.c = {
+    id: "c",
+    parent: "b",
+    children: [],
+    message: {
+      id: "m3",
+      author: { role: "user" },
+      content: { content_type: "text", parts: [text] },
+    },
+  };
+  data.current_node = "c";
+  return Buffer.from(JSON.stringify(data));
+}

@@ -2,19 +2,33 @@
 import { useEffect, useState } from "react";
 import { sourceLabel } from "../permissions.ts";
 import { request } from "../api.ts";
-import { leaves, original, pathTo, type Row } from "./records.ts";
+import { leaves, original, pathTo, type Readable } from "./records.ts";
 
 /** 一次查询只对应一项，调用者在切换版本和权限时重新挂载。 */
 interface ReaderProps {
   /** 已配对的当前页面会话。 */
   token: string;
   /** 当前清单上用户选中的一项。 */
-  selected: Row;
+  selected: Readable;
   /** 读取失败时清除本页的受限内容。 */
   failed: (error: unknown) => void;
 }
 
 const roleName = { user: "用户", assistant: "助手", unknown: "未知角色" };
+
+const labels = {
+  original: "",
+  same: "",
+  added: "新增",
+  moved: "上文有变",
+  revised: "修订",
+};
+
+function locate(position: number) {
+  const target = document.getElementById("evidence-" + position);
+  target?.focus({ preventScroll: true });
+  target?.scrollIntoView({ block: "center" });
+}
 
 /** 原话按纯文本展示，路径和来源键不转为链接。 */
 export function Reader({ token, selected, failed }: ReaderProps) {
@@ -35,7 +49,7 @@ export function Reader({ token, selected, failed }: ReaderProps) {
     return () => active.abort();
   }, [token, selected, failed]);
   if (!detail) return <p role="status">正在读取原文…</p>;
-  const { input } = detail;
+  const { input, marks, relation } = detail;
   const { branch, messages } = input;
   const ends = branch ? leaves(messages) : [];
   const tip =
@@ -44,10 +58,16 @@ export function Reader({ token, selected, failed }: ReaderProps) {
     (ends.length === 1 ? ends[0]?.key : "") ||
     "";
   const visible = branch ? pathTo(messages, tip) : messages;
+  const changes = visible.filter((m) => {
+    const mark = marks[m.position - 1];
+    return mark && labels[mark.change];
+  });
+  const first = changes[0];
   return (
     <article className="original">
       <div className="row spread">
         <span className="tag">归档原文</span>
+        <small>#{detail.ref.version.slice(0, 8)}</small>
         <small>
           {input.location} · {input.messages.length} 条消息
         </small>
@@ -120,23 +140,90 @@ export function Reader({ token, selected, failed }: ReaderProps) {
           )}
         </div>
       )}
-      {visible.map((m) => (
-        <section key={m.key} className="message">
-          <div className="row">
-            <h3 className={m.role}>{roleName[m.role]}</h3>
-            <small>第 {m.position} 条</small>
-            {m.at ? (
-              <time dateTime={m.at}>{m.at}</time>
+      {relation !== "initial" && (
+        <div className="version-summary">
+          <strong>
+            {relation === "append" ? "追加记录" : "并列版本 · 先后待核对"}
+          </strong>
+          <small>
+            {!visible.length
+              ? "选择分支后可查看这条路径的变化。"
+              : (branch ? "当前路径" : "本版") +
+                "有 " +
+                changes.length +
+                " 条消息变化。"}
+            {!selected.comparedTo && "比照版本当前不可读。"}
+            {relation === "parallel" && "缺少的消息不代表已删除。"}
+          </small>
+          {first &&
+            (changes.length === 1 ? (
+              <button className="quiet" onClick={() => locate(first.position)}>
+                跳到第 {first.position} 条消息
+              </button>
             ) : (
-              <small>时间未提供</small>
-            )}
-          </div>
-          <p className="plain">{m.text}</p>
-        </section>
-      ))}
+              <select
+                aria-label="定位原话变化"
+                value=""
+                onChange={(event) => locate(Number(event.currentTarget.value))}
+              >
+                <option value="" disabled>
+                  定位变化
+                </option>
+                {changes.map((m) => (
+                  <option value={m.position} key={m.key}>
+                    第 {m.position} 条 · {roleName[m.role]}
+                  </option>
+                ))}
+              </select>
+            ))}
+        </div>
+      )}
+      {visible.map((m) => {
+        const mark = marks[m.position - 1];
+        if (!mark) return null;
+        const label = labels[mark.change];
+        return (
+          <section
+            key={m.key}
+            className="message"
+            tabIndex={-1}
+            id={"evidence-" + m.position}
+            aria-label={"第 " + m.position + " 条消息"}
+          >
+            <div className="row">
+              <h3 className={m.role}>{roleName[m.role]}</h3>
+              <small>第 {m.position} 条</small>
+              {label && <span className="tag">{label}</span>}
+              {m.at ? (
+                <time dateTime={m.at}>{m.at}</time>
+              ) : (
+                <small>时间未提供</small>
+              )}
+            </div>
+            <p className="plain">{m.text}</p>
+            <details className="message-proof">
+              <summary>消息定位</summary>
+              <p>来源消息键</p>
+              <code>
+                <bdi>{m.key}</bdi>
+              </code>
+              {m.parent && (
+                <>
+                  <p>上文消息键</p>
+                  <code>
+                    <bdi>{m.parent}</bdi>
+                  </code>
+                </>
+              )}
+              <p>消息版本</p>
+              <code>{mark.version}</code>
+            </details>
+          </section>
+        );
+      })}
       <details>
         <summary>来源与阅读版位置</summary>
-        <p>数据目录下的 sources 资料库</p>
+        <p>资料库内的初始位置</p>
         <code>{detail.path}</code>
         <p>来源会话键</p>
         <code>{input.key}</code>
@@ -148,6 +235,9 @@ export function Reader({ token, selected, failed }: ReaderProps) {
         )}
         <p>原文版本</p>
         <code>{detail.ref.version}</code>
+        {input.source === "chatgpt" && (
+          <small>来源为手动导出，无法确认上游当前状态。</small>
+        )}
         <small>
           这里显示导入时的原话，之后写在 Markdown 中的批注只保留在文件里。
         </small>
