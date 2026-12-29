@@ -1,7 +1,7 @@
 /** 本地预检和永久保存范围必须对应。 */
 import assert from "node:assert/strict";
 import test from "node:test";
-import { preview, accepted } from "../src/sources/selection.ts";
+import { preview, accepted, exportPreview } from "../src/sources/selection.ts";
 
 const time = "2026-07-01T10:25:00Z";
 const option = { id: "a".repeat(64), title: "合成", messages: 1 };
@@ -98,4 +98,56 @@ test("预检和签收不能接受其他请求对应的同规模清单", async ()
     items: [{ outcome: "pending", reason: "" }],
   };
   await assert.rejects(accepted(j, cmd), /格式/);
+});
+
+test("导出清单核对许可、集合、位置、占用与互斥统计", async () => {
+  const ticket = { grant: sample.id, collection: 1 };
+  const entry = {
+    ...option,
+    location: "条目 1 · 会话 6",
+    project: "演练",
+    bytes: 876,
+    known: true,
+    created: "2025-11-01T08:00:00+08:00",
+  };
+  const report = {
+    ...sample,
+    collection: 1,
+    limit: 5242880,
+    unsupported: 1,
+    unmatched: 2,
+    unrecognized: 1,
+    ignored: 4,
+    options: [entry],
+  };
+
+  const result = exportPreview(report, ticket);
+  assert.equal(result.options[0].details.known, true);
+  assert.equal(result.options[0].details.project, entry.project);
+  assert.equal(result.report.ignored, 4);
+  assert.equal(result.report.isolated, 0);
+  const empty = { ...report, options: [], duplicates: 0, invalid: 0 };
+  assert.equal(exportPreview(empty, ticket).options.length, 0);
+  for (const change of [
+    { id: "G" + "b".repeat(64) },
+    { collection: 2 },
+    { limit: 0 },
+    { ignored: 1025 },
+    { isolated: -1 },
+    { duplicates: 998 },
+    { text: "hidden" },
+    ...[
+      { location: "" },
+      { project: " " },
+      { bytes: 0 },
+      { known: "yes" },
+      { created: "wrong" },
+      { body: "private" },
+    ].map((x) => ({ options: [{ ...entry, ...x }] })),
+  ])
+    assert.throws(
+      () => exportPreview({ ...report, ...change }, ticket),
+      /格式/,
+    );
+  await assert.rejects(preview(report, cmd), /格式/);
 });
