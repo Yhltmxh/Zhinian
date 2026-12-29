@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -68,7 +69,7 @@ func TestDataLease(t *testing.T) {
 	var outputs []*bufio.Scanner
 	for _, path := range []string{dir, alias} {
 		cmd := exec.CommandContext(ctx, exe, "-test.run=^TestDataLease$")
-		cmd.Env = append(os.Environ(), "ZHINIAN_TEST_LOCK="+path)
+		cmd.Env = []string{"ZHINIAN_TEST_LOCK=" + path}
 		input, err := cmd.StdinPipe()
 		if err != nil {
 			t.Fatal(err)
@@ -137,7 +138,7 @@ func TestDataRejectsRedirect(t *testing.T) {
 		t.Run(component, func(t *testing.T) {
 			dir := t.TempDir()
 			if component == "private" {
-				if err := os.Mkdir(filepath.Join(dir, "other"), 0700); err != nil {
+				if err := makePrivate(filepath.Join(dir, "other")); err != nil {
 					t.Fatal(err)
 				}
 				makeAlias(t, dir, component, "other")
@@ -180,6 +181,7 @@ func TestPrivateAccess(t *testing.T) {
 	if err := os.Chmod(path, 0755); err != nil {
 		t.Fatal(err)
 	}
+	checkUnchanged := recordPermissions(t, path)
 	before, err := os.Stat(path)
 	if err != nil {
 		t.Fatal(err)
@@ -192,12 +194,43 @@ func TestPrivateAccess(t *testing.T) {
 	if err != nil || !os.SameFile(before, after) || before.Mode() != after.Mode() {
 		t.Fatal("接管时修改了用户目录")
 	}
+	checkUnchanged()
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
 	release(t, own(t, dir))
-	fi, err := os.Stat(path)
-	if err != nil || !privateAccess(path, fi) {
-		t.Fatal("新建私有区未限制访问")
+	checkNewPermissions(t, path)
+}
+
+func TestDataPathThroughAlias(t *testing.T) {
+	root := t.TempDir()
+	target := filepath.Join(root, "real")
+	if err := os.Mkdir(target, 0700); err != nil {
+		t.Fatal(err)
+	}
+	makeAlias(t, root, "via", "real")
+	child := filepath.Join(root, "via", "new", "home")
+	got, err := dataPath(child)
+	if err != nil {
+		t.Fatal("无法经目录别名创建数据目录", err)
+	}
+	if !strings.EqualFold(got, filepath.Join(target, "new", "home")) {
+		t.Fatal("未返回目标卷上的实际目录")
+	}
+	release(t, own(t, child))
+}
+
+func TestDataRejectsParentStep(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "here"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "here") + string(os.PathSeparator) + ".." + string(os.PathSeparator) + "wrong"
+	if d, err := OpenData(path); err == nil {
+		release(t, d)
+		t.Fatal("接受了含父级跳转的歧义数据目录")
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "wrong")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("拒绝前误建了目录")
 	}
 }

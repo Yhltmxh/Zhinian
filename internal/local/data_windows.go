@@ -4,15 +4,16 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
 
 // 只在本机固定 NTFS 卷上启用持久状态，映射网络盘和 UNC 也不能当本地盘。
-func checkVolume(dir string) error {
+func checkLocation(dir string) error {
 	volume := filepath.VolumeName(dir)
-	if len(volume) != 2 || volume[1] != ':' {
+	if len(volume) != 2 || volume[1] != ':' || strings.Contains(dir[len(volume):], ":") {
 		return errUnsafe
 	}
 	name, err := windows.UTF16PtrFromString(volume + "\\")
@@ -22,14 +23,55 @@ func checkVolume(dir string) error {
 	if windows.GetDriveType(name) != windows.DRIVE_FIXED {
 		return errUnsafe
 	}
-	var fs [32]uint16
-	if err := windows.GetVolumeInformation(name, nil, 0, nil, nil, nil, &fs[0], uint32(len(fs))); err != nil {
-		return err
-	}
-	if windows.UTF16ToString(fs[:]) != "NTFS" {
-		return errUnsafe
-	}
 	return nil
+}
+
+// 跟随用户指定的数据根别名，以实际句柄所在卷和规范路径为准。
+func resolveDir(path string) (dir string, err error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer func() { err = errors.Join(err, f.Close()) }()
+	h := windows.Handle(f.Fd())
+	var fs [32]uint16
+	if err = windows.GetVolumeInformationByHandle(h, nil, 0, nil, nil, nil, &fs[0], uint32(len(fs))); err != nil {
+		return "", err
+	}
+	var final [32768]uint16
+	n, err := windows.GetFinalPathNameByHandle(h, &final[0], uint32(len(final)), 0)
+	if err != nil || n == 0 || n >= uint32(len(final)) {
+		return "", errors.Join(errUnsafe, err)
+	}
+	return fixedNTFS(windows.UTF16ToString(final[:n]), windows.UTF16ToString(fs[:]))
+}
+
+func fixedNTFS(final, fs string) (string, error) {
+	dir, ok := strings.CutPrefix(final, `\\?\`)
+	if !ok || fs != "NTFS" || !filepath.IsAbs(dir) || checkLocation(dir) != nil {
+		return "", errUnsafe
+	}
+	return dir, nil
+}
+
+func openDirectory(path string) (*os.File, error) {
+	name, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return nil, err
+	}
+	// 仅查询属性的句柄不能阻止改名。申请列目录权限并禁止共享删除，直至比完实际目录身份。
+	h, err := windows.CreateFile(name, windows.GENERIC_READ,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil, windows.OPEN_EXISTING,
+		windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if err != nil {
+		return nil, err
+	}
+	var info windows.ByHandleFileInformation
+	err = windows.GetFileInformationByHandle(h, &info)
+	if err != nil || info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+		return nil, errors.Join(errUnsafe, err, windows.CloseHandle(h))
+	}
+	return os.NewFile(uintptr(h), path), nil
 }
 
 // 创建时就隔离继承权限。只能使用当前用户独占的私有区，不能改写已有目录的 ACL。
@@ -59,12 +101,12 @@ func makePrivate(path string) error {
 	return windows.CreateDirectory(name, &attr)
 }
 
-func privateAccess(path string, fi os.FileInfo) bool {
+func privateAccess(f *os.File, _ os.FileInfo) bool {
 	expected, err := privateACL()
 	if err != nil {
 		return false
 	}
-	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
+	sd, err := windows.GetSecurityInfo(windows.Handle(f.Fd()), windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
 	if err != nil {
 		return false
 	}

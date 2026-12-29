@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // ErrInUse 表示已有进程持有同一目录，只能请求原进程打开页面。
@@ -20,7 +21,8 @@ type Data struct {
 	lock    *os.File
 }
 
-// OpenData 取得本地数据目录的独占使用权。允许指定根目录的别名，拒绝重定向私有区。
+// OpenData 独占本地数据目录，必要时创建目录。接受根目录别名，拒绝重定向私有区或含 .. 的路径。
+// 成功后由调用方 Close。失败可能保留空目录和锁文件，不能据文件存在推断实例存活。
 func OpenData(path string) (*Data, error) {
 	dir, err := dataPath(path)
 	if err != nil {
@@ -41,21 +43,47 @@ func dataPath(path string) (string, error) {
 	if path == "" {
 		return "", errUnsafe
 	}
+	// 先清理 .. 会改变别名后的实际父目录。拒绝歧义输入，不能在另一个同名目录落盘。
+	for _, part := range strings.FieldsFunc(path, func(r rune) bool { return r == '/' || r == '\\' }) {
+		if part == ".." {
+			return "", errUnsafe
+		}
+	}
 	dir, err := filepath.Abs(path)
 	if err != nil {
 		return "", err
 	}
-	if err := checkVolume(dir); err != nil {
+	if err := checkLocation(dir); err != nil {
 		return "", err
 	}
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return "", err
+	// 先核最近的现存目录，防止经联接在不支持的卷上创建子目录。
+	var missing []string
+	for {
+		_, err = os.Lstat(dir)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, os.ErrNotExist) || filepath.Dir(dir) == dir {
+			return "", err
+		}
+		missing = append(missing, filepath.Base(dir))
+		dir = filepath.Dir(dir)
 	}
-	dir, err = filepath.EvalSymlinks(dir)
+	dir, err = resolveDir(dir)
 	if err != nil {
 		return "", err
 	}
-	return dir, checkVolume(dir)
+	for i := len(missing) - 1; i >= 0; i-- {
+		dir = filepath.Join(dir, missing[i])
+		if err = os.Mkdir(dir, 0700); err != nil && !errors.Is(err, os.ErrExist) {
+			return "", err
+		}
+		dir, err = resolveDir(dir)
+		if err != nil {
+			return "", err
+		}
+	}
+	return dir, nil
 }
 
 func openPrivate(dir string, create bool) (*os.Root, error) {
@@ -65,18 +93,21 @@ func openPrivate(dir string, create bool) (*os.Root, error) {
 			return nil, err
 		}
 	}
-	fi, err := os.Lstat(path)
+	// 用同一打开句柄核所有者、权限和目录身份，避免延迟取文件 ID 时同名目录已被替换。
+	f, err := openDirectory(path)
 	if err != nil {
 		return nil, err
 	}
-	if !fi.IsDir() || !privateAccess(path, fi) {
-		return nil, errUnsafe
+	fi, err := f.Stat()
+	if err != nil || !fi.IsDir() || !privateAccess(f, fi) {
+		return nil, errors.Join(errUnsafe, err, f.Close())
 	}
 	root, err := os.OpenRoot(path)
 	if err != nil {
-		return nil, err
+		return nil, errors.Join(err, f.Close())
 	}
 	current, err := root.Stat(".")
+	err = errors.Join(err, f.Close())
 	if err != nil || !os.SameFile(fi, current) {
 		return nil, errors.Join(errUnsafe, err, root.Close())
 	}

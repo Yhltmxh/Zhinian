@@ -1,7 +1,13 @@
 package local
 
 import (
+	"errors"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
 	"testing"
 )
 
@@ -12,5 +18,105 @@ func makeAlias(t *testing.T, dir, name, target string) {
 	cmd.Dir = dir
 	if err := cmd.Run(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestVolumeDecision(t *testing.T) {
+	// 没有改动卷配置。用句柄查询的返回形状验证最终卷的拒绝分支。
+	for _, item := range [][2]string{
+		{`\\?\C:\local`, "exFAT"},
+		{`\\?\UNC\invalid\share`, "NTFS"},
+		{`\\?\Volume{unknown}\path`, "NTFS"},
+		{`C:\local`, "NTFS"},
+	} {
+		if _, err := fixedNTFS(item[0], item[1]); err == nil {
+			t.Fatal("误放行非目标卷")
+		}
+	}
+}
+
+func directoryACL(t *testing.T, path string) *windows.SECURITY_DESCRIPTOR {
+	t.Helper()
+	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		t.Fatal("权限查询失败")
+	}
+	return sd
+}
+
+func recordPermissions(t *testing.T, path string) func() {
+	t.Helper()
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 额外授予 LocalSystem 只读，确保存在非当前用户的访问项。
+	sd, err := windows.SecurityDescriptorFromString("D:P(A;OICI;FA;;;" + user.User.Sid.String() + ")(A;OICI;FR;;;SY)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	acl, _, err := sd.DACL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, acl, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := directoryACL(t, path).String()
+	return func() {
+		if before == "" || before != directoryACL(t, path).String() {
+			t.Fatal("拒绝时改动了原有权限")
+		}
+	}
+}
+
+func checkNewPermissions(t *testing.T, path string) {
+	t.Helper()
+	sd := directoryACL(t, path)
+	ctl, _, err := sd.Control()
+	if err != nil || ctl&windows.SE_DACL_PROTECTED == 0 {
+		t.Fatal("不能继承父目录权限")
+	}
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, _, err := sd.Owner()
+	if err != nil || !owner.Equals(user.User.Sid) {
+		t.Fatal("非当前用户所有")
+	}
+	acl, _, err := sd.DACL()
+	if err != nil || acl == nil || acl.AceCount != 1 {
+		t.Fatal("应仅有一个访问项")
+	}
+	var ace *windows.ACCESS_ALLOWED_ACE
+	if windows.GetAce(acl, 0, &ace) != nil || ace.Header.AceType != windows.ACCESS_ALLOWED_ACE_TYPE ||
+		ace.Header.AceFlags != windows.OBJECT_INHERIT_ACE|windows.CONTAINER_INHERIT_ACE ||
+		!(*windows.SID)(unsafe.Pointer(&ace.SidStart)).Equals(user.User.Sid) {
+		t.Fatal("私有区没有限制到当前用户")
+	}
+}
+
+func TestPrivateHandleExcludesRename(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "private")
+	if err := makePrivate(path); err != nil {
+		t.Fatal(err)
+	}
+	f, err := openDirectory(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(dir, "renamed")
+	conflict := os.Rename(path, target)
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !errors.Is(conflict, windows.ERROR_SHARING_VIOLATION) && !errors.Is(conflict, windows.ERROR_ACCESS_DENIED) {
+		t.Fatal("校验期间目录仍可被替换", conflict)
+	}
+	if err := os.Rename(path, target); err != nil {
+		t.Fatal("释放后无法改名", err)
 	}
 }
