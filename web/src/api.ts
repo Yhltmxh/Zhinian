@@ -203,8 +203,20 @@ export async function request(
       throw new RequestError(
         "无法核实目录或保护记录。请检查挂载位置和文件占用，稍后重试。",
       );
+    if (path === "/api/backups" && res.status === 503)
+      throw new RequestError(
+        "暂时无法核实备份记录。请检查存储，必要时重启知年核对。",
+      );
     if (res.status === 409) {
       const detail: unknown = await res.json();
+      if (record(detail) && detail.error === "backup_busy")
+        throw new Rejected("正在备份，请稍后再试。可在任务页查看进度。");
+      if (
+        path === "/api/backups" &&
+        record(detail) &&
+        (detail.error === "scanning" || detail.error === "upload_busy")
+      )
+        throw new Rejected("正在检查目录或接收上传，请稍后再备份。");
       if (path === "/api/directories/scan") {
         if (record(detail) && detail.error === "scanning")
           throw new Rejected("正在检查另一个目录，请稍后再试。");
