@@ -202,3 +202,63 @@ func TestUnclearDirectoryNameIsolated(t *testing.T) {
 		t.Fatal("不可辨认的名称影响正常授权范围或仍可选择", err)
 	}
 }
+
+func TestAbsentReadingCannotRetargetSameName(t *testing.T) {
+	t.Setenv("LOCALAPPDATA", t.TempDir())
+	root := t.TempDir()
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		a := openApp(t, root)
+		defer closeApp(t, a)
+		stop := runWorker(t, a)
+		defer stop()
+		p := preview(t, a, "1")
+		jobNow(t, a, admit(t, a, selectionCommand(t, a, p, "2", 0, 2)).ID, "completed")
+		dirs, err := a.Directories(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd := DirectoryCommand{Decision: decide(t, a, "3"), Kind: "sources", ID: dirs.Sources.ID}
+		grant, err := a.AllowDirectory(ctx, cmd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		open := ScanCommand{Kind: cmd.Kind, ID: cmd.ID, Grant: grant.ID}
+		list, err := a.ScanDirectory(ctx, open)
+		if err != nil || len(list.Notes) != 2 {
+			t.Fatal("没有生成两份阅读版", err)
+		}
+		keep, missing := list.Notes[0], list.Notes[1]
+		dir := filepath.Join(root, "sources")
+		text := "[[对话]] [确切位置](" + keep.Path + ")"
+		if err := os.WriteFile(filepath.Join(dir, "索引.md"), []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+		list, err = a.ScanDirectory(ctx, open)
+		if err != nil || len(list.Notes) != 3 {
+			t.Fatal(err)
+		}
+		for _, n := range list.Notes {
+			if n.Path == "索引.md" {
+				open.Selected = n.ID
+			}
+		}
+		for i := range 2 {
+			if i == 1 {
+				if err := os.Rename(filepath.Join(dir, missing.Path), filepath.Join(root, "移出的阅读版.md")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			v, err := a.ScanDirectory(ctx, open)
+			if err != nil || v.Missing != i || v.Page == nil || len(v.Page.Links) != 2 {
+				t.Fatal("阅读版失联状态不符", err)
+			}
+			if x, y := v.Page.Links[0], v.Page.Links[1]; x.State != "ambiguous" || x.ID != "" || y.State != "note" || y.ID != keep.ID {
+				t.Fatal("同名误连或干扰明确位置", i)
+			}
+			if b, err := json.Marshal(v); err != nil || i == 1 && strings.Contains(string(b), missing.Path) {
+				t.Fatal("响应泄露了失联位置")
+			}
+		}
+	})
+}

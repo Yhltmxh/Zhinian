@@ -18,7 +18,7 @@ type MarkdownSet struct {
 	Attachments []string `json:"-"`
 	// Unread 包含附件和因大小、编码等被略过的普通文件身份，避免将仍在场的原件判作已移走。
 	Unread []string `json:"-"`
-	// Unavailable 保留不可读或被目录占用的 Markdown 位置，避免把其他同名文件当成唯一目标。
+	// Unavailable 保留失联、不可读或被目录占用的 Markdown 位置，避免把其他同名文件当成唯一目标。
 	Unavailable []string `json:"-"`
 	// Skipped 含目录枚举时排除的项，无法据此推断删除数量。
 	Skipped int `json:"-"`

@@ -282,7 +282,14 @@ func (r *Readings) associate(published []local.Published, protected map[string]s
 		r.Marks = append(r.Marks, m)
 	}
 	r.Missing = len(waiting)
-	for scope := range waiting {
+	for _, item := range published {
+		scope := item.Create.Record
+		if !waiting[scope] {
+			continue
+		}
+		// 对话.md 是首份阅读版的共同文件名。失联回执仍用于排除歧义，
+		// 不能让原来无法确定的链接突然改指另一份可读对话。
+		r.Set.Unavailable = append(r.Set.Unavailable, item.Create.Path)
 		if protected[scope] == "" {
 			protected[scope] = "missing"
 		}
