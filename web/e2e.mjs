@@ -7,6 +7,7 @@ import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve, join } from "node:path";
 import assert from "node:assert/strict";
+import example from "../internal/app/testdata/example.json" with { type: "json" };
 
 const root = await mkdtemp(join(tmpdir(), "知年 e2e-"));
 const server = spawn(resolve(process.argv[2]), [], {
@@ -79,13 +80,20 @@ try {
   await page.getByText("1 条可归档", { exact: true }).waitFor();
   await page.getByText("1 条重复", { exact: true }).waitFor();
   await page.getByText("1 条异常", { exact: true }).waitFor();
-  assert.deepEqual(await page.locator("article h3").allTextContents(), [
-    "助手",
-    "用户",
-    "助手",
-    "用户",
+  assert.deepEqual(await page.locator("article h2").allTextContents(), [
+    example.title,
   ]);
-  assert.equal(await page.getByText(/我选 B。预算还没定/).count(), 1);
+  assert.deepEqual(
+    await page
+      .locator("article .message")
+      .evaluateAll((items) =>
+        items.map((item) => [
+          item.querySelector("h3")?.textContent,
+          item.querySelector("p")?.textContent,
+        ]),
+      ),
+    example.messages.map((m) => [m.role === "user" ? "用户" : "助手", m.text]),
+  );
   assert.equal(samples, 1);
   stage = "不能持久化会话，刷新后原码不能重用";
   assert.deepEqual(
