@@ -109,8 +109,8 @@ func scalar(s string) (string, bool) {
 		if len(s) < 3 || s[len(s)-1] != s[0] || strings.ContainsAny(s[1:len(s)-1], s[:1]+"\\") {
 			return "", false
 		}
-		s = strings.TrimSpace(s[1 : len(s)-1])
-		return s, s != ""
+		s = s[1 : len(s)-1]
+		return s, strings.TrimSpace(s) != ""
 	}
 	return s, !strings.ContainsAny(s, "[]{}\\\"'") && !strings.ContainsAny(s[:1], "#*!&|>@`") && !strings.Contains(s, ": ")
 }
@@ -161,7 +161,7 @@ func (m *Metadata) properties(fields string) bool {
 		}
 		list = ""
 		key, value, ok := strings.Cut(raw, ":")
-		if !ok {
+		if !ok || value != "" && value[0] != ' ' && value[0] != '\t' {
 			return false
 		}
 		key = strings.TrimSpace(key)
@@ -210,7 +210,8 @@ func (m *Metadata) properties(fields string) bool {
 		case "domain":
 			m.Domain = v
 		case "zn_id":
-			if !noteID.MatchString(v) {
+			// 引号内的空格是原值的一部分。未加引号的布尔值和空值不能作稳定编号。
+			if !noteID.MatchString(v) || v == value && (strings.EqualFold(v, "null") || strings.EqualFold(v, "true") || strings.EqualFold(v, "false")) {
 				return false
 			}
 			m.ID = v

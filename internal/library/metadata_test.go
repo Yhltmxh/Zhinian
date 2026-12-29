@@ -45,3 +45,23 @@ func TestMetadataIgnoresCodeAndComments(t *testing.T) {
 		t.Fatal("误读代码、注释或正文中的属性", m)
 	}
 }
+
+func TestNoScalarCoercion(t *testing.T) {
+	for _, line := range []string{"zn_id:N4", "zn_id: ' N4 '", "zn_id: null", "zn_id: True", "zn_id: FALSE", "zn_id: N4\nzn_id:N5", "zn_id: N4\ninvalid:value"} {
+		if m := metadata("手写.md", "---\n"+line+"\n---\n"); !m.Uncertain || m.ID != "" {
+			t.Errorf("无法确定的编号被当成稳定依据 %s", line)
+		}
+	}
+	quoted := metadata("文件.md", "---\nzn_id: 'true'\ntitle: ' 有空格 '\n---\n")
+	if quoted.Uncertain || quoted.ID != "true" || quoted.Title != " 有空格 " {
+		t.Error("改写了引号内的内容")
+	}
+}
+
+func TestPercentComments(t *testing.T) {
+	raw := "%% 备注\n# 隐藏标题\n#隐去\n%%\n# 标题\n%% #示例 %% #记录\n`%%` #公开\n<!-- %% --> #末尾"
+	got := metadata("笔记.md", raw)
+	if got.Title != "标题" || !slices.Equal(got.Tags, []string{"记录", "公开", "末尾"}) {
+		t.Fatal("注释产生了导航项")
+	}
+}

@@ -9,7 +9,7 @@ import (
 func prose(body string) iter.Seq[string] {
 	return func(yield func(string) bool) {
 		fence := ""
-		comment := false
+		comment := ""
 		for line := range strings.SplitSeq(body, "\n") {
 			line = strings.TrimSuffix(line, "\r")
 			if strings.HasPrefix(line, "    ") || strings.HasPrefix(line, "\t") {
@@ -22,7 +22,7 @@ func prose(body string) iter.Seq[string] {
 				}
 				continue
 			}
-			if !comment && (strings.HasPrefix(line, "~~~") || strings.HasPrefix(line, "```")) {
+			if comment == "" && (strings.HasPrefix(line, "~~~") || strings.HasPrefix(line, "```")) {
 				fence = line[:len(line)-len(strings.TrimLeft(line, line[:1]))]
 				continue
 			}
@@ -35,24 +35,28 @@ func prose(body string) iter.Seq[string] {
 }
 
 // 同一行跳过行内代码，注释在遇到结束标记前跨行生效。无法配对的代码定界符后留空。
-func plainLine(line string, comment bool) (string, bool) {
-	if !comment && !strings.ContainsAny(line, "`<") {
-		return line, false
+func plainLine(line string, comment string) (string, string) {
+	if comment == "" && !strings.ContainsAny(line, "`<%") {
+		return line, ""
 	}
 	var out strings.Builder
 	for len(line) > 0 {
-		if comment {
-			_, rest, ok := strings.Cut(line, "-->")
+		if comment != "" {
+			_, rest, ok := strings.Cut(line, comment)
 			if !ok {
-				return out.String(), true
+				return out.String(), comment
 			}
-			line, comment = rest, false
+			line, comment = rest, ""
 			out.WriteByte(' ')
 			continue
 		}
 		if strings.HasPrefix(line, "<!--") {
 			line = line[4:]
-			comment = true
+			comment = "-->"
+			continue
+		}
+		if strings.HasPrefix(line, "%%") {
+			line, comment = line[2:], "%%"
 			continue
 		}
 		if line[0] == '`' {
