@@ -101,6 +101,17 @@ export function job(input: unknown, expected?: string): Job {
     (state === "completed" && skipped === items.length)
   )
     return invalid();
+  // 演示只在签收、首次领取、逐项结果和取消时推进。整批停止可一次跳过多项。
+  const resolved = items.filter((i) => i.outcome !== "pending").length;
+  if (state === "cancelled") {
+    const processed = resolved - skipped;
+    if (
+      revision < (processed > 0 ? 3 + processed : 2) ||
+      revision > 2 + items.length
+    )
+      return invalid();
+  } else if (revision !== resolved + (state === "queued" ? 1 : 2))
+    return invalid();
   return { id, kind, state, revision, created, updated, items };
 }
 
@@ -123,4 +134,42 @@ export function newer(last: JobList | null, received: JobList): JobList {
       return saved && saved.revision > j.revision ? saved : j;
     }),
   };
+}
+
+/** 只核对刚发出且未重放的取消命令。响应应是下一代，除指定的待办外其余进度原样保留。 */
+export function cancellation(
+  input: unknown,
+  current: Job,
+  number?: number,
+): Job {
+  const updated = job(input, current.id);
+  if (
+    updated.created !== current.created ||
+    updated.kind !== current.kind ||
+    updated.revision !== current.revision + 1
+  )
+    return invalid();
+  let hits = 0;
+  for (const [index, before] of current.items.entries()) {
+    const after = updated.items[index];
+    if (
+      before.outcome === "pending" &&
+      (number === undefined || index + 1 === number)
+    ) {
+      if (after?.outcome !== "skipped") return invalid();
+      hits++;
+    } else if (
+      before.outcome !== after?.outcome ||
+      before.reason !== after.reason
+    )
+      return invalid();
+  }
+  const state = updated.items.some((i) => i.outcome === "pending")
+    ? current.state
+    : number === undefined ||
+        updated.items.every((i) => i.outcome === "skipped")
+      ? "cancelled"
+      : "completed";
+  if (!hits || updated.state !== state) return invalid();
+  return updated;
 }

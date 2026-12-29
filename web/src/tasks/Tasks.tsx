@@ -1,8 +1,8 @@
 /** 展示当前主体的签收记录和逐项进度。只有显式命令才会改变后台任务。 */
 import { useEffect, useRef, useState } from "react";
-import { request, record } from "../api.ts";
+import { request, record, feedback, Rejected } from "../api.ts";
 import { useAction } from "../action.ts";
-import { job, jobID, type Job } from "./jobs.ts";
+import { job, jobID, type Job, cancellation } from "./jobs.ts";
 import { useJobs } from "./useJobs.ts";
 
 /** 入口只接收当前页面的配对身份，任务本身归后台。 */
@@ -12,6 +12,35 @@ interface TasksProps {
   /** 会话失效时由外壳清空页面并要求重新配对。 */
   expire: () => void;
 }
+
+/** 一次明确的后台试跑决定。 */
+interface DemoCommand {
+  /** 本机签收键，回执丢失后按同键同参核对。 */
+  requestKey: string;
+  /** 每项放慢到 3 秒便于观察重连，重交不能调整。 */
+  slow: boolean;
+}
+
+/** 每次取消使用新的决定键，必须与页面所见的修订一致。 */
+type CancelCommand = {
+  /** 只在当前任务内复用，单次决定不能换参。 */
+  requestKey: string;
+  /** 旧修订由后台拒绝，页面重新查进度。 */
+  expectedRevision: number;
+} & (
+  | {
+      /** 从 1 编号的待办，和整批选择互斥。 */
+      item: number;
+      /** 单项命令不传整批标志。 */
+      all?: never;
+    }
+  | {
+      /** 整批命令不传单项编号。 */
+      item?: never;
+      /** 明确停止剩余所有项，保留已确认结果。 */
+      all: true;
+    }
+);
 
 const states = {
   queued: "等待中",
@@ -59,9 +88,12 @@ export function Tasks({ token, expire }: TasksProps) {
   const [selected, setSelected] = useState(previousID);
   const [slow, setSlow] = useState(true);
   const [notice, setNotice] = useState("");
-  const [unconfirmed, setUnconfirmed] = useState<{
-    requestKey: string;
-    slow: boolean;
+  const [unconfirmed, setUnconfirmed] = useState<DemoCommand | null>(null);
+  const [startError, setStartError] = useState("");
+  const [cancelError, setCancelError] = useState<{
+    id: string;
+    revision: number;
+    message: string;
   } | null>(null);
   const title = useRef<HTMLHeadingElement>(null);
   const detailTitle = useRef<HTMLHeadingElement>(null);
@@ -93,6 +125,7 @@ export function Tasks({ token, expire }: TasksProps) {
   function select(id: string) {
     history.replaceState({ task: id }, "");
     setSelected(id);
+    setCancelError(null);
     setNotice("");
     requestAnimationFrame(() => detailTitle.current?.focus());
   }
@@ -100,33 +133,42 @@ export function Tasks({ token, expire }: TasksProps) {
   function start() {
     // 若响应丢失，用户可用原参数与键核对。重连和读进度都不会自动发送这条命令。
     const cmd = unconfirmed ?? { requestKey: requestKey(), slow };
-    setUnconfirmed(cmd);
-    setNotice("");
     action.submit(
-      async (signal) =>
-        job(await request("/api/jobs/demo", token, cmd, signal)),
+      async (signal) => {
+        setUnconfirmed(cmd);
+        setNotice("");
+        setStartError("");
+        setCancelError(null);
+        return job(await request("/api/jobs/demo", token, cmd, signal));
+      },
       (j) => {
         acknowledge(j);
         setUnconfirmed(null);
         select(j.id);
         setNotice("后台已签收。现在可以关闭网页。");
       },
+      (err) => {
+        if (err instanceof Rejected) setUnconfirmed(null);
+        setStartError(feedback(err));
+      },
     );
   }
 
   function cancel(j: Job, item?: number) {
-    const target = item === undefined ? { all: true } : { item };
-    const cmd = {
+    const target = item === undefined ? { all: true as const } : { item };
+    const cmd: CancelCommand = {
       requestKey: requestKey(),
       expectedRevision: j.revision,
       ...target,
     };
     setNotice("");
+    setCancelError(null);
     action.submit(
       async (signal) =>
-        job(
+        cancellation(
           await request("/api/jobs/" + j.id + "/cancel", token, cmd, signal),
-          j.id,
+          j,
+          item,
         ),
       (updated) => {
         acknowledge(updated);
@@ -137,6 +179,12 @@ export function Tasks({ token, expire }: TasksProps) {
             : "已取消第 " + item + " 项。",
         );
       },
+      (err) =>
+        setCancelError({
+          id: j.id,
+          revision: j.revision,
+          message: feedback(err),
+        }),
     );
   }
 
@@ -173,7 +221,13 @@ export function Tasks({ token, expire }: TasksProps) {
           <button
             className="primary"
             disabled={blocked || !list}
-            onClick={start}
+            onKeyDown={(event) => {
+              if (event.repeat && event.key === "Enter") event.preventDefault();
+            }}
+            onClick={(event) => {
+              // 首个签收可能早于双击的第二次 click。键盘触发的 detail 为 0。
+              if (event.detail <= 1) start();
+            }}
           >
             {action.pending && unconfirmed
               ? "正在签收…"
@@ -183,9 +237,14 @@ export function Tasks({ token, expire }: TasksProps) {
           </button>
         </div>
       </section>
-      {action.error && (
+      {cancelError &&
+        current?.id === cancelError.id &&
+        current.revision === cancelError.revision && (
+          <p role="alert">{cancelError.message}</p>
+        )}
+      {startError && (
         <p role="alert">
-          {action.error}
+          {startError}
           {unconfirmed && " 请先查看任务列表，若仍无法确认可按原请求核对。"}
         </p>
       )}

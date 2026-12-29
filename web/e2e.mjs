@@ -199,10 +199,11 @@ try {
     return id;
   };
   const stateOf = (p, state) => details(p).getByText(state, { exact: true });
-  await start(page).evaluate((button) => {
-    button.click();
-    button.click();
-  });
+  // 故意给第一张回执留出返回时间。两次原生点击仍只表达一次试跑决定。
+  // 桌面布局下选择详情不会滚走提交按钮，能覆盖首个请求完成后再次点击。
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await start(page).dblclick({ delay: 80 });
+  await page.setViewportSize({ width: 350, height: 720 });
   await stateOf(page, "进行中").waitFor();
   const first = await idOf(page);
   assert.equal(submitted, 1);
@@ -238,10 +239,27 @@ try {
   await stateOf(reopened, "格式异常").waitFor();
   assert.equal(submitted, 1);
   stage = "整批停止和刷新定位";
-  await start(reopened).click();
+  await start(reopened).evaluate((button) => {
+    button.click();
+    button.click();
+  });
   await stateOf(reopened, "进行中").waitFor();
   const stopped = await idOf(reopened);
   assert.notEqual(first, stopped);
+  stage = "取消失败只提示原任务";
+  const pick = (p, id) =>
+    p.getByRole("button", { name: new RegExp(id.slice(-8)) });
+  await reopened.route(
+    "**/api/jobs/*/cancel",
+    (route) => route.fulfill({ status: 409, json: { error: "isolated" } }),
+    { times: 1 },
+  );
+  await reopened.getByRole("button", { name: "停止整批", exact: true }).click();
+  await reopened.getByRole("alert").filter({ hasText: /隔离/ }).waitFor();
+  await pick(reopened, first).click();
+  assert.equal(await reopened.getByRole("alert").count(), 0);
+  await pick(reopened, stopped).click();
+  stage = "整批停止和刷新定位";
   await reopened.getByRole("button", { name: "停止整批", exact: true }).click();
   await stateOf(reopened, "已停止").waitFor();
   await reopened
@@ -316,6 +334,18 @@ try {
     4,
   );
   assert.equal(await restart.getByRole("alert").count(), 0);
+  stage = "拒绝后允许新决定，不重交必冲突的旧键";
+  await restart.route(
+    "**/api/jobs/demo",
+    (route) => route.fulfill({ status: 409, json: { error: "conflict" } }),
+    { times: 1 },
+  );
+  await start(restart).click();
+  await restart.getByRole("alert").waitFor();
+  assert.ok(
+    await restart.getByRole("checkbox", { name: /慢速演示/ }).isEnabled(),
+  );
+  assert.equal(await start(restart).count(), 1);
   stage = "新签收不改变另一页面当前操作的对象";
   await observer.bringToFront();
   await observer.getByRole("button", { name: "刷新列表" }).click();

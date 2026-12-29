@@ -52,6 +52,10 @@ test("已签收、停止、部分成功和隔离计数可分别查看", () => {
 });
 test("拒绝错配 ID、未支持的状态、非法日期和矛盾进度", () => {
   assert.throws(() => job(base, other), /格式/);
+  for (const revision of [1, 4, 6])
+    assert.throws(() => job({ ...finished, revision }), /格式/);
+  assert.throws(() => job({ ...base, revision: 2 }), /格式/);
+  assert.throws(() => job({ ...base, state: "running", revision: 1 }), /格式/);
   for (const changes of [
     { id: "../private" },
     { kind: "other" },
@@ -90,4 +94,38 @@ test("同一任务的旧轮询不能盖过新回执或保留已不可见记录",
   const different = { jobs: [{ ...base, id: other }], isolated: 1 };
   assert.deepEqual(newer(current, different), different);
   assert.deepEqual(newer(null, old), old);
+});
+
+import { cancellation } from "../src/tasks/jobs.ts";
+test("取消回执必须前进一代，命中所选目标且保留已确认结果", () => {
+  const running = { ...base, revision: 2, state: "running" };
+  const third = { ...running, revision: 3, items: [pending, pending, skipped] };
+  const all = {
+    ...running,
+    state: "cancelled",
+    revision: 3,
+    items: [skipped, skipped, skipped],
+  };
+  const partial = { ...running, revision: 3, items: [done, pending, pending] };
+  const rest = {
+    ...partial,
+    state: "cancelled",
+    revision: 4,
+    items: [done, skipped, skipped],
+  };
+  assert.deepEqual(cancellation(third, running, 3), third);
+  assert.deepEqual(cancellation(all, running), all);
+  assert.deepEqual(cancellation(rest, partial), rest);
+  for (const [result, before, target] of [
+    [running, running],
+    [third, running, 2],
+    [third, running],
+    [all, running, 3],
+    [{ ...all, revision: 4 }, partial],
+    [{ ...third, revision: 4 }, running, 3],
+    [{ ...third, created: "2026-01-01T01:02:03Z" }, running, 3],
+    [rest, partial, 1],
+    [rest, partial, 3],
+  ])
+    assert.throws(() => cancellation(result, before, target));
 });

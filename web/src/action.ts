@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from "react";
 import { feedback, SessionExpired } from "./api.ts";
 
-/** 同一表单同时至多发一条命令。切页终止本地等待，迟到结果不能写入新页面。 */
+/** 同一表单同时至多发一条命令。切页终止本地等待，迟到结果不能写入新页面。提供 reject 时由调用方展示脱敏失败提示。 */
 export function useAction(expire?: () => void) {
   const active = useRef<AbortController | null>(null);
   const [pending, setPending] = useState(false);
@@ -17,6 +17,7 @@ export function useAction(expire?: () => void) {
   function submit<T>(
     send: (signal: AbortSignal) => Promise<T>,
     accept: (value: T) => void,
+    reject?: (error: unknown) => void,
   ) {
     // 禁用按钮要等到下一次渲染，先用同步引用拦住同一轮事件中的重复提交。
     if (active.current) return;
@@ -31,6 +32,8 @@ export function useAction(expire?: () => void) {
       .catch((reason: unknown) => {
         if (controller.signal.aborted) return;
         if (reason instanceof SessionExpired && expire) expire();
+        // 页面可将失败提示绑定至原操作对象。会话过期和离页不交给该回调。
+        else if (reject) reject(reason);
         else setError(feedback(reason));
       })
       .finally(() => {

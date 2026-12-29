@@ -95,6 +95,9 @@ export function feedback(error: unknown): string {
 /** 主动请求失败时只携带本地定义的安全提示。 */
 export class RequestError extends Error {}
 
+/** 后台明确拒绝本次命令。可调整参数重新决定，不能将回执丢失等同于拒绝。 */
+export class Rejected extends RequestError {}
+
 /** 所有私有请求只发往本站固定路径。body 未传时只读，不自动重发命令。 */
 export async function request(
   path: string,
@@ -134,16 +137,18 @@ export async function request(
     if (res.status === 409) {
       const detail: unknown = await res.json();
       if (record(detail) && detail.error === "isolated")
-        throw new RequestError("这项任务的进度无法核实，已隔离并停止处理。");
-      throw new RequestError(
+        throw new Rejected("这项任务的进度无法核实，已隔离并停止处理。");
+      throw new Rejected(
         "记录已变化或请求参数不一致，请核对最新进度后再决定。",
       );
     }
     if (res.status === 503)
       throw new RequestError("暂时无法核实结果，请先刷新任务列表。");
     if (res.status === 413)
-      throw new RequestError("内容超出本次限制，请缩小范围后重试。");
-    throw new RequestError("后台没有接受这次操作，请核对输入。");
+      throw new Rejected("内容超出本次限制，请缩小范围后重试。");
+    if (res.status >= 400 && res.status < 500)
+      throw new Rejected("后台没有接受这次操作，请核对输入。");
+    throw new RequestError("无法核实操作是否完成，请先查看最新进度。");
   }
   const data: unknown = await res.json();
   return data;
