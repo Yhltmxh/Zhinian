@@ -3,6 +3,8 @@ package app
 import (
 	"encoding/json/v2"
 	"errors"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -154,4 +156,57 @@ func TestArchiveSeparatesDamagedAndLocked(t *testing.T) {
 			t.Fatal("展示了损坏的记录", err)
 		}
 	})
+}
+
+func TestArchiveRowOutlivesTaskSelection(t *testing.T) {
+	t.Setenv("LOCALAPPDATA", t.TempDir())
+	dir := t.TempDir()
+	ctx := t.Context()
+	a := openApp(t, dir)
+	defer closeApp(t, a)
+	defer a.Stop()
+	first := admit(t, a, selectionCommand(t, a, preview(t, a, "1"), "2", 0))
+	if err := a.runJob(ctx, first.ID); err != nil {
+		t.Fatal(err)
+	}
+	second := admit(t, a, selectionCommand(t, a, preview(t, a, "3"), "4", 0))
+	if err := a.runJob(ctx, second.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	// 先只能根据复用任务定位，随后原任务恢复，展示引用更新，已作的决定仍须能核对。
+	record := filepath.Join(dir, "private", "tasks", first.ID)
+	away := filepath.Join(dir, "away")
+	if err := os.Rename(record, away); err != nil {
+		t.Fatal(err)
+	}
+	list, err := a.Archives(ctx)
+	if err != nil || len(list.Rows) != 1 || list.Rows[0].JobID != second.ID {
+		t.Fatal("复用项不能独立定位", err)
+	}
+	id := list.Rows[0].ID
+	c := ReadCommand{Decision: decide(t, a, "5"), Selected: []string{id}}
+	allow, err := a.AllowRead(ctx, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(away, record); err != nil {
+		t.Fatal(err)
+	}
+	after, err := a.Archives(ctx)
+	if err != nil || len(after.Rows) != 1 || after.Rows[0].JobID != first.ID || after.Rows[0].ID != id {
+		t.Fatal("原任务恢复改变了选择编号", err)
+	}
+	if again, err := a.AllowRead(ctx, c); err != nil || again != allow {
+		t.Fatal("原决定无法核对", err)
+	}
+	if _, err := a.Original(ctx, id); err != nil {
+		t.Fatal("原编号不能定位已获准原话", err)
+	}
+	if _, err := a.Revoke(ctx, RevokeCommand{Decision: decide(t, a, "6"), Grant: allow.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if old, err := a.AllowRead(ctx, c); err != nil || !old.Revoked {
+		t.Fatal("撤销后无法核对先前决定", err)
+	}
 }

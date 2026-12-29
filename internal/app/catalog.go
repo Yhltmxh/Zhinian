@@ -21,7 +21,7 @@ type ReadCommand struct {
 
 // ArchiveRow 是一条已完成的归档。没有读权时只返回任务中的非正文定位。
 type ArchiveRow struct {
-	// ID 绑定签收任务与选定版本，未授权清单不显示会话键或内容指纹。
+	// ID 绑定本机策略身份与选定版本，未授权清单不显示会话键或内容指纹。
 	ID string `json:"id"`
 	// JobID 可回到最初完成这次归档的任务。
 	JobID string `json:"jobId"`
@@ -54,6 +54,10 @@ type archiveEntry struct {
 // archiveIndex 仅按已签收任务的完成事实定位，不能通过枚举磁盘或猜测版本得到新读权。
 // 重导优先保留原任务引用。单个坏任务不影响其他会话。
 func (a *App) archiveIndex(ctx context.Context) (map[string]archiveEntry, int, error) {
+	head, err := a.policy.Head()
+	if err != nil {
+		return nil, 0, permissionError(err)
+	}
 	ids, err := a.data.SnapshotIDs("tasks")
 	if err != nil {
 		return nil, 0, ErrStorage
@@ -82,23 +86,20 @@ func (a *App) archiveIndex(ctx context.Context) (map[string]archiveEntry, int, e
 				continue
 			}
 			ref := b.Records[i].Ref
-			key := ref.Scope()
+			// 原任务有可能晚于重导任务补记。编号必须独立于展示时选取的任务，
+			// 也不能把临时输入指纹直接交给未获阅读许可的页面。
+			key := checksum([]byte("catalog\x00" + head.Identity + ref.Scope()))
 			reused := item.Outcome == "reused"
 			if old, ok := entries[key]; ok {
 				if !old.reused && reused || old.reused == reused && !r.Created.Before(old.row.Submitted) {
 					continue
 				}
 			}
-			// 清单只返回供本机选择的引用，不把临时接收的指纹当成阅读标识。
-			row := ArchiveRow{ID: checksum([]byte("catalog\x00" + id + key)), JobID: id, Number: i + 1, Submitted: r.Created, State: "locked"}
+			row := ArchiveRow{ID: key, JobID: id, Number: i + 1, Submitted: r.Created, State: "locked"}
 			entries[key] = archiveEntry{ref: ref, row: row, reused: reused}
 		}
 	}
-	index := make(map[string]archiveEntry, len(entries))
-	for _, e := range entries {
-		index[e.row.ID] = e
-	}
-	return index, isolated, nil
+	return entries, isolated, nil
 }
 
 // Archives 以已签收的成功引用列清单，标题与消息数量必须经过当前按版本读权。
