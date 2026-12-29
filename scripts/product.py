@@ -46,16 +46,18 @@ def check_imports(packages, graph):
                 raise ValueError(f"ARCH-01 {location} → {dep} 越层，请核对 architecture.md 第 2 节")
 
 
-def check_tests(events):
+def check_tests(events, required):
+    missing = set(required)
     cases = 0
     for line in events.splitlines():
         event = json.loads(line)
         if event.get("Test") and event["Action"] == "skip":
             raise ValueError(f"Go 跳过 {event['Test']}")
         if event.get("Test") and event["Action"] == "pass":
+            missing.discard(event.get("Package"))
             cases += 1
-    if not cases:
-        raise ValueError("Go 测试未执行")
+    if not cases or missing:
+        raise ValueError(f"Go 测试未执行 {' '.join(sorted(missing))}")
     return cases
 
 
@@ -87,14 +89,17 @@ def check_go(mode, architecture):
     if mode == "quick":
         return
     graph = architecture_graph(architecture)
+    required = set()
     for target in ({}, {"GOOS": "windows", "GOARCH": "amd64", "CGO_ENABLED": "0"}):
         packages = product_packages(target)
         check_imports(packages, graph)
+        if not target:
+            required = {p["ImportPath"] for p in packages}
         sources = [str(Path(p["Dir"]).relative_to(Path.cwd()) / f)
                    for p in packages for f in p.get("GoFiles", []) + p.get("CgoFiles", [])]
         print(f"{target.get('GOOS', '本机')} {len(packages)} 个产品包，核对直接依赖和声明", flush=True)
         run("go", "run", "./scripts/godoc", *sources)
         if target:
             run("go", "vet", "./...", env=target)
-    cases = check_tests(run("go", "test", "-count=1", "-json", "./...", capture=True))
+    cases = check_tests(run("go", "test", "-count=1", "-json", "./...", capture=True), required)
     print(f"Go 测试通过 {cases} 项（含子用例）", flush=True)

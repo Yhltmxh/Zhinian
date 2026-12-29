@@ -37,6 +37,9 @@ func Open() {}
 	file := filepath.Join(t.TempDir(), "sample.go")
 	for _, check := range []struct{ old, new, want string }{
 		{"", "", ""},
+		{"hidden string", "*Store", "Store"},
+		{"hidden string", "// Store 提供按任务读取。\n *Store", ""},
+		{"hidden string", "external.Remote[int]", "Remote"},
 		{"// Package sample", "// sample", "Package sample"},
 		{"// Done 只表示步骤执行完毕。", "", "Done"},
 		{"// ID ", "// Name ", "ID"},

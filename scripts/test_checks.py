@@ -153,12 +153,14 @@ class DocumentTests(unittest.TestCase):
 class ProductTests(unittest.TestCase):
     def test_go_integration(self):
         # 合法工程不再被旧的“出现产品代码就失败”兜底拦截。
-        import shutil
-        with tempfile.TemporaryDirectory() as temp:
+        # 只建立入口标记，禁止复制源码目录时跟随无关文件或链接。
+        with tempfile.TemporaryDirectory() as temp, patch("shutil.copytree") as copy:
             root = Path(temp)
-            shutil.copy("go.mod", root)
-            shutil.copytree("internal/app", root / "internal/app")
+            (root / "go.mod").write_text("module example.org/demo\n")
+            (root / "internal/app").mkdir(parents=True)
+            (root / "internal/app/app.go").write_text("package app\n")
             check_product_scope(root)
+            copy.assert_not_called()
 
     def test_go_dependencies(self):
         from product import check_imports
@@ -185,8 +187,10 @@ class ProductTests(unittest.TestCase):
 
     def test_go_unexecuted(self):
         from product import check_tests
-        passed = '{"Action":"pass","Test":"TestRequired"}'
-        check_tests(passed)
-        for events in ("", '{"Action":"pass"}', passed + '\n{"Action":"skip","Test":"TestMissing"}'):
+        passed = '{"Action":"pass","Test":"TestRequired","Package":"example.org/demo/internal/app"}'
+        required = {'example.org/demo/internal/app'}
+        check_tests(passed, required)
+        tools_only = passed.replace("internal/app", "scripts/godoc")
+        for events in ("", '{"Action":"pass"}', tools_only, passed + '\n{"Action":"skip","Test":"TestMissing"}'):
             with self.assertRaisesRegex(ValueError, "未执行|跳过"):
-                check_tests(events)
+                check_tests(events, required)

@@ -73,6 +73,11 @@ func declarations(file *ast.File, check func(*ast.Ident, *ast.CommentGroup)) {
 							return true
 						}
 						for _, f := range fields.List {
+							if _, structField := node.(*ast.StructType); structField && len(f.Names) == 0 {
+								if id := embedded(f.Type); id != nil {
+									check(id, f.Doc)
+								}
+							}
 							for _, id := range f.Names {
 								check(id, f.Doc)
 							}
@@ -87,6 +92,23 @@ func declarations(file *ast.File, check func(*ast.Ident, *ast.CommentGroup)) {
 			}
 		}
 	}
+}
+
+// 匿名字段的导出名来自类型，语法树没有单独的 Names。
+func embedded(expr ast.Expr) *ast.Ident {
+	switch n := expr.(type) {
+	case *ast.Ident:
+		return n
+	case *ast.SelectorExpr:
+		return n.Sel
+	case *ast.StarExpr:
+		return embedded(n.X)
+	case *ast.IndexExpr:
+		return embedded(n.X)
+	case *ast.IndexListExpr:
+		return embedded(n.X)
+	}
+	return nil
 }
 
 func explains(doc *ast.CommentGroup, name string) bool {

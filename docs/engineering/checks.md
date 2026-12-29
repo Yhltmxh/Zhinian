@@ -11,7 +11,7 @@
 | 命令 | 使用时机 | 当前执行内容 |
 |---|---|---|
 | `python3 -B scripts/check.py quick` | 编辑中 | 格式、疑似凭据、Python 语法、[文档检查](#文档阶段的检查)、`gofmt` 及 `go vet` |
-| `python3 -B scripts/check.py ci` | 交付、PR 与主分支 | 包含 `quick`，本机及 Windows amd64 的 `vet`、生产依赖与声明检查，Go 测试及检查工具自测 |
+| `python3 -B scripts/check.py ci` | 交付、PR 与主分支 | 包含 `quick`，本机及 Windows amd64 的 `vet`、生产依赖与声明检查，逐包核对本机 Go 测试及检查工具自测 |
 | `python3 -B scripts/check.py full` | 改检查逻辑、整体验证或手动 CI | 包含 `ci`，再以 `python3 -O` 复跑，防止断言被优化掉后放过违规 |
 
 格式和凭据检查覆盖根目录和 `docs/` 的 Markdown、`scripts/` 的 Python、Go 源码与合成样本及 `.github/workflows/` 的 YAML。检查对象须是普通文件，避免经符号链接读入个人资料。核对 UTF-8、末尾换行、行尾空白，保留 Markdown 双空格换行。凭据仅查私钥头和部分长令牌前缀，命中只报位置。提交前仍要核新增文件、个人资料、本地配置和凭据。YAML 文本检查不验证 Actions 语法。
