@@ -297,7 +297,7 @@ export function ImportPanel({
             {batch.report && (
               <div className="export-notes">
                 <small>
-                  已归档的相同版本仍可选，重导只复用。待核对表示身份或路径有缺口，附件及其他媒体暂不支持。
+                  已归档的相同版本仍可选，重导只复用。待核对项暂不可选。标有分支的会话会保留所有可见路径。
                 </small>
                 {batch.report.isolated > 0 && (
                   <p role="alert">
@@ -331,6 +331,13 @@ export function ImportPanel({
                           <bdi>{option.details.project || "未归类"}</bdi> ·{" "}
                           {option.details.created || "时间未提供"} ·{" "}
                           {Math.ceil(option.details.bytes / 1024)} KiB
+                          {option.details.branch && (
+                            <strong>
+                              {option.details.branch === "selected"
+                                ? " · 有分支，导出已选定路径"
+                                : " · 分支未知，仅归档"}
+                            </strong>
+                          )}
                           {option.details.known && <strong> · 已归档</strong>}
                         </small>
                       )}

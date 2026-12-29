@@ -15,7 +15,7 @@ func TestInspectMixed(t *testing.T) {
 		linear,
 		alter(t, "合成对话", "\xff"),
 		`{"id":"other"}`,
-		alter(t, `"current_node": "b"`, `"current_node": "missing"`),
+		alter(t, `"id": "m2"`, `"id": null`),
 		alter(t, `"attachments": []`, `"attachments":[{}]`),
 		alter(t, `"extra":`, `"title":"bad","extra":`),
 		linear}, ",") + "]\n"
@@ -57,7 +57,7 @@ func TestInspectionFailsClosed(t *testing.T) {
 }
 
 func FuzzInspect(f *testing.F) {
-	for _, seed := range []string{linear, "[" + linear + "]", "[]", "\xff", "PK\x03\x04", `[{"x":"y"}]`} {
+	for _, seed := range []string{linear, branching, "[" + linear + "]", "[]", "\xff", "PK\x03\x04", `[{"x":"y"}]`} {
 		f.Add(seed)
 	}
 	f.Fuzz(func(t *testing.T, s string) {
@@ -70,6 +70,17 @@ func FuzzInspect(f *testing.F) {
 		}
 		if err == nil && (len(r.Inputs)+r.Invalid+r.Unrecognized+r.Unsupported+r.Unmatched == 0 || len(r.Inputs) > 1000) {
 			t.Fatal("条数越界")
+		}
+		for _, in := range r.Inputs {
+			path := in.Selected()
+			if (len(path) == 0) != (in.Branch != nil && in.Branch.Tip == "") {
+				t.Fatal("当前路径与导出不符")
+			}
+			for i, m := range path {
+				if i == 0 && m.Parent != "" || i > 0 && m.Parent != path[i-1].Key {
+					t.Fatal("跨分支连读")
+				}
+			}
 		}
 	})
 }

@@ -211,3 +211,15 @@ func TestUploadSlots(t *testing.T) {
 	}
 	check(third.Grant, second.Grant)
 }
+
+func TestReportUnknownBranch(t *testing.T) {
+	a := openApp(t, t.TempDir())
+	defer closeApp(t, a)
+	defer a.Stop()
+	input := strings.Replace(exported, `"parent":null`, `"parent":"missing-context"`, 1)
+	p, err := a.InspectUpload(t.Context(), uploadTicket(t, a, "1", 3), strings.NewReader(input))
+	b, jsonErr := json.Marshal(p)
+	if err != nil || jsonErr != nil || len(p.Options) != 1 || !strings.Contains(string(b), `"branch":"unknown"`) || strings.Contains(string(b), "missing-context") || strings.Contains(string(b), "甲的原话") {
+		t.Fatal("不能区分待核对路径，或泄露原文和断点标识", err)
+	}
+}

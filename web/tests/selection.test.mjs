@@ -124,6 +124,13 @@ test("导出清单核对许可、集合、位置、占用与互斥统计", async
   const result = exportPreview(report, ticket);
   assert.equal(result.options[0].details.known, true);
   assert.equal(result.options[0].details.project, entry.project);
+  for (const branch of ["selected", "unknown"]) {
+    const x = exportPreview(
+      { ...report, options: [{ ...entry, branch }] },
+      ticket,
+    );
+    assert.equal(x.options[0].details.branch, branch);
+  }
   assert.equal(result.report.ignored, 4);
   assert.equal(result.report.isolated, 0);
   const empty = { ...report, options: [], duplicates: 0, invalid: 0 };
@@ -141,6 +148,7 @@ test("导出清单核对许可、集合、位置、占用与互斥统计", async
       { project: " " },
       { bytes: 0 },
       { known: "yes" },
+      { branch: "private-key" },
       { created: "wrong" },
       { body: "private" },
     ].map((x) => ({ options: [{ ...entry, ...x }] })),

@@ -65,6 +65,8 @@ export interface ExportDetails {
   created: string;
   /** 后台计算的签收字节数。 */
   bytes: number;
+  /** 导出可核实选中路径，或只保留可见消息。单路径省略。 */
+  branch?: "selected" | "unknown";
   /** 同一版本已有完成回执。 */
   known: boolean;
 }
@@ -88,7 +90,7 @@ export interface ExportReport {
 }
 
 function details(v: Record<string, unknown>): ExportDetails {
-  const { location, project, created, bytes, known } = v;
+  const { location, project, created, bytes, known, branch } = v;
   if (
     Object.keys(v).some(
       (k) =>
@@ -101,6 +103,7 @@ function details(v: Record<string, unknown>): ExportDetails {
           "created",
           "bytes",
           "known",
+          "branch",
         ].includes(k),
     ) ||
     !nonempty(location) ||
@@ -110,6 +113,7 @@ function details(v: Record<string, unknown>): ExportDetails {
     bytes > 5 << 20 ||
     (created !== undefined && !sourceInstant(created)) ||
     (project !== undefined && !nonempty(project)) ||
+    (branch !== undefined && branch !== "selected" && branch !== "unknown") ||
     (known !== undefined && typeof known !== "boolean")
   )
     return invalid();
@@ -119,6 +123,7 @@ function details(v: Record<string, unknown>): ExportDetails {
     created: created ?? "",
     bytes,
     known: known ?? false,
+    ...(branch ? { branch } : {}),
   };
 }
 

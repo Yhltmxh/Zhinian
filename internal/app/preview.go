@@ -44,6 +44,8 @@ type Option struct {
 	Title string `json:"title"`
 	// Messages 是本项可保留的消息数。
 	Messages int `json:"messages"`
+	// Branch 只说明分叉时能否确定所选路径，不交出消息或节点编号。
+	Branch string `json:"branch,omitzero"`
 	// Known 表示在已完成的任务中找到了同一会话版本，不表示文件未被人工修改。
 	Known bool `json:"known,omitzero"`
 	// Bytes 是导出中此项参与签收的字节数，与页面选择一起累计。

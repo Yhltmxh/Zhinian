@@ -45,8 +45,8 @@ type conversation struct {
 type node struct {
 	// ID 必须与键相同。
 	ID string `json:"id"`
-	// Parent 指向前一个节点。
-	Parent string `json:"parent"`
+	// Parent 明确为 null 才是起点，缺字段不能证明没有上文。
+	Parent jsontext.Value `json:"parent"`
 	// Children 用于双向核实关系，不能拿第一条猜当前分支。
 	Children []string `json:"children"`
 	// Message 显式 null 只用作开头的空节点。
@@ -103,61 +103,12 @@ func decode(raw []byte, collection, location string) (archive.Input, issue) {
 	if !blank(c.ProjectID) && !blank(c.ProjectName) {
 		in.ProjectKey, in.ProjectName = c.ProjectID, c.ProjectName
 	}
-	messages, why := c.sequence()
+	why := c.sequence(&in)
 	if why != complete {
 		return empty, why
 	}
-	in.Messages = messages
 	if _, err := archive.Identify(in); err != nil {
 		return empty, invalid
 	}
 	return in, complete
-}
-
-// sequence 目前只认可完整单路径。遇到缺口、环或分支须整条留待核实，不能拼接互斥答案。
-func (c conversation) sequence() ([]archive.Message, issue) {
-	key := ""
-	roots := 0
-	// 先检查所有节点，再判路径。异常原因不能随 map 的遍历顺序改变。
-	for id, n := range c.Mapping {
-		if id != n.ID || blank(id) || len(id) > 4096 || strings.ContainsRune(id, 0) || len(n.Message) == 0 {
-			return nil, invalid
-		}
-		if n.Parent == "" {
-			roots++
-			key = id
-		}
-	}
-	if roots != 1 {
-		return nil, unmatched
-	}
-	var result []archive.Message
-	var parent, previous string
-	for visited := 0; visited < len(c.Mapping); visited++ {
-		n, ok := c.Mapping[key]
-		if !ok || n.Parent != parent || len(n.Children) > 1 {
-			return nil, unmatched
-		}
-		if n.Message.Kind() == 'n' {
-			if visited != 0 {
-				return nil, unmatched
-			}
-		} else {
-			msg, why := readMessage(n.Message)
-			if why != complete {
-				return nil, why
-			}
-			msg.Parent, msg.Position = previous, len(result)+1
-			previous = msg.Key
-			result = append(result, msg)
-		}
-		if len(n.Children) == 0 {
-			if visited+1 != len(c.Mapping) || c.Current != "" && c.Current != key {
-				return nil, unmatched
-			}
-			return result, complete
-		}
-		parent, key = key, n.Children[0]
-	}
-	return nil, unmatched
 }

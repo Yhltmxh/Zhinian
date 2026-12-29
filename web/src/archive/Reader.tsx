@@ -78,8 +78,8 @@ export function Reader({ token, selected, failed }: ReaderProps) {
                 {!branch.tip && <option value={0}>请选择一条路径</option>}
                 {ends.map((m, index) => (
                   <option key={m.key} value={m.position}>
-                    分支 {index + 1} · 止于第 {m.position} 条
-                    {m.key === branch.tip ? "（导出所选）" : ""}
+                    分支 {index + 1} · 至第 {m.position} 条
+                    {m.key === branch.tip ? "（所选）" : ""}
                   </option>
                 ))}
               </select>

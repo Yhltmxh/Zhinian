@@ -8,7 +8,6 @@ import (
 
 	"github.com/Yhltmxh/Zhinian/internal/archive"
 	"github.com/Yhltmxh/Zhinian/internal/chatgpt"
-
 	"github.com/Yhltmxh/Zhinian/internal/policy"
 )
 
@@ -155,6 +154,12 @@ func (a *App) annotateUpload(ctx context.Context, p *selection) error {
 		opt := &p.view.Options[i]
 		in := p.input[opt.ID]
 		opt.Created, opt.Project, opt.Location = in.Created, in.ProjectName, in.Location
+		if b := in.Branch; b != nil {
+			opt.Branch = "selected"
+			if b.Tip == "" {
+				opt.Branch = "unknown"
+			}
+		}
 		opt.Known, opt.Bytes = known[opt.ID], inputSize(in)
 	}
 	return nil

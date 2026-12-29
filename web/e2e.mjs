@@ -9,6 +9,7 @@ import { mkdtemp, readdir, rm, readFile, appendFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve, join } from "node:path";
 import assert from "node:assert/strict";
+import fork from "../internal/chatgpt/testdata/branches.json" with { type: "json" };
 import example from "../internal/app/testdata/example.json" with { type: "json" };
 
 const root = await mkdtemp(join(tmpdir(), "知年 e2e-"));
@@ -675,6 +676,59 @@ try {
   await button(observer, "查看归档任务").click();
   await stateOf(observer, "已复用原文").waitFor();
   assert.deepEqual(await originals(), afterUpload);
+  stage = "分别查看两条分支，不从相邻会话补造缺失的上文";
+  await goTo(observer, "数据源");
+  const gap = {
+    ...fork,
+    id: "orphan",
+    title: "合成片段",
+    mapping: { pick: fork.mapping.pick },
+  };
+  await input.setInputFiles({
+    name: "forks.json",
+    mimeType: "application/json",
+    buffer: Buffer.from(JSON.stringify([fork, gap])),
+  });
+  await collection.fill("8");
+  await inspectFile.click();
+  await observer
+    .getByRole("checkbox", { name: /有分支，导出已选定路径/ })
+    .check();
+  await observer.getByRole("checkbox", { name: /分支未知，仅归档/ }).check();
+  await save.click();
+  await button(observer, "查看归档任务").click();
+  await stateOf(observer, "已归档").nth(1).waitFor();
+  await goTo(observer, "归档");
+  await allowRead.click();
+  const branch = original.getByLabel("查看分支");
+  await branch.waitFor();
+  const branchTexts = original.locator(".message .plain");
+  assert.deepEqual(await branchTexts.allTextContents(), [
+    "A 重试，B 先检查。",
+    "我选 B",
+  ]);
+  await branch.selectOption({ index: 1 });
+  await original.getByText("我选 A", { exact: true }).waitFor();
+  assert.deepEqual(await branchTexts.allTextContents(), [
+    "A 重试，B 先检查。",
+    "我选 A",
+  ]);
+  assert.ok(
+    await observer.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  );
+  await observer
+    .getByRole("region", { name: "归档列表" })
+    .getByRole("button")
+    .nth(1)
+    .click();
+  await allowRead.click();
+  await original.getByText(/分支未知，待核对/).waitFor();
+  assert.deepEqual(await branchTexts.allTextContents(), ["我选 B"]);
+  await original.getByText("查看 1 处缺口").click();
+  await original.getByText("choices", { exact: true }).waitFor();
+  assert.equal(uploadCount.length, 3);
   stage = "另一页已撤销接收时迟到的许可响应不能触发上传";
   await goTo(observer, "数据源");
   await input.setInputFiles({
@@ -720,7 +774,7 @@ try {
     release.resolve();
   }
   await observer.getByRole("alert").first().waitFor();
-  assert.equal(uploadCount.length, 2);
+  assert.equal(uploadCount.length, 3);
   await observer.getByText(/许可已变化/).waitFor();
   await observer.unroute("**/api/permissions", delay);
   await goTo(restart, "任务");
@@ -764,7 +818,7 @@ try {
   );
   await observer.getByRole("button", { name: /查回预检 · 集合 22/ }).click();
   await observer.getByText("0 条已归档", { exact: true }).waitFor();
-  assert.equal(uploadCount.length, 5);
+  assert.equal(uploadCount.length, 6);
   observer.off("request", captureUpload);
   console.log("合成 ZIP 一次上传、查回预检、选择、阅读和 JSON 重导通过");
   await observer.close();

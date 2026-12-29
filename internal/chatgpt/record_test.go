@@ -68,9 +68,7 @@ func TestUnclearConversation(t *testing.T) {
 		reason   issue
 	}{
 		{`"conversation_id": "conversation-1"`, `"conversation_id":"different"`, invalid},
-		{`"children": ["b"]`, `"children": ["missing"]`, unmatched},
 		{`"id": "m2"`, `"id": "m1"`, invalid},
-		{`"current_node": "b"`, `"current_node":"a"`, unmatched},
 		{`"id": "m2"`, `"id": null`, unmatched},
 		{`"attachments": []`, `"attachments":[{"id":"image"}]`, unsupported},
 		{`"content_type": "code"`, `"content_type":"image"`, unsupported},

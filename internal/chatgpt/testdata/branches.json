@@ -1,0 +1,58 @@
+{
+  "id": "discussion",
+  "title": "合成讨论 · 方案抉择",
+  "current_node": "pick",
+  "mapping": {
+    "choices": {
+      "id": "choices",
+      "parent": null,
+      "children": ["decline", "pick"],
+      "message": {
+        "id": "m1",
+        "author": {
+          "role": "assistant"
+        },
+        "content": {
+          "content_type": "text",
+          "parts": [
+            "A 重试，B 先检查。"
+          ]
+        }
+      }
+    },
+    "pick": {
+      "id": "pick",
+      "parent": "choices",
+      "children": [],
+      "message": {
+        "id": "m2",
+        "author": {
+          "role": "user"
+        },
+        "content": {
+          "content_type": "text",
+          "parts": [
+            "我选 B"
+          ]
+        }
+      }
+    },
+    "decline": {
+      "id": "decline",
+      "parent": "choices",
+      "children": [],
+      "message": {
+        "id": "m3",
+        "author": {
+          "role": "user"
+        },
+        "content": {
+          "content_type": "text",
+          "parts": [
+            "我选 A"
+          ]
+        }
+      }
+    }
+  }
+}
