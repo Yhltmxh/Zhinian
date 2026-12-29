@@ -77,12 +77,10 @@ export function ExportPanel({
   const validNumber = /^[1-9][0-9]{0,3}$/u.test(number);
   const validFile = file && file.size > 0 && file.size <= maxUploadBytes;
   const disabled = action.pending || !status;
+  const full = status?.previews?.length === 2;
   const active =
     status?.grants.filter(
-      (g) =>
-        g.action === "collect" &&
-        g.source === "chatgpt" &&
-        g.id !== lost?.grant,
+      (g) => status.previews?.includes(g.id) && g.id !== lost?.grant,
     ) ?? [];
 
   function clear() {
@@ -98,6 +96,7 @@ export function ExportPanel({
       !file ||
       !validNumber ||
       !validFile ||
+      full ||
       action.pending ||
       lost
     )
@@ -199,7 +198,7 @@ export function ExportPanel({
         ) : (
           <button
             className="primary"
-            disabled={disabled || !validFile || !validNumber}
+            disabled={disabled || full || !validFile || !validNumber}
             onClick={(e) => {
               if (e.detail <= 1) upload();
             }}
@@ -221,6 +220,11 @@ export function ExportPanel({
       {file && !validFile && (
         <p role="alert">请选择非空且不超过 32 MiB 的文件。</p>
       )}
+      {full && (
+        <p role="status">
+          已保留两份临时清单。请查回并签收，或在归档页撤销不用的接收许可。
+        </p>
+      )}
       {uploading && <p role="status">文件接收完成前，请保持当前页面打开。</p>}
       {error && <p role="alert">{error}</p>}
       {(approval || lost) && !action.pending && (
@@ -230,7 +234,7 @@ export function ExportPanel({
       )}
       {active.length > 0 && !approval && (
         <div className="resume-preview">
-          <p>仍在有效期内的临时接收</p>
+          <p>可查回的临时清单</p>
           {active.map((g) => (
             <button
               key={g.id}

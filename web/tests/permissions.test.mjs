@@ -115,3 +115,25 @@ test("ChatGPT 许可必须属于合法本机集合", () => {
     );
   }
 });
+
+test("可查回的导出清单必须关联到接收许可，不得重复、跨来源或超量", () => {
+  const accepted = {
+    ...grant,
+    count: 0,
+    action: "collect",
+    source: "chatgpt",
+    collection: "set-1",
+  };
+  const status = { head, grants: [accepted], previews: [id] };
+  assert.deepEqual(permissions(status), status);
+  for (const changes of [
+    { grants: [grant] },
+    { grants: [{ ...accepted, source: "example", collection: "sample" }] },
+    { previews: [id, id] },
+    { previews: [id + "a"] },
+    { previews: ["G" + "f".repeat(64)] },
+    { previews: "other" },
+  ]) {
+    assert.throws(() => permissions({ ...status, ...changes }), /格式/);
+  }
+});

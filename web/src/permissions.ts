@@ -31,6 +31,8 @@ export interface Permissions {
   head: Head;
   /** 按授权先后倒序列出。 */
   grants: Grant[];
+  /** 当前仍可查回的临时导出清单。未收到正文的许可不在其中。 */
+  previews?: string[];
 }
 
 /** 页面只保存本次命令，不在重交时用新查到的修订改写参数。 */
@@ -107,7 +109,21 @@ export function permissions(value: unknown): Permissions {
     return invalid();
   const grants = value.grants.map(grant);
   if (new Set(grants.map((g) => g.id)).size !== grants.length) return invalid();
-  return { head: { identity, revision }, grants };
+  const previews = value.previews;
+  if (previews === undefined) return { head: { identity, revision }, grants };
+  if (
+    !Array.isArray(previews) ||
+    previews.length > 2 ||
+    !previews.every(grantID) ||
+    new Set(previews).size !== previews.length ||
+    !previews.every((id) =>
+      grants.some(
+        (g) => g.id === id && g.action === "collect" && g.source === "chatgpt",
+      ),
+    )
+  )
+    return invalid();
+  return { head: { identity, revision }, grants, previews };
 }
 
 /** 按后台相同的本机命名规则核对响应归属，任务与许可有独立编号。不能凭此推断已经获准。 */

@@ -113,10 +113,29 @@ func (c Decision) command(action policy.Action) policy.LocalCommand {
 	return policy.LocalCommand{RequestKey: c.RequestKey, ExpectedIdentity: c.ExpectedIdentity, ExpectedRevision: c.ExpectedRevision, Action: action}
 }
 
-// Permissions 只返回本机可撤销的范围清单和决定所需的当前修订。
-func (a *App) Permissions() (policy.Status, error) {
+// PermissionView 把后台可查回的导出清单与当前许可配对。许可本身不能证明文件已收到。
+type PermissionView struct {
+	// Status 为同一修订下的可撤销范围，不含原文。
+	policy.Status
+	// Previews 按许可倒序列出仍可查回的导出编号，使用时仍须复核。
+	Previews []string `json:"previews,omitzero"`
+}
+
+// Permissions 取得当前权限和仍可查回的预检。签收、到期和撤销期间不展示半完成的清单。
+func (a *App) Permissions() (PermissionView, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	s, err := a.policy.Status()
-	return s, permissionError(err)
+	if err != nil {
+		return PermissionView{}, permissionError(err)
+	}
+	view := PermissionView{Status: s}
+	for _, g := range s.Grants {
+		if g.Action == policy.Collect && g.Source == "chatgpt" && a.previews[g.ID] != nil {
+			view.Previews = append(view.Previews, g.ID)
+		}
+	}
+	return view, nil
 }
 
 // Revoke 根据当初看到的状态撤销一个许可，重复提交不执行第二次。

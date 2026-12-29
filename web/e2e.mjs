@@ -725,6 +725,46 @@ try {
   await observer.unroute("**/api/permissions", delay);
   await goTo(restart, "任务");
   await idOf(restart);
+  stage = "获准未接收不提供查回，保留两份清单后先处理再接收";
+  const pickFile = async (number) => {
+    await input.setInputFiles({
+      name: "short.json",
+      mimeType: "application/json",
+      buffer: singleExport(),
+    });
+    await collection.fill(number);
+  };
+  const available = observer.getByRole("button", { name: /查回预检 · 集合/ });
+  // 模拟另一份预检先占了接收名额。后台已有许可，但从未接收到正文。
+  await observer.route(
+    "**/api/imports/inspect",
+    (route) => route.fulfill({ status: 409, json: { error: "upload_busy" } }),
+    { times: 1 },
+  );
+  await pickFile("21");
+  await inspectFile.click();
+  await observer.getByText(/本次未接收/).waitFor();
+  await button(observer, "允许临时接收并预检").waitFor();
+  assert.equal(await available.count(), 0);
+  assert.equal(await button(observer, "查回本次预检").count(), 0);
+  for (const number of ["22", "23"]) {
+    await pickFile(number);
+    await inspectFile.click();
+    await observer.getByText("0 条已归档", { exact: true }).waitFor();
+    await goTo(observer, "任务");
+    await goTo(observer, "数据源");
+  }
+  await observer.getByText(/已保留两份临时清单/).waitFor();
+  await pickFile("24");
+  assert.ok(await inspectFile.isDisabled());
+  assert.equal(await available.count(), 2);
+  assert.equal(
+    await observer.getByRole("button", { name: /查回预检 · 集合 21/ }).count(),
+    0,
+  );
+  await observer.getByRole("button", { name: /查回预检 · 集合 22/ }).click();
+  await observer.getByText("0 条已归档", { exact: true }).waitFor();
+  assert.equal(uploadCount.length, 5);
   observer.off("request", captureUpload);
   console.log("合成 ZIP 一次上传、查回预检、选择、阅读和 JSON 重导通过");
   await observer.close();

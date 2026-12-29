@@ -197,10 +197,13 @@ export async function request(
       throw new Rejected("导出不完整或格式不支持。请检查文件后重新预检。");
     if (res.status === 409) {
       const detail: unknown = await res.json();
-      if (record(detail) && detail.error === "upload_busy")
-        throw new RequestError(
-          "已有上传正在处理或临时清单已满，请稍后核对，或在归档页撤销不用的接收许可。",
-        );
+      if (record(detail) && detail.error === "upload_busy") {
+        if (path === "/api/imports/inspect")
+          throw new Rejected(
+            "已有上传正在处理或临时清单已满，本次未接收。请稍后重选，或在归档页撤销不用的接收许可。",
+          );
+        throw new RequestError("还在接收文件，请稍后查回预检。");
+      }
       if (record(detail) && detail.error === "capacity")
         throw new Rejected(
           "本机授权记录已达容量上限，仍可查看和撤销原有许可。",

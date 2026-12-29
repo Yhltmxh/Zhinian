@@ -1,7 +1,7 @@
 /** 临时导出仅在获准后发给当前本机，清单项不含原话。 */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { request } from "../src/api.ts";
+import { Rejected, request } from "../src/api.ts";
 
 const id = "G" + "c".repeat(64);
 const ticket = { grant: id, collection: 2 };
@@ -40,4 +40,28 @@ test("文件按二进制原样交给已配对的本机，禁止带入文件名�
     await assert.rejects(send({ ...ticket, file, ...changes }));
   }
   assert.equal(calls.length, 1);
+});
+
+test("接收时资源占用说明未接单，查回时占用则保留原查询", async (t) => {
+  t.mock.method(globalThis, "fetch", async () =>
+    Response.json({ error: "upload_busy" }, { status: 409 }),
+  );
+  await assert.rejects(
+    request(
+      "/api/imports/inspect",
+      "paired",
+      { ...ticket, file },
+      AbortSignal.timeout(1000),
+    ),
+    (e) => e instanceof Rejected && /临时清单/.test(e.message),
+  );
+  await assert.rejects(
+    request(
+      "/api/imports/preview",
+      "paired",
+      ticket,
+      AbortSignal.timeout(1000),
+    ),
+    (e) => !(e instanceof Rejected) && /稍后/.test(e.message),
+  );
 });

@@ -189,10 +189,25 @@ func TestUploadSlots(t *testing.T) {
 	if _, err := a.InspectUpload(t.Context(), third, body); !errors.Is(err, ErrUploadBusy) || body.Len() != len(exported) {
 		t.Fatal("占满时仍消耗接收许可或读取输入", err)
 	}
+	// 三次许可中只有前两次已完成接收。查回入口不能由许可数量或签发先后推断。
+	check := func(ids ...string) {
+		t.Helper()
+		status, err := a.Permissions()
+		b, marshalErr := json.Marshal(status)
+		var view struct {
+			// Previews 按许可倒序给出可查回的清单编号。
+			Previews []string `json:"previews"`
+		}
+		if err != nil || marshalErr != nil || json.Unmarshal(b, &view) != nil || !reflect.DeepEqual(view.Previews, ids) || strings.Contains(string(b), "合成甲") {
+			t.Fatal("可查回项与当前选择不符，或清单含有标题")
+		}
+	}
+	check(second.Grant, first.Grant)
 	if _, err := a.Revoke(t.Context(), RevokeCommand{Decision: decide(t, a, "4"), Grant: first.Grant}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := a.InspectUpload(t.Context(), third, body); err != nil {
 		t.Fatal("未释放容量", err)
 	}
+	check(third.Grant, second.Grant)
 }

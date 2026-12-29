@@ -211,7 +211,7 @@ HTTP 路径统一以 `/api` 开头，下表省略此前缀和会话认证信息�
 
 | 本机入口 | 请求与响应 |
 |---|---|
-| `GET /permissions` | 当前策略身份、修订和仍可撤销的许可。作决定须明确提交 `requestKey, expectedIdentity, expectedRevision`，首次修订为 0 |
+| `GET /permissions` | 当前策略身份、修订和仍可撤销的许可。可选的 `previews` 只列可查回的导出编号，最多两份。作决定须明确提交 `requestKey, expectedIdentity, expectedRevision`，首次修订为 0 |
 | `POST /imports/prepare` | 提交临时接收决定与集合号 `collection`，取得一次接收许可。浏览器发文件前复核有效期和修订，跨页通知或失联使在途的旧核对失效。接收端仍独立验权 |
 | `POST /imports/inspect` | 只接收 `application/octet-stream`。用两个单值头 `X-Zhinian-Upload`、`X-Zhinian-Collection` 传许可编号和同一集合号，不传文件名、路径、压缩编码或表单。结构或传输不完整返回 `422`，超限返回 `413` |
 | `POST /imports/preview` | 以 `grant, collection` 核对尚有效的导出清单，不重传。条目只含选择信息，已知版本、同批副本、未知结构、缺少关系、不支持、损坏、跳过文件分别统计 |
