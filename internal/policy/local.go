@@ -31,13 +31,13 @@ type Policy struct {
 	data    *local.Data
 	mu      *sync.Mutex
 	now     func() time.Time
-	collect map[string]time.Time
+	collect map[string]intake
 	initial string
 }
 
 // New 只绑定当前数据根，不创建默认授权。实例中各业务模块共用同一个 Policy。
 func New(data *local.Data) *Policy {
-	return &Policy{data: data, initial: sum([]byte(rand.Text())), mu: data.CommitLock(), now: time.Now, collect: make(map[string]time.Time)}
+	return &Policy{data: data, initial: sum([]byte(rand.Text())), mu: data.CommitLock(), now: time.Now, collect: make(map[string]intake)}
 }
 
 // Action 是已实现的本地用途。未知动作一律拒绝。
@@ -348,12 +348,12 @@ func (p *Policy) Decide(ctx context.Context, c LocalCommand) (Receipt, bool, err
 	}
 	if c.Action == Collect {
 		// 临时接收许可不从磁盘恢复，丢失或过期时需用户重新决定。
-		for k, end := range p.collect {
-			if !now.Before(end) {
+		for k, window := range p.collect {
+			if !now.Before(window.until) {
 				delete(p.collect, k)
 			}
 		}
-		p.collect[id] = now.Add(15 * time.Minute)
+		p.collect[id] = intake{until: now.Add(15 * time.Minute)}
 	}
 	if c.Action == Revoke {
 		delete(p.collect, c.Grant)
@@ -390,10 +390,12 @@ func (p *Policy) authorize(ctx context.Context, want Access) error {
 			if id != want.Grant {
 				continue
 			}
-			if want.Record != "" || !p.now().Before(p.collect[id]) || d.revoked(id) {
+			window := p.collect[id]
+			if want.Record != "" || window.used || !p.now().Before(window.until) || d.revoked(id) {
 				return ErrDenied
 			}
-			delete(p.collect, id)
+			window.used = true
+			p.collect[id] = window
 			return nil
 		}
 		if !slices.Contains(c.Records, want.Record) {

@@ -1,0 +1,122 @@
+package policy
+
+import (
+	"context"
+	"slices"
+	"time"
+)
+
+// 一次临时资料接收开始就消费许可。接收期结束前仅可在原进程对本次输入作选择。
+type intake struct {
+	until time.Time
+	used  bool
+}
+
+// Grant 显示仍可撤销的决定及范围大小，不返回请求键、原文指纹和正文。
+type Grant struct {
+	// ID 用于明确选择撤销对象。
+	ID string `json:"id"`
+	// Action 说明这次决定允许的用途。
+	Action Action `json:"action"`
+	// Source 表示许可所属数据源。
+	Source string `json:"source"`
+	// Collection 表示来源下的本地集合。
+	Collection string `json:"collection"`
+	// Count 是仍由这份决定覆盖的原文版本数。接收仅针对一次输入，为 0。
+	Count int `json:"count"`
+	// Time 记录当时的决定时间，不用于选择最新版本。
+	Time time.Time `json:"time"`
+}
+
+// Status 提供在同一修订下取得的权限清单，执行时仍须重新判定。
+type Status struct {
+	// Head 与下一条用户决定一起提交。
+	Head Head `json:"head"`
+	// Grants 按修订倒序列出有效决定，不含被后来阅读决定完全取代的条目。
+	Grants []Grant `json:"grants"`
+}
+
+// Status 只读当前权限，过期的接收和失效的阅读许可不进入可操作清单。
+func (p *Policy) Status() (Status, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	d, err := p.load()
+	if err != nil {
+		return Status{}, err
+	}
+	result := Status{Head: p.head(d)}
+	revoked := map[string]bool{}
+	seen := map[string]bool{}
+	now := p.now()
+	for _, e := range slices.Backward(d.Entries) {
+		c := e.Command
+		if c.Action == Revoke {
+			revoked[c.Grant] = true
+			continue
+		}
+		id := d.grantID(c.RequestKey)
+		count := len(c.Records)
+		if c.Action == Read {
+			// 即使新许可已撤销，也不能重新展示旧许可覆盖同一版本。
+			count = 0
+			for _, record := range c.Records {
+				key := c.Source + "\x00" + c.Collection + "\x00" + record
+				if !seen[key] {
+					seen[key] = true
+					count++
+				}
+			}
+		}
+		if revoked[id] || c.Action == Read && count == 0 || c.Action == Collect && !now.Before(p.collect[id].until) {
+			continue
+		}
+		result.Grants = append(result.Grants, Grant{ID: id, Action: c.Action, Source: c.Source, Collection: c.Collection, Count: count, Time: e.Time})
+	}
+	return result, nil
+}
+
+// Selection 核对已消费的临时接收许可，返回内存选择的最晚保留时间，不能用于第二次接收。
+func (p *Policy) Selection(id string) (time.Time, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	d, err := p.load()
+	if err != nil {
+		return time.Time{}, err
+	}
+	window := p.collect[id]
+	if window.used && p.now().Before(window.until) && !d.revoked(id) {
+		for _, e := range d.Entries {
+			if e.Command.Action == Collect && d.grantID(e.Command.RequestKey) == id {
+				return window.until, nil
+			}
+		}
+	}
+	return time.Time{}, ErrDenied
+}
+
+// AcquireStore 在永久签收前一次核对完整选择和原决定。成功后须在本次提交结束时释放。
+func (p *Policy) AcquireStore(ctx context.Context, grant string, c LocalCommand) (func(), error) {
+	if c.Action != Store {
+		return nil, ErrDenied
+	}
+	hash := c.hash()
+	p.mu.Lock()
+	if err := ctx.Err(); err != nil {
+		p.mu.Unlock()
+		return nil, err
+	}
+	d, err := p.load()
+	if err != nil {
+		p.mu.Unlock()
+		return nil, err
+	}
+	if d.grantID(c.RequestKey) == grant && !d.revoked(grant) {
+		for _, e := range d.Entries {
+			if e.Hash == hash {
+				return p.mu.Unlock, nil
+			}
+		}
+	}
+	p.mu.Unlock()
+	return nil, ErrDenied
+}
