@@ -98,6 +98,11 @@ export class RequestError extends Error {}
 /** 后台明确拒绝本次命令。可调整参数重新决定，不能将回执丢失等同于拒绝。 */
 export class Rejected extends RequestError {}
 
+/** 每次新的明确决定生成独立键。核对丢失的回执时须复用当时的键和参数。 */
+export function requestKey() {
+  return crypto.randomUUID().replaceAll("-", "");
+}
+
 /** 所有私有请求只发往本站固定路径。body 未传时只读，不自动重发命令。 */
 export async function request(
   path: string,

@@ -129,3 +129,85 @@ test("取消回执必须前进一代，命中所选目标且保留已确认结�
   ])
     assert.throws(() => cancellation(result, before, target));
 });
+
+const storing = { ...base, kind: "import", items: [pending, pending] };
+const blocked = {
+  ...storing,
+  revision: 4,
+  state: "paused",
+  waitReason: "policy",
+  items: [done, pending],
+};
+const resumed = {
+  ...storing,
+  revision: 5,
+  state: "running",
+  items: [done, pending],
+};
+
+test("归档任务按选中数量显示，暂停原因与续办修订必须相符", () => {
+  for (const value of [
+    storing,
+    blocked,
+    resumed,
+    { ...blocked, revision: 6 },
+    { ...resumed, revision: 6, state: "completed", items: [done, duplicate] },
+    { ...storing, revision: 5, state: "completed", items: [done, done] },
+    { ...storing, revision: 7, state: "cancelled", items: [done, skipped] },
+    ...["permission", "storage", "file_conflict", "invalid"].map((reason) => ({
+      ...storing,
+      state: "completed",
+      revision: 4,
+      items: [{ outcome: "failed", reason }, duplicate],
+    })),
+  ])
+    assert.deepEqual(job(value), value);
+  for (const value of [
+    { ...storing, items: [] },
+    { ...storing, items: Array(1001).fill(pending) },
+    { ...base, state: "paused", waitReason: "policy", revision: 3 },
+    { ...blocked, waitReason: undefined },
+    { ...blocked, waitReason: "untrusted" },
+    { ...blocked, revision: 3 },
+    { ...blocked, revision: 5 },
+    { ...resumed, revision: 4 },
+    { ...resumed, waitReason: "policy" },
+    {
+      ...finished,
+      items: [done, duplicate, { outcome: "failed", reason: "permission" }],
+    },
+    {
+      ...storing,
+      revision: 4,
+      state: "completed",
+      items: [done, { outcome: "failed", reason: "x" }],
+    },
+  ])
+    assert.throws(() => job(value), /格式/);
+});
+
+test("停办和续办回执不可增加项、改变此前结果或命中其他任务", async () => {
+  const { resumption } = await import("../src/tasks/jobs.ts");
+  assert.deepEqual(resumption(resumed, blocked), resumed);
+  for (const value of [
+    { ...resumed, id: other },
+    { ...resumed, revision: 7 },
+    { ...resumed, items: [duplicate, pending] },
+    { ...resumed, items: [done, pending, pending] },
+    blocked,
+  ])
+    assert.throws(() => resumption(value, blocked), /格式/);
+  assert.throws(
+    () =>
+      cancellation(
+        {
+          ...storing,
+          state: "cancelled",
+          revision: 2,
+          items: [skipped, skipped, skipped],
+        },
+        storing,
+      ),
+    /格式/,
+  );
+});

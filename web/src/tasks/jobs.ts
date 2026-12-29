@@ -6,19 +6,28 @@ export interface Item {
   /** 待处理、已通过、已复用、异常、已跳过。 */
   outcome: "pending" | "done" | "reused" | "failed" | "skipped";
   /** 通过或待处理时无原因。 */
-  reason: "" | "duplicate" | "invalid" | "cancelled";
+  reason:
+    | ""
+    | "duplicate"
+    | "invalid"
+    | "cancelled"
+    | "permission"
+    | "file_conflict"
+    | "storage";
 }
 
 /** 已配对用户可见的进度。签收后以 ID 和修订跟踪，不凭时间推断先后。 */
 export interface Job {
   /** 当前主体下的稳定任务 ID。 */
   id: string;
-  /** 只接受已实现的合成演示。 */
-  kind: "demo";
+  /** 后台试跑检查格式，归档任务实际保存选定原文。 */
+  kind: "demo" | "import";
   /** 同一任务的落盘顺序，从 1 开始。 */
   revision: number;
   /** 终态仍需展开核对各项结果。 */
-  state: "queued" | "running" | "completed" | "cancelled";
+  state: "queued" | "running" | "paused" | "completed" | "cancelled";
+  /** 仅暂停时出现。共享许可不可读时须等用户明确续办。 */
+  waitReason?: "policy";
   /** 后台给出的首次签收 UTC 时刻。 */
   created: string;
   /** 最近已确认进度的 UTC 时刻。 */
@@ -35,14 +44,19 @@ export interface JobList {
   isolated: number;
 }
 
-function item(input: unknown): Item {
+function item(input: unknown, kind: Job["kind"]): Item {
   if (!record(input)) return invalid();
   const { outcome, reason } = input;
   if (
     ((outcome === "pending" || outcome === "done") && reason === "") ||
     (outcome === "skipped" && reason === "cancelled") ||
     (outcome === "reused" && reason === "duplicate") ||
-    (outcome === "failed" && reason === "invalid")
+    (outcome === "failed" &&
+      (reason === "invalid" ||
+        (kind === "import" &&
+          (reason === "permission" ||
+            reason === "storage" ||
+            reason === "file_conflict"))))
   )
     return { outcome, reason };
   return invalid();
@@ -74,9 +88,10 @@ export function job(input: unknown, expected?: string): Job {
   if (
     !jobID(id) ||
     (expected !== undefined && id !== expected) ||
-    kind !== "demo" ||
+    (kind !== "demo" && kind !== "import") ||
     (state !== "queued" &&
       state !== "running" &&
+      state !== "paused" &&
       state !== "completed" &&
       state !== "cancelled") ||
     !count(revision) ||
@@ -84,10 +99,15 @@ export function job(input: unknown, expected?: string): Job {
     !instant(created) ||
     !instant(updated) ||
     !Array.isArray(input.items) ||
-    input.items.length !== 3
+    (kind === "demo"
+      ? input.items.length !== 3
+      : input.items.length < 1 || input.items.length > 1000) ||
+    (state === "paused"
+      ? kind !== "import" || input.waitReason !== "policy"
+      : "waitReason" in input)
   )
     return invalid();
-  const items = input.items.map(item);
+  const items = input.items.map((v: unknown) => item(v, kind));
   let pending = false,
     skipped = 0;
   for (const i of items) {
@@ -96,7 +116,8 @@ export function job(input: unknown, expected?: string): Job {
     else if (pending || state === "queued") return invalid();
   }
   if (
-    pending !== (state === "queued" || state === "running") ||
+    pending !==
+      (state === "queued" || state === "running" || state === "paused") ||
     (state === "cancelled" && !skipped) ||
     (state === "completed" && skipped === items.length)
   )
@@ -107,12 +128,24 @@ export function job(input: unknown, expected?: string): Job {
     const processed = resolved - skipped;
     if (
       revision < (processed > 0 ? 3 + processed : 2) ||
-      revision > 2 + items.length
+      (kind === "demo" && revision > 2 + items.length)
     )
       return invalid();
-  } else if (revision !== resolved + (state === "queued" ? 1 : 2))
-    return invalid();
-  return { id, kind, state, revision, created, updated, items };
+  } else if (kind === "demo" || state === "queued") {
+    if (revision !== resolved + (state === "queued" ? 1 : 2)) return invalid();
+  } else {
+    // 每次暂停与继续各增加一代。暂停期间也可能更正已发布项或取消最后一个待办。
+    const extra = revision - resolved - 2;
+    if (
+      extra < 0 ||
+      (state === "running" && extra % 2 !== 0) ||
+      (state === "paused" && extra % 2 !== 1)
+    )
+      return invalid();
+  }
+  const result: Job = { id, kind, state, revision, created, updated, items };
+  if (state === "paused") result.waitReason = "policy";
+  return result;
 }
 
 /** 拒绝同一清单内的重复 ID，避免把一项的取消操作发送给其他记录。 */
@@ -146,6 +179,7 @@ export function cancellation(
   if (
     updated.created !== current.created ||
     updated.kind !== current.kind ||
+    updated.items.length !== current.items.length ||
     updated.revision !== current.revision + 1
   )
     return invalid();
@@ -171,5 +205,25 @@ export function cancellation(
       ? "cancelled"
       : "completed";
   if (!hits || updated.state !== state) return invalid();
+  return updated;
+}
+
+/** 续办首个响应只解除暂停。新成果从后续进度读取，不能借机改变已有条目。 */
+export function resumption(input: unknown, current: Job): Job {
+  const updated = job(input, current.id);
+  if (
+    current.state !== "paused" ||
+    updated.state !== "running" ||
+    current.kind !== updated.kind ||
+    current.created !== updated.created ||
+    updated.revision !== current.revision + 1 ||
+    updated.items.length !== current.items.length ||
+    current.items.some(
+      (i, n) =>
+        i.outcome !== updated.items[n]?.outcome ||
+        i.reason !== updated.items[n]?.reason,
+    )
+  )
+    return invalid();
   return updated;
 }

@@ -1,8 +1,22 @@
 /** 展示当前主体的签收记录和逐项进度。只有显式命令才会改变后台任务。 */
 import { useEffect, useRef, useState } from "react";
-import { request, record, feedback, Rejected } from "../api.ts";
+import {
+  request,
+  requestKey,
+  record,
+  feedback,
+  invalid,
+  Rejected,
+} from "../api.ts";
 import { useAction } from "../action.ts";
-import { job, jobID, type Job, cancellation } from "./jobs.ts";
+import {
+  job,
+  jobID,
+  type Job,
+  type Item,
+  cancellation,
+  resumption,
+} from "./jobs.ts";
 import { useJobs } from "./useJobs.ts";
 
 /** 入口只接收当前页面的配对身份，任务本身归后台。 */
@@ -45,6 +59,7 @@ type CancelCommand = {
 const states = {
   queued: "等待中",
   running: "进行中",
+  paused: "已暂停",
   completed: "已结束",
   cancelled: "已停止",
 };
@@ -55,6 +70,27 @@ const outcomes = {
   failed: "格式异常",
   skipped: "已取消",
 };
+const kinds = { demo: "合成预检", import: "会话归档" };
+
+function itemStatus(kind: Job["kind"], item: Item) {
+  if (kind === "demo") return outcomes[item.outcome];
+  if (item.outcome === "done") return "已归档";
+  if (item.outcome === "reused") return "已复用原文";
+  switch (item.reason) {
+    case "storage":
+      return "存储待核对，请保留现有文件和记录。";
+    case "permission":
+      return "保存许可已失效，未继续写入。";
+    case "file_conflict":
+      return "目标已改变，原文件保留。";
+    case "":
+    case "duplicate":
+    case "cancelled":
+    case "invalid":
+      return outcomes[item.outcome];
+  }
+}
+
 const names = ["原会话", "相同副本", "缺字段记录"];
 const clock = new Intl.DateTimeFormat("zh-CN", {
   month: "2-digit",
@@ -79,10 +115,6 @@ function previousID(): string {
   return record(state) && jobID(state.task) ? state.task : "";
 }
 
-function requestKey() {
-  return crypto.randomUUID().replaceAll("-", "");
-}
-
 /** 接单前明确说明本机保存范围。查询或恢复页面不会再次提交任务。 */
 export function Tasks({ token, expire }: TasksProps) {
   const [selected, setSelected] = useState(previousID);
@@ -90,7 +122,7 @@ export function Tasks({ token, expire }: TasksProps) {
   const [notice, setNotice] = useState("");
   const [unconfirmed, setUnconfirmed] = useState<DemoCommand | null>(null);
   const [startError, setStartError] = useState("");
-  const [cancelError, setCancelError] = useState<{
+  const [commandError, setCommandError] = useState<{
     id: string;
     revision: number;
     message: string;
@@ -106,7 +138,10 @@ export function Tasks({ token, expire }: TasksProps) {
   const jobs = list?.jobs ?? [];
   const current = selected ? jobs.find((j) => j.id === selected) : jobs[0];
   const active =
-    current && (current.state === "queued" || current.state === "running");
+    current &&
+    (current.state === "queued" ||
+      current.state === "running" ||
+      current.state === "paused");
   const blocked = action.pending || !!error;
 
   useEffect(() => {
@@ -125,7 +160,7 @@ export function Tasks({ token, expire }: TasksProps) {
   function select(id: string) {
     history.replaceState({ task: id }, "");
     setSelected(id);
-    setCancelError(null);
+    setCommandError(null);
     setNotice("");
     requestAnimationFrame(() => detailTitle.current?.focus());
   }
@@ -138,8 +173,12 @@ export function Tasks({ token, expire }: TasksProps) {
         setUnconfirmed(cmd);
         setNotice("");
         setStartError("");
-        setCancelError(null);
-        return job(await request("/api/jobs/demo", token, cmd, signal));
+        setCommandError(null);
+        const accepted = job(
+          await request("/api/jobs/demo", token, cmd, signal),
+        );
+        if (accepted.kind !== "demo") return invalid();
+        return accepted;
       },
       (j) => {
         acknowledge(j);
@@ -162,7 +201,7 @@ export function Tasks({ token, expire }: TasksProps) {
       ...target,
     };
     setNotice("");
-    setCancelError(null);
+    setCommandError(null);
     action.submit(
       async (signal) =>
         cancellation(
@@ -180,7 +219,31 @@ export function Tasks({ token, expire }: TasksProps) {
         );
       },
       (err) =>
-        setCancelError({
+        setCommandError({
+          id: j.id,
+          revision: j.revision,
+          message: feedback(err),
+        }),
+    );
+  }
+
+  function resume(j: Job) {
+    const cmd = { requestKey: requestKey(), expectedRevision: j.revision };
+    setNotice("");
+    setCommandError(null);
+    action.submit(
+      async (signal) =>
+        resumption(
+          await request("/api/jobs/" + j.id + "/resume", token, cmd, signal),
+          j,
+        ),
+      (updated) => {
+        acknowledge(updated);
+        select(j.id);
+        setNotice("已按原范围继续归档。");
+      },
+      (err) =>
+        setCommandError({
           id: j.id,
           revision: j.revision,
           message: feedback(err),
@@ -237,10 +300,10 @@ export function Tasks({ token, expire }: TasksProps) {
           </button>
         </div>
       </section>
-      {cancelError &&
-        current?.id === cancelError.id &&
-        current.revision === cancelError.revision && (
-          <p role="alert">{cancelError.message}</p>
+      {commandError &&
+        current?.id === commandError.id &&
+        current.revision === commandError.revision && (
+          <p role="alert">{commandError.message}</p>
         )}
       {startError && (
         <p role="alert">
@@ -282,7 +345,7 @@ export function Tasks({ token, expire }: TasksProps) {
                     onClick={() => select(j.id)}
                   >
                     <span className="row spread">
-                      <strong>合成预检</strong>
+                      <strong>{kinds[j.kind]}</strong>
                       <span className="tag">{states[j.state]}</span>
                     </span>
                     <span className="row spread">
@@ -299,7 +362,8 @@ export function Tasks({ token, expire }: TasksProps) {
             <section aria-label="任务详情" className="panel task-detail">
               <div className="row spread">
                 <h2 tabIndex={-1} ref={detailTitle}>
-                  合成预检 <span className="tag">{states[current.state]}</span>
+                  {kinds[current.kind]}{" "}
+                  <span className="tag">{states[current.state]}</span>
                 </h2>
                 {active && (
                   <button
@@ -311,6 +375,16 @@ export function Tasks({ token, expire }: TasksProps) {
                   </button>
                 )}
               </div>
+              {current.state === "paused" && (
+                <div className="notice">
+                  <p>
+                    暂时无法核对本机授权。请先检查存储，恢复后按原许可继续。停止整批会保留已归档的会话。
+                  </p>
+                  <button disabled={blocked} onClick={() => resume(current)}>
+                    继续归档
+                  </button>
+                </div>
+              )}
               <p className="row spread" role="status">
                 <span>进度 {progress(current)}</span>
                 <small>
@@ -330,7 +404,11 @@ export function Tasks({ token, expire }: TasksProps) {
                   <li key={index}>
                     <span className="ordinal">{index + 1}</span>
                     <div>
-                      <strong>{names[index]}</strong>
+                      <strong>
+                        {current.kind === "import"
+                          ? "所选会话 " + (index + 1)
+                          : names[index]}
+                      </strong>
                       <p className={item.outcome}>
                         {item.outcome === "pending" &&
                         current.state === "running" &&
@@ -339,7 +417,7 @@ export function Tasks({ token, expire }: TasksProps) {
                             (i) => i.outcome === "pending",
                           )
                           ? "正在处理"
-                          : outcomes[item.outcome]}
+                          : itemStatus(current.kind, item)}
                       </p>
                     </div>
                     {item.outcome === "pending" && (
