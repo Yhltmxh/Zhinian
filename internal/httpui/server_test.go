@@ -2,6 +2,7 @@ package httpui
 
 import (
 	"encoding/json/v2"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -48,8 +49,10 @@ func paired(t *testing.T, s *Server, code string) string {
 
 func TestPairOnce(t *testing.T) {
 	var code string
-	s := New(host, func(value string) { code = value })
-	s.PairingCode()
+	s := New(host, func(value string) error { code = value; return nil })
+	if err := s.PairingCode(); err != nil {
+		t.Fatal(err)
+	}
 	if len(code) != 8 {
 		t.Fatal("启动窗口未显示 8 位短码")
 	}
@@ -62,9 +65,11 @@ func TestPairOnce(t *testing.T) {
 func TestPairBoundaries(t *testing.T) {
 	var code string
 	clock := time.Unix(1000, 0)
-	s := New(host, func(value string) { code = value })
+	s := New(host, func(value string) error { code = value; return nil })
 	s.now = func() time.Time { return clock }
-	s.PairingCode()
+	if err := s.PairingCode(); err != nil {
+		t.Fatal(err)
+	}
 	for name, alter := range map[string]func(*http.Request){
 		"host":             func(r *http.Request) { r.Host = "localhost:53107" },
 		"origin":           func(r *http.Request) { r.Header.Set("Origin", "http://127.0.0.1:53108") },
@@ -86,7 +91,9 @@ func TestPairBoundaries(t *testing.T) {
 		})
 	}
 	paired(t, s, code)
-	s.PairingCode()
+	if err := s.PairingCode(); err != nil {
+		t.Fatal(err)
+	}
 	for range 5 {
 		if exchange(s, "bad").Code != 401 {
 			t.Fatal("应拒绝错码")
@@ -96,7 +103,9 @@ func TestPairBoundaries(t *testing.T) {
 		t.Error("五次失败后仍可配对")
 	}
 	clock = clock.Add(time.Minute)
-	s.PairingCode()
+	if err := s.PairingCode(); err != nil {
+		t.Fatal(err)
+	}
 	clock = clock.Add(2 * time.Minute)
 	if exchange(s, code).Code != 401 {
 		t.Error("短码过期后仍可配对")
@@ -110,9 +119,11 @@ func TestPairBoundaries(t *testing.T) {
 func TestPrivatePreflight(t *testing.T) {
 	now := time.Unix(1000, 0)
 	var code string
-	s := New(host, func(value string) { code = value })
+	s := New(host, func(value string) error { code = value; return nil })
 	s.now = func() time.Time { return now }
-	s.PairingCode()
+	if err := s.PairingCode(); err != nil {
+		t.Fatal(err)
+	}
 	const item = `{"title":"合成","messages":[{"role":"user","text":"<img src='https://invalid.example/x'>"}]}`
 	run := func(data, token string) *httptest.ResponseRecorder {
 		return serve(s, request("POST", "/api/demo", data, token))
@@ -139,8 +150,10 @@ func TestPrivatePreflight(t *testing.T) {
 
 func TestReissueInTerminal(t *testing.T) {
 	var shown []string
-	s := New(host, func(value string) { shown = append(shown, value) })
-	s.PairingCode()
+	s := New(host, func(value string) error { shown = append(shown, value); return nil })
+	if err := s.PairingCode(); err != nil {
+		t.Fatal(err)
+	}
 	paired(t, s, shown[0])
 	issue := func() *httptest.ResponseRecorder { return serve(s, request("POST", "/api/ticket", "{}", "")) }
 	w := issue()
@@ -155,8 +168,10 @@ func TestReissueInTerminal(t *testing.T) {
 
 func TestConcurrentExchange(t *testing.T) {
 	var code string
-	s := New(host, func(value string) { code = value })
-	s.PairingCode()
+	s := New(host, func(value string) error { code = value; return nil })
+	if err := s.PairingCode(); err != nil {
+		t.Fatal(err)
+	}
 	// 两个页面争用同一票据。等待两份响应后核对成功数，不靠延时猜顺序。
 	status := make(chan int, 2)
 	for range 2 {
@@ -170,8 +185,10 @@ func TestConcurrentExchange(t *testing.T) {
 
 func TestInvalidSessionCannotReachApp(t *testing.T) {
 	var code string
-	s := New(host, func(value string) { code = value })
-	s.PairingCode()
+	s := New(host, func(value string) error { code = value; return nil })
+	if err := s.PairingCode(); err != nil {
+		t.Fatal(err)
+	}
 	token := paired(t, s, code)
 	for _, method := range []string{"POST", "GET"} {
 		r := request(method, "/api/demo", "[]", token)
@@ -185,4 +202,72 @@ func TestInvalidSessionCannotReachApp(t *testing.T) {
 			t.Errorf("异常配对正文应拒绝，得到 %d", w.Code)
 		}
 	}
+}
+
+func TestDisplayIsPartOfIssuing(t *testing.T) {
+	// 第一张票据的显示越过五秒冷却。阻止乱序显示，不让最后可见的码失效。
+	entered := make(chan string, 1)
+	resume := make(chan struct{})
+	finished := make(chan int, 1)
+	clock := time.Unix(1000, 0)
+	s := New(host, func(value string) error {
+		if clock.Unix() == 1000 {
+			entered <- value
+			<-resume
+		}
+		return nil
+	})
+	s.now = func() time.Time { return clock }
+	issue := func() int { return serve(s, request("POST", "/api/ticket", "{}", "")).Code }
+	go func() { finished <- issue() }()
+	code := <-entered
+	clock = clock.Add(3 * time.Minute)
+	status := issue()
+	close(resume)
+	if <-finished != 200 || status != 429 {
+		t.Fatalf("显示未完成时不能覆盖票据，得到 %d", status)
+	}
+	paired(t, s, code)
+
+	// 显示失败不得报告已显示，也不留下可兑付的票据。
+	broken := New(host, func(value string) error { code = value; return errors.New("synthetic") })
+	w := serve(broken, request("POST", "/api/ticket", "{}", ""))
+	if w.Code != 503 || strings.Contains(w.Body.String(), "synthetic") || exchange(broken, code).Code != 401 {
+		t.Fatal("启动窗口不可写时应拒绝兑付并脱敏")
+	}
+}
+
+func TestExactLifetimeLimits(t *testing.T) {
+	var code string
+	now := time.Unix(1000, 0)
+	s := New(host, func(value string) error { code = value; return nil })
+	s.now = func() time.Time { return now }
+	if err := s.PairingCode(); err != nil {
+		t.Fatal(err)
+	}
+	for range 4 {
+		if exchange(s, "bad").Code != 401 {
+			t.Fatal("应拒绝错误短码")
+		}
+	}
+	now = now.Add(2*time.Minute - time.Nanosecond)
+	token := paired(t, s, code)
+	now = now.Add(30*time.Minute - time.Nanosecond)
+	if !s.authenticated(request("POST", "/api/demo", "", token)) {
+		t.Error("会话提前到期")
+	}
+	issue := func() int { return serve(s, request("POST", "/api/ticket", "{}", "")).Code }
+	if issue() != 200 {
+		t.Fatal("无法申请新码")
+	}
+	old := code
+	now = now.Add(5*time.Second - time.Nanosecond)
+	if issue() != 429 {
+		t.Error("申请过快却未限流")
+	}
+	now = now.Add(time.Nanosecond)
+	if issue() != 200 || exchange(s, old).Code != 401 {
+		t.Error("冷却结束应能重发，且旧码作废")
+	}
+	paired(t, s, code)
 }

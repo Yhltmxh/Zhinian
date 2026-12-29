@@ -18,8 +18,9 @@ import (
 // Server 只供绑定到 127.0.0.1 动态端口的单个实例使用。
 type Server struct {
 	host       string
-	display    func(string)
+	display    func(string) error
 	now        func() time.Time
+	issuing    sync.Mutex
 	mu         sync.Mutex
 	code       string
 	expires    time.Time
@@ -28,32 +29,46 @@ type Server struct {
 	sessions   map[string]time.Time
 }
 
-// New 按监听所得的 host:port 建立会话，display 仅在启动器窗口显示短码。
-func New(host string, display func(string)) *Server {
+// New 按监听所得的 host:port 建立会话，display 只向启动窗口同步显示短码。
+// 同一实例不会重叠调用 display，回调失败时不激活短码。
+func New(host string, display func(string) error) *Server {
 	return &Server{host: host, display: display, now: time.Now, sessions: make(map[string]time.Time)}
 }
 
 // PairingCode 在启动窗口显示替代旧码的短码，两分钟内有效，最多尝试五次。
-func (s *Server) PairingCode() {
-	s.issue(false)
+// 失败时应回到启动器提示，不能宣称用户可以配对。
+func (s *Server) PairingCode() error {
+	return s.issue(false)
 }
 
-func (s *Server) issue(browser bool) bool {
-	code := rand.Text()[:8]
-	s.mu.Lock()
+var errBusy = errors.New("请稍后再申请配对码")
+
+func (s *Server) issue(browser bool) error {
+	// 慢窗口可能跨过重发冷却。上一张码还没有显示完就拒绝后来的申请，
+	// 避免窗口最后显示的恰是失效码，也不让窗口 I/O 阻塞已配对页面。
+	if !s.issuing.TryLock() {
+		return errBusy
+	}
+	defer s.issuing.Unlock()
 	if browser {
 		if s.now().Before(s.nextTicket) {
-			s.mu.Unlock()
-			return false
+			return errBusy
 		}
 		s.nextTicket = s.now().Add(5 * time.Second)
 	}
+	s.mu.Lock()
+	s.code = ""
+	s.mu.Unlock()
+	code := rand.Text()[:8]
+	if err := s.display(code); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.code = code
 	s.expires = s.now().Add(2 * time.Minute)
 	s.tries = 5
-	s.mu.Unlock()
-	s.display(code)
-	return true
+	return nil
 }
 
 func (s *Server) authenticated(r *http.Request) bool {
@@ -185,6 +200,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			fail(w, 401, "pair_failed")
 			return
 		}
+		// token 只交付本次页面，30 分钟内有效，不写 Cookie。
 		reply(w, 200, map[string]string{"token": token})
 		return
 	}
@@ -192,10 +208,15 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if !decode(w, r, 1024, &struct{}{}) {
 			return
 		}
-		if !s.issue(true) {
-			fail(w, 429, "slow_down")
+		if err := s.issue(true); err != nil {
+			if errors.Is(err, errBusy) {
+				fail(w, 429, "slow_down")
+			} else {
+				fail(w, 503, "display_failed")
+			}
 			return
 		}
+		// shown 只确认启动窗口完成了显示，不能作为登录凭据。
 		reply(w, 200, map[string]bool{"shown": true})
 		return
 	}

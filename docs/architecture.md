@@ -280,7 +280,7 @@ tags: [计算机网络, TCP]
 
 ### 5.2 本机访问与隐私
 
-**当前契约。** 浏览器使用 `/api/` 前缀和 `X-Zhinian-Request: 1`。启动窗口显示 8 位短码，两分钟内可尝试五次。`POST /api/pair` 以 `code` 交换 30 分钟会话，后续使用 `X-Zhinian-Session`，刷新后可用 `POST /api/ticket` 让窗口重显新码，五秒内仅一次。`POST /api/demo` 在内存核对合成数组，最多 1 MiB、1000 条，不接收导出格式。
+**当前契约。** 浏览器使用 `/api/` 前缀和 `X-Zhinian-Request: 1`。启动窗口显示 8 位短码，两分钟内可尝试五次。`POST /api/pair` 以 `code` 交换 30 分钟会话，后续使用 `X-Zhinian-Session`，刷新后可用 `POST /api/ticket` 让窗口重显新码，五秒内仅一次。显示结束后才生效，显示中或冷却期返回 `429 slow_down`，显示失败返回 `503 display_failed` 且不发行短码。`POST /api/demo` 在内存核对合成数组，最多 1 MiB、1000 条，不接收导出格式。
 
 - 仅监听 `127.0.0.1` 的动态端口，精确核对 Host。启动器提供短时一次性本机登录凭据，首选本机窗口显示配对码，限次且过期作废。同源页面交换为仅保存在页面内存的短会话，所有私有 API 要求专用认证头。刷新失去会话可从已有实例重新配对并查询任务。更改状态要求精确同源 Origin、专用请求头与正确内容类型，拒绝跨域和未认证读取。禁止远程脚本、嵌框和跨源资源，私有响应禁缓存。参照 [OWASP 跨站请求防护](https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html)。
 - A 按文本展示原文和差异，不执行 HTML，不自动加载远程图片或打开链接。上传只检查支持的条目，限制文件数、解压后实际字节、嵌套深度和处理时间。拒绝绝对路径、路径穿越、设备名、数据流、重解析点和大小写冲突，禁止把压缩包批量解到库。普通路径优先用 [Go 受限根目录 API](https://go.dev/blog/osroot)，原生替换另校验目录和文件身份。参照 [OWASP 文件上传防护](https://cheatsheetseries.owasp.org/cheatsheets/File_Upload_Cheat_Sheet.html)。
