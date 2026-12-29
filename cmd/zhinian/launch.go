@@ -58,12 +58,15 @@ func launch(ctx context.Context, args []string, out io.Writer, browse func(strin
 	}
 	data, err := local.OpenWorkspace(*dir, *vault, *sources)
 	if errors.Is(err, local.ErrInUse) {
+		if err := notify(ctx, *dir, *manual, out); err != nil {
+			return err
+		}
 		if *vault != "" || *sources != "" {
 			if _, err := fmt.Fprintln(out, "原窗口沿用已选目录。需要更换时，请先停止原实例。"); err != nil {
 				return err
 			}
 		}
-		return notify(ctx, *dir, *manual, out)
+		return nil
 	}
 	if err != nil {
 		return err

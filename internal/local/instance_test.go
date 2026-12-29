@@ -125,3 +125,17 @@ func TestActivationRejectsAmbiguousPath(t *testing.T) {
 		t.Fatal("使用了父级跳转后指向的实例")
 	}
 }
+
+func TestActivationDoesNotProbeLibrary(t *testing.T) {
+	t.Setenv("LOCALAPPDATA", t.TempDir())
+	dir := t.TempDir()
+	d, err := OpenWorkspace(t.TempDir(), dir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release(t, d)
+	// 即使尝试者看见排他锁，也不允许进入此库读取 private/run。
+	if host, proof, _, err := Activation(dir, false); !errors.Is(err, ErrLibrary) || host != "" || proof != "" {
+		t.Fatal("试图联系非数据根", err)
+	}
+}

@@ -420,6 +420,8 @@ A-06 启动参数 `-vault`、`-sources` 仅选择本次运行的已有库。`Ope
 
 A-06 将互斥范围扩展到跨实例的父子目录。数据根和自选库在实际祖先上持共享标记，根本身排他。默认库已在本实例的数据根下。Linux 共享与排他使用目录锁。Windows 先按目录身份公开本次占用，再通过[已有命名对象](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-openmutexw)核对其他用途和子树占用。并发冲突可以双方都停。应用数据区的库锁也须避开其他实例或本实例的两库。强停由系统收回这些句柄。此约束对协作的当前版本生效。升级前须退出所有旧实例。
 
+重复启动遇到占用时，先核对该目录确为活动的数据根。Windows 查看数据根命名对象，Linux 使用目录句柄上的[打开文件描述锁](https://man7.org/linux/man-pages/man2/fcntl_locking.2.html)标记用途。普通目录锁也可能属于库或正在使用其子树的实例，此时不查联络信息。
+
 `private/run/contact.json` 只保存实际回环地址和一次性唤醒凭据。Windows 用当前用户 [DPAPI](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata) 保护，失败不回退为明文。Linux 开发环境仅用当前用户的目录和文件权限隔离。启动器只向该地址发送 `POST /api/activate`，用 `X-Zhinian-Activation` 提交一次性证明，禁代理和重定向。请求和回执分别核对方向及地址，先轮换再唤醒，凭据不能换取页面会话。联络文件不进入备份。
 
 A 只有一个执行循环进行持久任务，短命令、账本更新和文件提交通过同一进程内的短写锁排序。慢解析、差异计算、等待用户及网络都在锁外，进入提交段要重查读取的版本。外部编辑器不受此锁约束。扫描能帮助发现变化，正确性依赖提交前验证。

@@ -170,6 +170,9 @@ func Activation(path string, manual bool) (host, proof, receipt string, err erro
 		return "", "", "", err
 	}
 	defer func() { err = errors.Join(err, root.Close()) }()
+	if !activeDataRoot(root) {
+		return "", "", "", ErrLibrary
+	}
 	private, err := openPrivate(root, false)
 	if err != nil {
 		return "", "", "", err

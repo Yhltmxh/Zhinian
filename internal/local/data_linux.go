@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"syscall"
+
+	"golang.org/x/sys/unix"
 )
 
 // Linux 仅用于开发与回归，测试数据始终使用本机临时卷。
@@ -31,6 +33,12 @@ func acquire(parent *os.Root) (*os.File, error) {
 		}
 		return nil, errors.Join(err, root.Close())
 	}
+	// 目录 flock 也可能由库或下级数据根持有。仅数据根另加随句柄关闭的只读标记，
+	// 启动器查到此标记后才能尝试读取联络信息。
+	marker := unix.Flock_t{Type: unix.F_RDLCK, Len: 1}
+	if err := unix.FcntlFlock(root.Fd(), unix.F_OFD_SETLK, &marker); err != nil {
+		return nil, errors.Join(err, root.Close())
+	}
 	fd, err := syscall.Openat(int(root.Fd()), leaseName, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0600)
 	if err != nil {
 		return nil, errors.Join(err, root.Close())
@@ -45,4 +53,15 @@ func acquire(parent *os.Root) (*os.File, error) {
 		return nil, errors.Join(errUnsafe, root.Close())
 	}
 	return root, nil
+}
+
+// 只查询写锁是否会受到标记阻止，不申请写锁，也不据此授权访问应用。
+func activeDataRoot(dir *os.Root) bool {
+	f, err := openDirectory(dir, ".")
+	if err != nil {
+		return false
+	}
+	marker := unix.Flock_t{Type: unix.F_WRLCK, Len: 1}
+	err = unix.FcntlFlock(f.Fd(), unix.F_OFD_GETLK, &marker)
+	return errors.Join(err, f.Close()) == nil && marker.Type == unix.F_RDLCK && marker.Pid == -1 && marker.Start == 0 && marker.Len == 1
 }

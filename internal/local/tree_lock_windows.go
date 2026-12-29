@@ -69,14 +69,36 @@ func (l *treeLease) share(path string) error {
 	return l.mark(childMarker, key.id())
 }
 
-func (l *treeLease) dataRoot(root *os.Root) error {
+func dataIdentity(root *os.Root) (string, error) {
 	f, err := root.Open(".")
 	if err != nil {
-		return err
+		return "", err
 	}
 	key, err := fileIdentity(f)
 	if err = errors.Join(err, f.Close()); err != nil {
+		return "", err
+	}
+	return key.id(), nil
+}
+
+func (l *treeLease) dataRoot(root *os.Root) error {
+	id, err := dataIdentity(root)
+	if err != nil {
 		return err
 	}
-	return l.mark(dataMarker, key.id())
+	return l.mark(dataMarker, id)
+}
+
+// 不凭路径中的锁文件或临时端口判断运行状态。核对实际目录的用途后仍须完成握手。
+func activeDataRoot(dir *os.Root) bool {
+	id, err := dataIdentity(dir)
+	if err != nil {
+		return false
+	}
+	name, err := markerName(dataMarker, id)
+	if err != nil {
+		return false
+	}
+	h, err := windows.OpenMutex(windows.SYNCHRONIZE, false, name)
+	return err == nil && windows.CloseHandle(h) == nil
 }

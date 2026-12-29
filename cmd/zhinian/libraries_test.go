@@ -72,3 +72,17 @@ func TestInvalidLibrariesBeforeLaunch(t *testing.T) {
 		}
 	}
 }
+
+func TestNoActivationOfLibrary(t *testing.T) {
+	t.Setenv("LOCALAPPDATA", t.TempDir())
+	dir := t.TempDir()
+	first, err := local.OpenWorkspace(t.TempDir(), dir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer checkClose(t, first)
+	var output bytes.Buffer
+	if err := launch(t.Context(), []string{"-data", dir, "-vault", t.TempDir()}, &output, nil); !errors.Is(err, local.ErrLibrary) || output.Len() != 0 {
+		t.Fatal("库被占用时不能唤醒或提示已启动", err)
+	}
+}
