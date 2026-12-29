@@ -109,8 +109,8 @@ func (r replacementRecord) validState(rev uint64) bool {
 	if rev < 3 && r.Capture != "" || r.Capture != "" && !captureName(r.Capture) {
 		return false
 	}
-	if rev == 1 {
-		return r.Pending == "" && r.State == ""
+	if r.Pending == "" {
+		return rev == 1 && r.State == "" || rev == 2 && (r.State == "abandoned" || r.State == "frozen")
 	}
 	if !validFingerprint(r.Pending) {
 		return false
@@ -120,8 +120,8 @@ func (r replacementRecord) validState(rev uint64) bool {
 		return rev == 2
 	case "attempt":
 		return rev == 3 && r.Capture != ""
-	case "stale", "frozen":
-		return rev == 3 || rev == 4
+	case "stale", "frozen", "abandoned":
+		return rev == 3 && r.Capture == "" || rev == 4 && r.Capture != ""
 	case "applied":
 		return rev == 4 && r.Capture != ""
 	}
@@ -154,7 +154,7 @@ func (d *Data) availableFor(ctx context.Context, w Replacement) error {
 			if r.State == "frozen" {
 				return ErrReplacementFrozen
 			}
-			if r.State != "applied" || r.Write.Decision == w.Decision {
+			if r.Write.Decision == w.Decision || r.State != "applied" && r.State != "abandoned" && r.State != "stale" {
 				return ErrReplacementChanged
 			}
 		}
