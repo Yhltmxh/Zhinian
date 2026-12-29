@@ -1,4 +1,143 @@
-/** 工作台入口，挂载内嵌 React 页面。 */
+/** 工作台外壳管理短会话和页面焦点。刷新后必须重新配对。 */
+import { StrictMode, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
+import { pair, ticket } from "./api.ts";
+import { useAction } from "./action.ts";
+import { Demo } from "./sources/Demo.tsx";
+
+function Brand() {
+  return (
+    <div className="brand">
+      <svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true">
+        <rect width="32" height="32" rx="9" fill="currentColor" />
+        <path
+          d="M7 9c4 0 7 1.6 9 4v12c-2-2.4-5-4-9-4zM25 9c-4 0-7 1.6-9 4v12c2-2.4 5-4 9-4z"
+          fill="none"
+          stroke="white"
+          strokeWidth="1.7"
+          strokeLinejoin="round"
+        />
+        <path d="M16 10c.1-3.3 2-5 5.5-5-.2 2.9-2 4.6-5.5 5" fill="#e6c87f" />
+      </svg>
+      <span>知年</span>
+    </div>
+  );
+}
+
+/** 交换短码成功后交给外壳，不将凭据传给导航或保存到浏览器。 */
+interface PairProps {
+  /** 会话失效后说明重新配对的原因。 */
+  reason: string;
+  /** 仅在后台返回有效会话后切换到工作台。 */
+  onPair: (token: string) => void;
+}
+
+function Pair({ reason, onPair }: PairProps) {
+  const [code, setCode] = useState("");
+  const [hint, setHint] = useState(reason);
+  const field = useRef<HTMLInputElement>(null);
+  const action = useAction();
+  useEffect(() => {
+    field.current?.focus();
+  }, [action.error, hint]);
+  return (
+    <main className="welcome">
+      <section className="pairing" aria-labelledby="pair-title">
+        <Brand />
+        <h1 id="pair-title">连接本机工作台</h1>
+        <p>在知年启动窗口查看 8 位配对码。配对码仅可使用一次，2 分钟内有效。</p>
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            setHint("");
+            action.submit((signal) => pair(code, signal), onPair);
+          }}
+        >
+          <label htmlFor="pair-code">配对码</label>
+          <input
+            id="pair-code"
+            ref={field}
+            autoComplete="off"
+            autoCapitalize="characters"
+            spellCheck={false}
+            maxLength={8}
+            required
+            placeholder="8 位字母或数字"
+            value={code}
+            onChange={(event) =>
+              setCode(event.target.value.trim().toUpperCase())
+            }
+          />
+          {action.error ? (
+            <p role="alert">{action.error}</p>
+          ) : (
+            hint && <p role="status">{hint}</p>
+          )}
+          <button
+            className="primary"
+            disabled={code.length !== 8 || action.pending}
+          >
+            {action.pending ? "正在连接…" : "进入工作台"}
+          </button>
+          <button
+            type="button"
+            className="quiet"
+            disabled={action.pending}
+            onClick={() => {
+              setCode("");
+              action.submit(ticket, () => {
+                setHint("新配对码已显示在启动窗口。");
+                field.current?.focus();
+              });
+            }}
+          >
+            获取新配对码
+          </button>
+        </form>
+      </section>
+      <p className="footnote">仅限本机访问 · 刷新后重新配对</p>
+    </main>
+  );
+}
+
+function App() {
+  const [token, setToken] = useState("");
+  const [reason, setReason] = useState("");
+  // 从浏览器返回缓存还原时也不能展示曾经配对的内容。
+  useEffect(() => {
+    const clear = () => {
+      setToken("");
+      setReason("请重新配对后查看。");
+    };
+    window.addEventListener("pagehide", clear);
+    return () => window.removeEventListener("pagehide", clear);
+  }, []);
+  if (!token) return <Pair reason={reason} onPair={setToken} />;
+  return (
+    <>
+      <header className="topbar">
+        <div>
+          <Brand />
+          <span className="online">已连接本机</span>
+        </div>
+      </header>
+      <main className="workspace">
+        <Demo
+          token={token}
+          expire={() => {
+            setReason("本次配对已过期，请获取新配对码。");
+            setToken("");
+          }}
+        />
+      </main>
+    </>
+  );
+}
+
 const root = document.getElementById("root");
-if (root) createRoot(root).render(<main>知年</main>);
+if (root)
+  createRoot(root).render(
+    <StrictMode>
+      <App />
+    </StrictMode>,
+  );
