@@ -52,7 +52,7 @@ func TestBackupEntryRejectsChangedOrSensitiveFile(t *testing.T) {
 	fakeBlock := func(kind string) string {
 		return string(pem.EncodeToMemory(&pem.Block{Type: kind, Bytes: []byte("合成样本")}))
 	}
-	for _, data := range []string{fakeBlock("PRIVATE KEY"), fakeBlock("OPENSSH PRIVATE KEY"), "API_KEY = synthetic", "a\x00b", "\xff"} {
+	for _, data := range []string{fakeBlock("PRIVATE KEY"), fakeBlock("OPENSSH PRIVATE KEY"), fakeBlock("PGP PRIVATE KEY BLOCK"), "API_KEY = synthetic", "a\x00b", "\xff"} {
 		name := addFile(t, dir, "资料.md", []byte(data))
 		inv, err := v.Inventory(ctx)
 		if err != nil {

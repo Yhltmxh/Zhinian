@@ -54,7 +54,7 @@ func (f BackupEntry) Read(ctx context.Context) ([]byte, Baseline, error) {
 
 var backupStem = strings.NewReplacer("_", "", "-", "")
 
-// 只纳入支持的知识文件，不遍历个人配置、运行区、凭据或其他压缩包。
+// 依已枚举的相对位置筛选，不复制保留区、凭据和其他压缩包。
 func backupKind(name string) string {
 	if !DiscoverablePath(name) || BackupExcluded([]byte(name)) {
 		return ""
@@ -98,7 +98,7 @@ var credentialField = regexp.MustCompile(`(?i)(?:api[_-]?key|token|client[_-]?se
 
 // BackupExcluded 拦截明确的私钥与凭据字段标志。任意正文仍可能含有敏感信息，不能据此承诺脱敏。
 func BackupExcluded(data []byte) bool {
-	if bytes.Contains(data, []byte("PRIVATE KEY-----")) {
+	if bytes.Contains(data, []byte("PRIVATE KEY-----")) || bytes.Contains(data, []byte("PRIVATE KEY BLOCK-----")) {
 		return true
 	}
 	return bytes.IndexAny(data, ":=：") >= 0 && credentialField.Match(data)
