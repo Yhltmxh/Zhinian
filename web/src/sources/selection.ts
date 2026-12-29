@@ -177,8 +177,7 @@ function parsePreview(
     !count(duplicates) ||
     !count(value.invalid) ||
     !Array.isArray(value.options) ||
-    value.options.length > 1000 ||
-    (!value.options.length && duplicates > 0)
+    value.options.length > 1000
   )
     return invalid();
   const total =
@@ -193,7 +192,11 @@ function parsePreview(
       : 0);
   if (total === 0 || total > 1000) return invalid();
   const options = value.options.map((v: unknown) => option(v, !!report));
-  if (new Set(options.map((i) => i.id)).size !== options.length)
+  // 无键副本全部留待匹配，普通重复数必须能对应到至少一条带键记录。
+  if (
+    (duplicates > 0 && !options.some((entry) => !entry.details?.snapshot)) ||
+    new Set(options.map((i) => i.id)).size !== options.length
+  )
     return invalid();
   return {
     id,

@@ -181,7 +181,14 @@ test("无键快照与不可消歧的原件分别计数", () => {
   const batch = exportPreview(report, ticket);
   assert.equal(batch.options[0].details.snapshot, true);
   assert.equal(batch.report.ambiguous, 2);
+  const keyed = { ...entry, id: "b".repeat(64), snapshot: false };
+  assert.equal(
+    exportPreview({ ...report, duplicates: 1, options: [entry, keyed] }, ticket)
+      .duplicates,
+    1,
+  );
   for (const change of [
+    { duplicates: 1 },
     { ambiguous: 1 },
     { ambiguous: -1 },
     { ambiguous: 1000 },
