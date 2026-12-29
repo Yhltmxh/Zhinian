@@ -1,5 +1,6 @@
 /** 读取归档时的私有证据。Markdown 阅读版后来的人工批注不覆盖原话。 */
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
+import { citationLine, type Citation } from "./citations.ts";
 import { sourceLabel } from "../permissions.ts";
 import { request } from "../api.ts";
 import { leaves, original, pathTo, type Readable } from "./records.ts";
@@ -10,6 +11,8 @@ interface ReaderProps {
   token: string;
   /** 当前清单上用户选中的一项。 */
   selected: Readable;
+  /** 若从主库进入，定位到引用的那条消息和已核实的上文。 */
+  citation: Citation | undefined;
   /** 本次清单内获准的比照项，读权不足时不作额外查询。 */
   basis: Readable | undefined;
   /** 读取失败时清除本页的受限内容。 */
@@ -26,6 +29,12 @@ const labels = {
   revised: "修订",
 };
 
+// 让整条引用保持选中，光标留在开头，以便从“依据”二字核对复制范围。
+function selectLine(input: HTMLInputElement) {
+  input.setSelectionRange(0, input.value.length, "backward");
+  input.scrollLeft = 0;
+}
+
 function locate(position: number) {
   const target = document.getElementById("evidence-" + position);
   target?.focus({ preventScroll: true });
@@ -36,29 +45,44 @@ function locate(position: number) {
 }
 
 /** 原话按纯文本展示，路径和来源键不转为链接。 */
-export function Reader({ token, selected, basis, failed }: ReaderProps) {
+export function Reader({
+  token,
+  selected,
+  basis,
+  failed,
+  citation,
+}: ReaderProps) {
   const [detail, setDetail] = useState<ReturnType<typeof original> | null>(
     null,
   );
   // 切换分支只作用于此次阅读，不能替导出选择路径或授权新的处理。
-  const [position, setPosition] = useState(0);
+  const [position, setPosition] = useState(citation?.position ?? 0);
   useEffect(() => {
     const active = new AbortController();
     void request("/api/archive/" + selected.id, token, undefined, active.signal)
       .then((data) => {
-        if (!active.signal.aborted) setDetail(original(data, selected, basis));
+        if (!active.signal.aborted)
+          setDetail(original(data, selected, basis, citation));
       })
       .catch((error: unknown) => {
         if (!active.signal.aborted) failed(error);
       });
     return () => active.abort();
-  }, [token, selected, basis, failed]);
+  }, [token, selected, basis, failed, citation]);
+  useLayoutEffect(() => {
+    if (detail && citation) locate(citation.position);
+  }, [detail, citation]);
   if (!detail) return <p role="status">正在读取原文…</p>;
   const { input, marks, relation } = detail;
   const { branch, messages } = input;
   const ends = branch ? leaves(messages) : [];
+  // 共同上文不能决定引用者选择了哪一个后续分支。先停在这条消息，再由读者切换。
+  const shared =
+    citation && branch && !ends.some((m) => m.position === citation.position)
+      ? citation.position
+      : 0;
   const tip =
-    ends.find((m) => m.position === position)?.key ||
+    messages[position - 1]?.key ||
     branch?.tip ||
     (ends.length === 1 ? ends[0]?.key : "") ||
     "";
@@ -91,16 +115,21 @@ export function Reader({ token, selected, basis, failed }: ReaderProps) {
       )}
       {branch && (
         <div className="branch">
-          {ends.length > 1 && (
+          {(ends.length > 1 || shared > 0) && (
             <label>
               查看分支
               <select
-                value={ends.find((m) => m.key === tip)?.position ?? 0}
+                value={
+                  position || ends.find((m) => m.key === tip)?.position || 0
+                }
                 onChange={(event) =>
                   setPosition(Number(event.currentTarget.value))
                 }
               >
                 {!branch.tip && <option value={0}>请选择一条路径</option>}
+                {shared > 0 && (
+                  <option value={shared}>引用截至第 {shared} 条消息</option>
+                )}
                 {ends.map((m, index) => (
                   <option key={m.key} value={m.position}>
                     分支 {index + 1} · 至第 {m.position} 条
@@ -228,6 +257,24 @@ export function Reader({ token, selected, basis, failed }: ReaderProps) {
               )}
               <p>消息版本</p>
               <code>{mark.version}</code>
+              <p>主库引用</p>
+              <input
+                className="citation-line"
+                aria-label="主库引用"
+                readOnly
+                value={citationLine({
+                  conversation: detail.ref.id,
+                  version: detail.ref.version,
+                  position: m.position,
+                  mark: mark.version,
+                })}
+                onFocus={(e) => selectLine(e.currentTarget)}
+                onClick={(e) => selectLine(e.currentTarget)}
+              />
+              <small>
+                选中后按 Ctrl+C
+                复制，单独粘贴到主库笔记的一行。可在上一行写来源标题。
+              </small>
             </details>
           </section>
         );

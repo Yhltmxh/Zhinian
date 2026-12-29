@@ -580,6 +580,27 @@ try {
   await button(observer, "查看归档原话").click();
   await original.getByText(example.title, { exact: true }).waitFor();
   assert.equal(await original.getByText(/人工补充的合成批注/).count(), 0);
+  stage = "从原话完整选取供主库使用的定位行";
+  const secondMessage = original.getByRole("region", { name: "第 2 条消息" });
+  await secondMessage.getByText("消息定位", { exact: true }).click();
+  const proofLine = secondMessage.getByRole("textbox", {
+    name: "主库引用",
+    exact: true,
+  });
+  await proofLine.focus();
+  const citedLine = await proofLine.inputValue();
+  assert.match(
+    citedLine,
+    /^依据 C[a-f0-9]{64}@V[a-f0-9]{64}\/M2@[a-f0-9]{64}$/u,
+  );
+  assert.ok(
+    await proofLine.evaluate(
+      (n) =>
+        n.selectionStart === 0 &&
+        n.selectionEnd === n.value.length &&
+        n.scrollLeft === 0,
+    ),
+  );
   stage = "主库缺失不创建，挂载后手动允许并检查";
   await button(observer, "主库笔记").click();
   await observer.getByText("未连接主库", { exact: true }).waitFor();
@@ -732,6 +753,50 @@ try {
   await links.waitFor();
   assert.equal(await links.getByRole("button").count(), 0);
   assert.equal(await links.getByText("同名或归属待核对").count(), 2);
+  stage = "先看笔记，再核对一条原话，过期证据不显示";
+  const citedName = join(libraryDir, "项目.md");
+  const citedNote =
+    "# 项目约定\n\n" +
+    citedLine +
+    "\n" +
+    citedLine.replace(/@V[a-f0-9]{64}/u, "@V" + "0".repeat(64)) +
+    "\n";
+  await writeFile(citedName, citedNote);
+  await button(observer, "重新检查").click();
+  const citedFile = diskList.getByRole("button", { name: /项目约定/ });
+  await citedFile.click();
+  const refs = diskPage.getByRole("region", { name: "原话依据", exact: true });
+  await refs.getByText(/来源暂不可用/).waitFor();
+  const showQuote = refs.getByRole("button", { name: /核对第 2 条/ });
+  assert.equal(await refs.getByRole("button").count(), 1);
+  assert.equal(await diskPage.getByText(/预算还没定/).count(), 0);
+  await showQuote.focus();
+  await observer.keyboard.press("Enter");
+  const snippet = refs.getByRole("region", { name: "归档原话", exact: true });
+  await snippet.getByText(example.messages[1].text, { exact: true }).waitFor();
+  assert.equal(await snippet.getByText(/100 元|人工补充的合成批注/).count(), 0);
+  assert.ok(await snippet.evaluate((el) => document.activeElement === el));
+  assert.ok(
+    await observer.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  );
+  assert.equal(await readFile(citedName, "utf8"), citedNote);
+  await button(observer, "打开这版会话").click();
+  await original.getByText(example.title, { exact: true }).waitFor();
+  await button(observer, "主库笔记").click();
+  await button(observer, "检查主库").click();
+  await citedFile.click();
+  // 先确保旧清单已经显示，才能检验点引用时的再次核对。
+  await showQuote.waitFor();
+  await appendFile(citedName, "\n外部已修改\n");
+  await showQuote.click();
+  await observer.getByText(/文件、位置或权限已变化/).waitFor();
+  assert.equal(await diskPage.count(), 0);
+  await button(observer, "检查主库").click();
+  await citedFile.click();
+  await showQuote.click();
+  await snippet.waitFor();
   stage = "跨页面撤销主库，旧磁盘显示撤下";
   await restart.bringToFront();
   await goTo(restart, "归档");
@@ -752,7 +817,7 @@ try {
   await button(observer, "会话版本").click();
   await original.getByText(example.title, { exact: true }).waitFor();
   console.log(
-    "两库独立授权、磁盘原文、批注、改名、外改保护、键盘和跨页撤销通过",
+    "两库独立授权、磁盘原文、领域索引、原话引用、外改保护、键盘和跨页撤销通过",
   );
   stage = "权限刷新挂起时旧原文限时清除，重新查询才恢复";
   const hold = Promise.withResolvers();
@@ -933,6 +998,50 @@ try {
     "A 重试，B 先检查。",
     "我选 A",
   ]);
+  stage = "主库引用跳回非默认分支，共同上文不代选后续";
+  async function branchRef(n) {
+    const message = original.getByRole("region", {
+      name: "第 " + n + " 条消息",
+    });
+    await message.getByText("消息定位", { exact: true }).click();
+    return message
+      .getByRole("textbox", { name: "主库引用", exact: true })
+      .inputValue();
+  }
+  const branchDir = join(root, "vault");
+  await mkdir(branchDir, { recursive: true });
+  await writeFile(
+    join(branchDir, "分歧.md"),
+    "# 两次选择\n" + (await branchRef(3)) + "\n" + (await branchRef(1)) + "\n",
+  );
+  for (const n of [3, 1]) {
+    await button(observer, "主库笔记").click();
+    if (n === 3) await button(observer, "允许读取主库").click();
+    await button(observer, "检查主库").click();
+    await observer
+      .getByRole("region", { name: "文件列表" })
+      .getByRole("button", { name: /两次选择/ })
+      .click();
+    await observer
+      .getByRole("button", { name: new RegExp("核对第 " + n + " 条") })
+      .click();
+    await observer
+      .getByRole("region", { name: "归档原话", exact: true })
+      .getByText(n === 3 ? "我选 A" : "A 重试，B 先检查。", { exact: true })
+      .waitFor();
+    await button(observer, "打开这版会话").click();
+    await branch.waitFor();
+    assert.deepEqual(
+      await branchTexts.allTextContents(),
+      n === 3 ? ["A 重试，B 先检查。", "我选 A"] : ["A 重试，B 先检查。"],
+    );
+    assert.equal(
+      await observer.evaluate(() => document.activeElement.id),
+      "evidence-" + n,
+    );
+  }
+  await branch.selectOption({ value: "2" });
+  await original.getByText("我选 B", { exact: true }).waitFor();
   assert.ok(
     await observer.evaluate(
       () => document.documentElement.scrollWidth <= innerWidth,

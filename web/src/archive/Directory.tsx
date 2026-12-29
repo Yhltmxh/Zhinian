@@ -2,6 +2,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { feedback, request, SessionExpired } from "../api.ts";
 import { choiceText, matches, topics } from "./topics.ts";
+import type { Citation } from "./citations.ts";
+import { EvidenceLinks } from "./EvidenceLinks.tsx";
 import { FileLinks } from "./FileLinks.tsx";
 import { useDecision } from "../LocalDecisions.tsx";
 import { useAction } from "../action.ts";
@@ -29,7 +31,7 @@ interface DirectoryProps {
   /** 决定后重新核实权限，丢回执不自行重交。 */
   changed: (notice: string) => void;
   /** 进入另有权限的归档版本。 */
-  original: (id: string) => void;
+  original: (id: string, citation?: Citation) => void;
 }
 
 const names = { vault: "主库", sources: "资料库" };
@@ -187,20 +189,31 @@ function Files({ token, kind, id, name, grant, expire, original }: FilesProps) {
   // 等本轮选中文件挂载后再转移焦点，不能用下一帧猜测 React 提交时机。
   useLayoutEffect(() => {
     if (!view || action.pending) return;
-    if (view.page) panel.current?.focus();
-    else input.current?.focus();
+    if (view.page) {
+      const section = panel.current;
+      (
+        section?.querySelector<HTMLElement>(".citation-result") ?? section
+      )?.focus();
+    } else input.current?.focus();
   }, [view, action.pending]);
 
-  function scan(chosen?: string, history: string[] = [], via?: Query["via"]) {
-    const cmd: Query = { kind, id, grant };
+  function scan(
+    chosen?: string,
+    history: string[] = [],
+    navigation?: Pick<Query, "via" | "cite">,
+  ) {
+    const cmd: Query = { kind, id, grant, ...navigation };
     if (chosen) cmd.selected = chosen;
-    if (via) cmd.via = via;
+    const expected = cmd.cite
+      ? view?.citations?.[cmd.cite.number - 1]
+      : undefined;
     setError("");
     action.submit(
       async (signal) =>
         checkedView(
           await request("/api/directories/scan", token, cmd, signal),
           cmd,
+          expected,
         ),
       (result) => {
         setView(result);
@@ -466,12 +479,19 @@ function Files({ token, kind, id, name, grant, expire, original }: FilesProps) {
                         )}
                       </div>
                     )}
+                    {view.citations && (
+                      <EvidenceLinks
+                        items={view.citations}
+                        limited={view.citationsLimited === true}
+                        check={(cite) => scan(selected.id, trail, { cite })}
+                        original={original}
+                      />
+                    )}
                     <FileLinks
                       view={view}
                       open={(id, number) =>
                         scan(id, [...trail, selected.id].slice(-20), {
-                          from: selected.id,
-                          number,
+                          via: { from: selected.id, number },
                         })
                       }
                     />

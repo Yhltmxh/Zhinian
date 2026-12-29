@@ -340,3 +340,28 @@ test("仅允许首份手动导出的精确快照缺少会话键", () => {
     /格式/,
   );
 });
+
+test("从笔记定位到这版某条消息，必须复核清单和消息版本", () => {
+  const point = {
+    conversation: ref.id,
+    version: ref.version,
+    position: 2,
+    mark: data.marks[1].version,
+  };
+  assert.equal(
+    original(data, opened, undefined, point).input.messages[1].key,
+    "2",
+  );
+  for (const bad of [
+    { conversation: "C" + id },
+    { version: id },
+    { position: 1 },
+    { mark: id },
+    { position: 0 },
+    { position: 3 },
+  ]) {
+    assert.throws(() =>
+      original(data, opened, undefined, { ...point, ...bad }),
+    );
+  }
+});

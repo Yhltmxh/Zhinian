@@ -10,7 +10,7 @@ import {
 import { digest } from "../permissions.ts";
 
 /** 这些字段可作为普通文本放入主库，与会话标题、显示名称及本机路径无关。 */
-interface Citation {
+export interface Citation {
   /** 稳定会话号含来源和集合。 */
   conversation: string;
   /** 指向消息顺序和分支关系已确定的一版。 */

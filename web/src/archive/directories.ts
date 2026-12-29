@@ -2,6 +2,8 @@
 import { count, grantID, invalid, nonempty, record } from "../api.ts";
 import {
   citations,
+  citationLine,
+  type Citation,
   type CitationLink,
   type CitationQuery,
 } from "./citations.ts";
@@ -269,7 +271,11 @@ export interface DirectoryView {
 }
 
 /** 交叉核实选择号、位置、许可和正文所属项。仅列清单的请求不得返回正文。 */
-export function checkedView(value: unknown, query: Query): DirectoryView {
+export function checkedView(
+  value: unknown,
+  query: Query,
+  expected?: Citation,
+): DirectoryView {
   if (!record(value)) return invalid();
   const { id, grant, notes, attachments, skipped, missing, page, originalId } =
     value;
@@ -330,6 +336,16 @@ export function checkedView(value: unknown, query: Query): DirectoryView {
   }
   if (hasCitations) {
     view.citations = citations(value.citations, page.text, query.cite);
+    // 同一版的多条消息可以共用一个许可。序号和许可都相同，也要核对点选时的坐标。
+    if (query.cite) {
+      const received = view.citations[query.cite.number - 1];
+      if (
+        !expected ||
+        !received ||
+        citationLine(received) !== citationLine(expected)
+      )
+        return invalid();
+    }
     if (value.citationsLimited !== undefined) {
       if (value.citationsLimited !== true || view.citations.length !== 128)
         return invalid();

@@ -9,6 +9,7 @@ import {
   record,
 } from "../api.ts";
 import { digest, sourceScope } from "../permissions.ts";
+import type { Citation } from "./citations.ts";
 import { jobID } from "../tasks/jobs.ts";
 
 function reference(value: unknown) {
@@ -339,7 +340,12 @@ function evidence(
 }
 
 /** 详情必须对应已获阅读许可的选择编号，原文位置只作展示，不生成文件或外站链接。 */
-export function original(value: unknown, selected: Row, basis?: Readable) {
+export function original(
+  value: unknown,
+  selected: Row,
+  basis?: Readable,
+  citation?: Citation,
+) {
   if (
     selected.state !== "available" ||
     !record(value) ||
@@ -379,11 +385,24 @@ export function original(value: unknown, selected: Row, basis?: Readable) {
   );
   const branch = checkedBranch(value.input.branch, messages, scope.source);
   if (branch && relation === "append") return invalid();
+  const marks = evidence(
+    value.marks,
+    selected.messages,
+    relation,
+    basis?.messages,
+  );
+  if (
+    citation &&
+    (id !== citation.conversation ||
+      version !== citation.version ||
+      marks[citation.position - 1]?.version !== citation.mark)
+  )
+    return invalid();
   return {
     id: selected.id,
     ref,
     relation,
-    marks: evidence(value.marks, selected.messages, relation, basis?.messages),
+    marks,
     input: {
       key,
       ...scope,

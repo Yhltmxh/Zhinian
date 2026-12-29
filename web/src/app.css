@@ -683,6 +683,13 @@ small {
   display: block;
   margin-top: 10px;
 }
+.citation-line {
+  font-family: monospace;
+  font-size: 0.88rem;
+  width: 100%;
+  min-width: 0;
+  margin-top: 6px;
+}
 .original code {
   display: block;
   white-space: pre-wrap;
@@ -1076,6 +1083,31 @@ small {
 .file-links button {
   color: var(--accent);
   text-align: left;
+}
+.citations li span {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.citations li:has([aria-current]) {
+  background: #f3f8f5;
+}
+.citations > small,
+.citations li small {
+  color: var(--muted);
+}
+.citation-result {
+  margin-top: 10px;
+  padding: 14px;
+  background: var(--soft);
+  border-radius: 10px;
+  scroll-margin-block: 100px;
+}
+.citation-result p {
+  margin-top: 6px;
+  line-height: 1.85;
+}
+.citation-result .row > * {
+  min-width: 0;
 }
 .file-links li .file-warning {
   color: var(--warn);

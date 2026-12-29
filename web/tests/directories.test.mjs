@@ -280,11 +280,14 @@ const withQuote = { ...cmd, cite: { number: 2, grant: sourceGrant } };
 
 test("引用只展示选中位置的原始消息，断开资料库仍显示笔记本身", () => {
   const data = { ...viewWithRef, citations: [link, cited] };
-  assert.deepEqual(checkedView(data, withQuote).citations, data.citations);
+  assert.deepEqual(
+    checkedView(data, withQuote, point).citations,
+    data.citations,
+  );
   const offline = { ...viewWithRef, citations: [point, point] };
   assert.deepEqual(checkedView(offline, cmd).citations, offline.citations);
   assert.deepEqual(
-    checkedView(offline, withQuote).citations,
+    checkedView(offline, withQuote, point).citations,
     offline.citations,
   );
   assert.deepEqual(
@@ -303,7 +306,7 @@ test("版本不在正文、未请求的原话、许可串用、响应串位和�
     { ...cmd, cite: { number: 2, grant } },
     { ...withQuote, via: { from: selected, number: 1 } },
   ])
-    assert.throws(() => checkedView(data, c));
+    assert.throws(() => checkedView(data, c, point));
   for (const patch of [
     { citations: undefined },
     { citations: [link, link] },
@@ -325,7 +328,7 @@ test("版本不在正文、未请求的原话、许可串用、响应串位和�
       citations: [link, { ...cited, quote: { ...words, ...x } }],
     })),
   ])
-    assert.throws(() => checkedView({ ...data, ...patch }, withQuote));
+    assert.throws(() => checkedView({ ...data, ...patch }, withQuote, point));
   assert.throws(() =>
     checkedView(
       { ...raw, page: undefined, citations: [link] },
@@ -373,4 +376,15 @@ test("引用菜单最多列 128 项，截断保留正文，第 4096 条消息仍
       cmd,
     ),
   );
+});
+
+test("同版两处引用即使共享读权，也不能漏掉首项后把后项当成所选原话", () => {
+  const data = {
+    ...raw,
+    page: { ...page, text: line.replace("/M2@", "/M1@") + "\n" + line },
+    citations: [cited],
+  };
+  const query = { ...cmd, cite: { number: 1, grant: sourceGrant } };
+  assert.throws(() => checkedView(data, query, { ...point, position: 1 }));
+  assert.throws(() => checkedView(data, query));
 });

@@ -14,6 +14,7 @@ import {
 import { Reader } from "./Reader.tsx";
 import { Grants } from "./Grants.tsx";
 import { DirectoryPane } from "./Directory.tsx";
+import type { Citation } from "./citations.ts";
 import type { Kind } from "./directories.ts";
 
 /** 外壳持有本页认证和任务定位入口。 */
@@ -32,6 +33,8 @@ interface ListProps extends ArchiveProps {
   status: Permissions;
   /** 最近主动选择的行标识。 */
   selected: string;
+  /** 仅在本次主库引用导航内定位到原话，不带入同会话的其他版本。 */
+  citation: Citation | undefined;
   /** 只改变当前展示，不提交决定。 */
   select: (id: string) => void;
   /** 许可变化后重查列表，同时清理已有原文。 */
@@ -107,6 +110,7 @@ function ArchiveList({
   openTask,
   status,
   selected,
+  citation,
   select,
   changed,
 }: ListProps) {
@@ -242,7 +246,8 @@ function ArchiveList({
                     select={select}
                   />
                   <Reader
-                    key={current.id}
+                    key={current.id + (citation ? "-cited" : "")}
+                    citation={citation}
                     token={token}
                     selected={current}
                     basis={basis}
@@ -303,6 +308,7 @@ export function Archive({ token, expire, openTask }: ArchiveProps) {
   const [mode, setMode] = useState<"versions" | Kind>("versions");
   const [notice, setNotice] = useState("");
   const [selected, setSelected] = useState("");
+  const [jump, setJump] = useState<{ revision: string; citation: Citation }>();
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
     heading.current?.focus();
@@ -310,6 +316,8 @@ export function Archive({ token, expire, openTask }: ArchiveProps) {
   const version = status
     ? status.head.identity + "-" + status.head.revision
     : "";
+  // 撤权、重授或刷新时丢弃来自上一页的定位，不保留笔记内容和原话。
+  if (jump && jump.revision !== version) setJump(undefined);
   function update(text: string) {
     setNotice(text);
     setManage(false);
@@ -356,6 +364,7 @@ export function Archive({ token, expire, openTask }: ArchiveProps) {
             key={value}
             aria-pressed={mode === value}
             onClick={() => {
+              setJump(undefined);
               setMode(value);
               setNotice("");
               setManage(false);
@@ -393,12 +402,13 @@ export function Archive({ token, expire, openTask }: ArchiveProps) {
           status={status}
           expire={expire}
           changed={update}
-          original={(id) => {
+          original={(id, citation) => {
+            setJump(citation ? { revision: version, citation } : undefined);
             setSelected(id);
             setMode("versions");
             setManage(false);
             setNotice("");
-            requestAnimationFrame(() => heading.current?.focus());
+            heading.current?.focus();
           }}
         />
       )}
@@ -410,7 +420,11 @@ export function Archive({ token, expire, openTask }: ArchiveProps) {
           openTask={openTask}
           status={status}
           selected={selected}
-          select={setSelected}
+          citation={jump?.citation}
+          select={(id) => {
+            setJump(undefined);
+            setSelected(id);
+          }}
           changed={update}
         />
       )}
