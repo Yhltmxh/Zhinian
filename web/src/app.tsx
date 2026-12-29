@@ -1,9 +1,10 @@
 /** 工作台外壳管理短会话和页面焦点。刷新后必须重新配对。 */
-import { StrictMode, useEffect, useRef, useState } from "react";
+import { StrictMode, useCallback, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { pair, ticket } from "./api.ts";
 import { useAction } from "./action.ts";
 import { Demo } from "./sources/Demo.tsx";
+import { Tasks } from "./tasks/Tasks.tsx";
 
 function Brand() {
   return (
@@ -100,9 +101,23 @@ function Pair({ reason, onPair }: PairProps) {
   );
 }
 
+function currentPage() {
+  return window.location.hash === "#tasks" ? "tasks" : "sources";
+}
+
 function App() {
+  const [page, setPage] = useState(currentPage);
+  useEffect(() => {
+    const show = () => setPage(currentPage());
+    window.addEventListener("hashchange", show);
+    return () => window.removeEventListener("hashchange", show);
+  }, []);
   const [token, setToken] = useState("");
   const [reason, setReason] = useState("");
+  const expire = useCallback(() => {
+    setReason("本次配对已过期，请获取新配对码。");
+    setToken("");
+  }, []);
   // 从浏览器返回缓存还原时也不能展示曾经配对的内容。
   useEffect(() => {
     const clear = () => {
@@ -118,17 +133,29 @@ function App() {
       <header className="topbar">
         <div>
           <Brand />
+          <nav aria-label="工作台">
+            <a
+              href="#sources"
+              aria-current={page === "sources" ? "page" : undefined}
+            >
+              数据源
+            </a>
+            <a
+              href="#tasks"
+              aria-current={page === "tasks" ? "page" : undefined}
+            >
+              任务
+            </a>
+          </nav>
           <span className="online">已连接本机</span>
         </div>
       </header>
       <main className="workspace">
-        <Demo
-          token={token}
-          expire={() => {
-            setReason("本次配对已过期，请获取新配对码。");
-            setToken("");
-          }}
-        />
+        {page === "tasks" ? (
+          <Tasks token={token} expire={expire} />
+        ) : (
+          <Demo token={token} expire={expire} />
+        )}
       </main>
     </>
   );

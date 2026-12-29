@@ -1,0 +1,308 @@
+/** 展示当前主体的签收记录和逐项进度。只有显式命令才会改变后台任务。 */
+import { useEffect, useRef, useState } from "react";
+import { request, record } from "../api.ts";
+import { useAction } from "../action.ts";
+import { job, jobID, type Job } from "./jobs.ts";
+import { useJobs } from "./useJobs.ts";
+
+/** 入口只接收当前页面的配对身份，任务本身归后台。 */
+interface TasksProps {
+  /** 短会话不写入历史记录。 */
+  token: string;
+  /** 会话失效时由外壳清空页面并要求重新配对。 */
+  expire: () => void;
+}
+
+const states = {
+  queued: "等待中",
+  running: "进行中",
+  completed: "已结束",
+  cancelled: "已停止",
+};
+const outcomes = {
+  pending: "等待处理",
+  done: "可归档",
+  reused: "精确重复",
+  failed: "格式异常",
+  skipped: "已取消",
+};
+const names = ["原会话", "相同副本", "缺字段记录"];
+const clock = new Intl.DateTimeFormat("zh-CN", {
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  hour12: false,
+});
+
+function progress(j: Job) {
+  return (
+    j.items.filter((i) => i.outcome !== "pending").length +
+    " / " +
+    j.items.length
+  );
+}
+
+// 只记录当前历史项中的不透明定位 ID。恢复时须重新配对并从新清单取值。
+function previousID(): string {
+  const state: unknown = history.state;
+  return record(state) && jobID(state.task) ? state.task : "";
+}
+
+function requestKey() {
+  return crypto.randomUUID().replaceAll("-", "");
+}
+
+/** 接单前明确说明本机保存范围。查询或恢复页面不会再次提交任务。 */
+export function Tasks({ token, expire }: TasksProps) {
+  const [selected, setSelected] = useState(previousID);
+  const [slow, setSlow] = useState(true);
+  const [notice, setNotice] = useState("");
+  const [unconfirmed, setUnconfirmed] = useState<{
+    requestKey: string;
+    slow: boolean;
+  } | null>(null);
+  const title = useRef<HTMLHeadingElement>(null);
+  const detailTitle = useRef<HTMLHeadingElement>(null);
+  const action = useAction(expire);
+  const { list, error, reload, acknowledge } = useJobs(
+    token,
+    expire,
+    action.pending,
+  );
+  const jobs = list?.jobs ?? [];
+  const current = selected ? jobs.find((j) => j.id === selected) : jobs[0];
+  const active =
+    current && (current.state === "queued" || current.state === "running");
+  const blocked = action.pending || !!error;
+
+  useEffect(() => {
+    title.current?.focus();
+  }, []);
+
+  // 默认展开的第一条也要固定身份。其他页面接单时，不应换掉正要取消的对象。
+  const currentID = current?.id;
+  useEffect(() => {
+    if (!selected && currentID) {
+      setSelected(currentID);
+      history.replaceState({ task: currentID }, "");
+    }
+  }, [selected, currentID]);
+
+  function select(id: string) {
+    history.replaceState({ task: id }, "");
+    setSelected(id);
+    setNotice("");
+    requestAnimationFrame(() => detailTitle.current?.focus());
+  }
+
+  function start() {
+    // 若响应丢失，用户可用原参数与键核对。重连和读进度都不会自动发送这条命令。
+    const cmd = unconfirmed ?? { requestKey: requestKey(), slow };
+    setUnconfirmed(cmd);
+    setNotice("");
+    action.submit(
+      async (signal) =>
+        job(await request("/api/jobs/demo", token, cmd, signal)),
+      (j) => {
+        acknowledge(j);
+        setUnconfirmed(null);
+        select(j.id);
+        setNotice("后台已签收。现在可以关闭网页。");
+      },
+    );
+  }
+
+  function cancel(j: Job, item?: number) {
+    const target = item === undefined ? { all: true } : { item };
+    const cmd = {
+      requestKey: requestKey(),
+      expectedRevision: j.revision,
+      ...target,
+    };
+    setNotice("");
+    action.submit(
+      async (signal) =>
+        job(
+          await request("/api/jobs/" + j.id + "/cancel", token, cmd, signal),
+          j.id,
+        ),
+      (updated) => {
+        acknowledge(updated);
+        select(updated.id);
+        setNotice(
+          item === undefined
+            ? "整批已停止，已完成的结果仍保留。"
+            : "已取消第 " + item + " 项。",
+        );
+      },
+    );
+  }
+
+  return (
+    <section className="tasks">
+      <div className="section-title row spread">
+        <div>
+          <h1 ref={title} tabIndex={-1}>
+            任务
+          </h1>
+          <p>关页后后台继续处理。重新配对后可查看进度。</p>
+        </div>
+        <button disabled={action.pending} onClick={reload}>
+          刷新列表
+        </button>
+      </div>
+      <section className="panel row spread trial">
+        <div>
+          <h2>
+            后台试跑 <span className="tag">合成演示</span>
+          </h2>
+          <p>在本机保存 3 条演示输入和处理进度，不写入两库，不调用模型。</p>
+        </div>
+        <div className="row">
+          <label>
+            <input
+              type="checkbox"
+              checked={slow}
+              disabled={blocked || !!unconfirmed}
+              onChange={(e) => setSlow(e.target.checked)}
+            />
+            慢速演示 <small>每项 3 秒</small>
+          </label>
+          <button
+            className="primary"
+            disabled={blocked || !list}
+            onClick={start}
+          >
+            {action.pending && unconfirmed
+              ? "正在签收…"
+              : unconfirmed
+                ? "按原请求核对"
+                : "开始试跑"}
+          </button>
+        </div>
+      </section>
+      {action.error && (
+        <p role="alert">
+          {action.error}
+          {unconfirmed && " 请先查看任务列表，若仍无法确认可按原请求核对。"}
+        </p>
+      )}
+      {error && <p role="alert">{error} 暂停操作，刷新后可重试。</p>}
+      {notice && (
+        <p className="notice" role="status">
+          {notice}
+        </p>
+      )}
+      {list && list.isolated > 0 && (
+        <p role="alert">
+          有 {list.isolated}{" "}
+          个任务的进度无法核实，已隔离。请保留本机数据以便核对。
+        </p>
+      )}
+      {!list && !error && <p role="status">正在读取任务…</p>}
+      {list && jobs.length === 0 && (
+        <section className="panel empty">
+          <h2>{list.isolated ? "暂无可查看的任务" : "还没有任务"}</h2>
+          <p>签收后，这里会显示每一项的处理结果。</p>
+        </section>
+      )}
+      {jobs.length > 0 && (
+        <div className="task-grid">
+          <section className="panel task-list" aria-label="任务列表">
+            <h2>
+              已签收 <small>{jobs.length}</small>
+            </h2>
+            <ul>
+              {jobs.map((j) => (
+                <li key={j.id}>
+                  <button
+                    aria-current={j.id === current?.id ? "true" : undefined}
+                    disabled={action.pending}
+                    onClick={() => select(j.id)}
+                  >
+                    <span className="row spread">
+                      <strong>合成预检</strong>
+                      <span className="tag">{states[j.state]}</span>
+                    </span>
+                    <span className="row spread">
+                      <small>{clock.format(new Date(j.created))}</small>
+                      <small>{progress(j)}</small>
+                    </span>
+                    <small className="task-key">#{j.id.slice(-8)}</small>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </section>
+          {current ? (
+            <section aria-label="任务详情" className="panel task-detail">
+              <div className="row spread">
+                <h2 tabIndex={-1} ref={detailTitle}>
+                  合成预检 <span className="tag">{states[current.state]}</span>
+                </h2>
+                {active && (
+                  <button
+                    className="stop"
+                    disabled={blocked}
+                    onClick={() => cancel(current)}
+                  >
+                    停止整批
+                  </button>
+                )}
+              </div>
+              <p className="row spread" role="status">
+                <span>进度 {progress(current)}</span>
+                <small>
+                  修订 {current.revision} ·{" "}
+                  {clock.format(new Date(current.updated))} 更新
+                </small>
+              </p>
+              <progress
+                aria-label="处理进度"
+                value={
+                  current.items.filter((i) => i.outcome !== "pending").length
+                }
+                max={current.items.length}
+              />
+              <ol>
+                {current.items.map((item, index) => (
+                  <li key={index}>
+                    <span className="ordinal">{index + 1}</span>
+                    <div>
+                      <strong>{names[index]}</strong>
+                      <p className={item.outcome}>
+                        {item.outcome === "pending" &&
+                        current.state === "running" &&
+                        index ===
+                          current.items.findIndex(
+                            (i) => i.outcome === "pending",
+                          )
+                          ? "正在处理"
+                          : outcomes[item.outcome]}
+                      </p>
+                    </div>
+                    {item.outcome === "pending" && (
+                      <button
+                        aria-label={"取消第 " + (index + 1) + " 项"}
+                        disabled={blocked}
+                        onClick={() => cancel(current, index + 1)}
+                      >
+                        取消
+                      </button>
+                    )}
+                  </li>
+                ))}
+              </ol>
+              <small>任务 ID</small>
+              <code>{current.id}</code>
+            </section>
+          ) : (
+            <p role="alert">此前选中的任务暂时不可用，请从列表重新选择。</p>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}

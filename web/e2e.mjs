@@ -18,21 +18,27 @@ const env = {
   USERPROFILE: root,
   SystemRoot: process.env.SystemRoot,
 };
-const server = spawn(executable, args, {
-  cwd: root,
-  stdio: ["ignore", "pipe", "pipe"],
-  env,
-});
-const exited = once(server, "exit");
-const output = createInterface({ input: server.stdout })[
-  Symbol.asyncIterator
-]();
 let stage = "读取启动窗口";
 let browser;
 let diagnostic = false;
-server.stderr.on("data", () => {
-  diagnostic = true;
-});
+
+// 强停后重开相同数据根，保留独立进程的退出状态和输出迭代器。
+function launch() {
+  const server = spawn(executable, args, {
+    cwd: root,
+    stdio: ["ignore", "pipe", "pipe"],
+    env,
+  });
+  const exited = once(server, "exit");
+  const output = createInterface({ input: server.stdout })[
+    Symbol.asyncIterator
+  ]();
+  server.stderr.on("data", () => {
+    diagnostic = true;
+  });
+  return { server, exited, output };
+}
+let { server, exited, output } = launch();
 
 async function next(pattern) {
   const timeout = setTimeout(() => server.kill(), 8000);
@@ -47,7 +53,7 @@ async function next(pattern) {
 }
 
 try {
-  const base = await next(/^知年 (http:\/\/127\.0\.0\.1:\d+)\/$/);
+  let base = await next(/^知年 (http:\/\/127\.0\.0\.1:\d+)\/$/);
   const pin = /^配对码 ([A-Z2-7]{8})$/;
   const previous = await next(pin);
   stage = "重复启动只唤醒原窗口";
@@ -73,6 +79,7 @@ try {
   let external = 0;
   let failures = 0;
   let samples = 0;
+  let submitted = 0;
   await context.route("**/*", async (route) => {
     const url = new URL(route.request().url());
     if (url.origin !== base) {
@@ -80,13 +87,16 @@ try {
       return route.abort();
     }
     if (url.pathname === "/api/demo") samples++;
+    if (url.pathname === "/api/jobs/demo") submitted++;
     await route.continue();
   });
+  context.on("page", (p) =>
+    p.on("pageerror", () => {
+      failures++;
+    }),
+  );
   const page = await context.newPage();
   page.setDefaultTimeout(4000);
-  page.on("pageerror", () => {
-    failures++;
-  });
   await page.goto(base);
   stage = "输入一次性配对码";
   const field = page.getByLabel("配对码", { exact: true });
@@ -177,6 +187,165 @@ try {
     ].sort(),
   );
   console.log("双进程唤醒、Chromium 配对、预检、刷新、窄窗与纯文本隔离通过");
+
+  stage = "后台试跑和单项取消";
+  await page.getByRole("link", { name: "任务", exact: true }).click();
+  await page.getByText("还没有任务", { exact: true }).waitFor();
+  const start = (p) => p.getByRole("button", { name: "开始试跑", exact: true });
+  const details = (p) => p.getByRole("region", { name: "任务详情" });
+  const idOf = async (p) => {
+    const id = await details(p).locator("code").textContent();
+    assert.match(id, /^J[0-9a-f]{64}$/);
+    return id;
+  };
+  const stateOf = (p, state) => details(p).getByText(state, { exact: true });
+  await start(page).evaluate((button) => {
+    button.click();
+    button.click();
+  });
+  await stateOf(page, "进行中").waitFor();
+  const first = await idOf(page);
+  assert.equal(submitted, 1);
+  await page.getByRole("button", { name: "取消第 2 项" }).click();
+  await stateOf(page, "已取消").waitFor();
+  assert.ok(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  );
+  await page.close();
+  stage = "关闭页面后新配对只查询原任务";
+  const login = async () => {
+    const tab = await context.newPage();
+    tab.setDefaultTimeout(6000);
+    await tab.goto(base);
+    const codeField = tab.getByLabel("配对码", { exact: true });
+    await codeField.fill(await next(pin));
+    await codeField.press("Enter");
+    await tab.getByRole("link", { name: "任务", exact: true }).click();
+    return tab;
+  };
+  await promisify(execFile)(executable, args, {
+    cwd: root,
+    env,
+    timeout: 8000,
+  });
+  const reopened = await login();
+  assert.equal(await idOf(reopened), first);
+  await stateOf(reopened, "已结束").waitFor({ timeout: 15000 });
+  await stateOf(reopened, "可归档").waitFor();
+  await stateOf(reopened, "已取消").waitFor();
+  await stateOf(reopened, "格式异常").waitFor();
+  assert.equal(submitted, 1);
+  stage = "整批停止和刷新定位";
+  await start(reopened).click();
+  await stateOf(reopened, "进行中").waitFor();
+  const stopped = await idOf(reopened);
+  assert.notEqual(first, stopped);
+  await reopened.getByRole("button", { name: "停止整批", exact: true }).click();
+  await stateOf(reopened, "已停止").waitFor();
+  await reopened
+    .getByRole("button", { name: new RegExp(first.slice(-8)) })
+    .click();
+  assert.equal(await idOf(reopened), first);
+  await reopened.reload();
+  await promisify(execFile)(executable, args, {
+    cwd: root,
+    env,
+    timeout: 8000,
+  });
+  const loginField = reopened.getByLabel("配对码", { exact: true });
+  await loginField.fill(await next(pin));
+  await loginField.press("Enter");
+  assert.equal(await idOf(reopened), first);
+  assert.equal(submitted, 2);
+  stage = "强停后只续办剩余项";
+  await start(reopened).click();
+  await stateOf(reopened, "进行中").waitFor();
+  const interrupted = await idOf(reopened);
+  await stateOf(reopened, "可归档").waitFor({ timeout: 9000 });
+  assert.equal(await stateOf(reopened, "已结束").count(), 0);
+  server.kill("SIGKILL");
+  const [exitStatus] = await exited;
+  assert.notEqual(exitStatus, 0);
+  await reopened.close();
+  ({ server, exited, output } = launch());
+  base = await next(/^知年 (http:\/\/127\.0\.0\.1:\d+)\/$/);
+  const restart = await login();
+  assert.equal(await idOf(restart), interrupted);
+  await stateOf(restart, "已结束").waitFor({ timeout: 16000 });
+  await stateOf(restart, "精确重复").waitFor();
+  await stateOf(restart, "格式异常").waitFor();
+  await restart
+    .getByRole("button", { name: new RegExp(stopped.slice(-8)) })
+    .click();
+  await stateOf(restart, "已停止").waitFor();
+  assert.equal(submitted, 3);
+  stage = "另一个页面查看默认任务";
+  await promisify(execFile)(executable, args, {
+    cwd: root,
+    env,
+    timeout: 8000,
+  });
+  const observer = await login();
+  assert.equal(await idOf(observer), interrupted);
+  await restart.bringToFront();
+  stage = "丢失签收响应，原键核对";
+  await restart.getByRole("checkbox", { name: /慢速演示/ }).uncheck();
+  let lostID = "";
+  await restart.route(
+    "**/api/jobs/demo",
+    async (route) => {
+      const received = await route.fetch();
+      assert.equal(received.status(), 202);
+      lostID = (await received.json()).id;
+      await route.abort();
+    },
+    { times: 1 },
+  );
+  await start(restart).click();
+  await restart.getByRole("alert").waitFor();
+  await restart.getByRole("button", { name: "按原请求核对" }).click();
+  await stateOf(restart, "已结束").waitFor();
+  assert.equal(await idOf(restart), lostID);
+  assert.equal(
+    await restart
+      .getByRole("region", { name: "任务列表" })
+      .getByRole("listitem")
+      .count(),
+    4,
+  );
+  assert.equal(await restart.getByRole("alert").count(), 0);
+  stage = "新签收不改变另一页面当前操作的对象";
+  await observer.bringToFront();
+  await observer.getByRole("button", { name: "刷新列表" }).click();
+  await observer
+    .getByRole("button", { name: new RegExp(lostID.slice(-8)) })
+    .waitFor();
+  assert.equal(await idOf(observer), interrupted);
+  await observer.close();
+  stage = "会话过期移除任务与凭据";
+  await restart.route("**/api/jobs", (route) =>
+    route.fulfill({ status: 401, json: { error: "session_expired" } }),
+  );
+  await restart.getByRole("button", { name: "刷新列表" }).click();
+  await restart.getByLabel("配对码", { exact: true }).waitFor();
+  assert.equal(await restart.locator("code").count(), 0);
+  assert.deepEqual(
+    await restart.evaluate(() => [
+      localStorage.length,
+      sessionStorage.length,
+      document.cookie,
+    ]),
+    [0, 0, ""],
+  );
+
+  assert.equal(external, 0);
+  assert.equal(diagnostic, false);
+  assert.equal(failures, 0);
+  console.log(
+    "合成任务签收、逐项取消、关页重连、整批停止、刷新定位与强停恢复通过",
+  );
 } catch (error) {
   console.error("浏览器验证失败", stage, error.name);
   process.exitCode = 1;
