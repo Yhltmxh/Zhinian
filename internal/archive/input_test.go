@@ -93,3 +93,15 @@ func TestRequiresRFC3339(t *testing.T) {
 		}
 	}
 }
+
+func TestPublishedTextIndependentOfBatchLocation(t *testing.T) {
+	in := exampleInput()
+	ref := mustRef(t, in)
+	in.Location = "首次接收所见的临时批次甲"
+	before := markdown(in, ref)
+	in.Location = "此次授权的另一批次乙"
+	after := markdown(in, ref)
+	if !bytes.Equal(before, after) || bytes.Contains(before, []byte("临时批次甲")) || bytes.Contains(after, []byte("另一批次乙")) {
+		t.Fatal("重新批准同一内容时把早先的临时位置带入阅读版")
+	}
+}
