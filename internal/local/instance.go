@@ -39,6 +39,7 @@ func (c contact) proof(action string) string {
 // Instance 持有本进程的联络信息，仅用于重复启动时唤回原窗口。
 type Instance struct {
 	mu      sync.Mutex
+	data    *Data
 	dir     *os.Root
 	current contact
 }
@@ -59,6 +60,18 @@ func readContact(dir *os.Root) (contact, error) {
 		return contact{}, errUnsafe
 	}
 	return c, nil
+}
+
+// 联络目录移出私有区后，旧句柄也不能继续用来读取、轮换或移除文件。
+func (i *Instance) read() (contact, error) {
+	if err := i.data.verifyBoundary(); err != nil {
+		return contact{}, err
+	}
+	run, err := i.data.private.Lstat("run")
+	if err != nil || !sameDirectory(i.dir, run) {
+		return contact{}, errUnsafe
+	}
+	return readContact(i.dir)
 }
 
 // 仅在初始化或持有实例锁时轮换。先替换磁盘数据再切换内存凭据，失败不能确认唤醒。
@@ -87,14 +100,14 @@ func (d *Data) Announce(host string) (*Instance, error) {
 	if !loopback(host) {
 		return nil, errUnsafe
 	}
-	dir, err := childDir(d.private, "run", true)
+	dir, err := d.area("run", true)
 	if err != nil {
 		return nil, err
 	}
 	if _, err := readContact(dir); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, errors.Join(err, dir.Close())
 	}
-	i := &Instance{dir: dir, current: contact{Host: host}}
+	i := &Instance{data: d, dir: dir, current: contact{Host: host}}
 	if err := i.rotate(); err != nil {
 		return nil, errors.Join(err, dir.Close())
 	}
@@ -110,7 +123,7 @@ func (i *Instance) Accept(proof string) (receipt string, manual bool, err error)
 	if i.dir == nil || !manual && !hmac.Equal([]byte(proof), []byte(i.current.proof("open"))) {
 		return "", false, errUnsafe
 	}
-	seen, err := readContact(i.dir)
+	seen, err := i.read()
 	if err != nil || seen != i.current {
 		return "", false, errUnsafe
 	}
@@ -128,7 +141,7 @@ func (i *Instance) Close() error {
 	if i.dir == nil {
 		return nil
 	}
-	c, err := readContact(i.dir)
+	c, err := i.read()
 	if err == nil && c == i.current {
 		err = i.dir.Remove(contactName)
 	} else {

@@ -66,7 +66,7 @@ func digest(data []byte) string {
 func (d *Data) SnapshotIDs(area string) (ids []string, err error) {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
-	parent, err := childDir(d.private, area, false)
+	parent, err := d.area(area, false)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
@@ -103,7 +103,7 @@ func (d *Data) ReadSnapshot(area, id string) (s Snapshot, err error) {
 	}
 	d.mu.RLock()
 	defer d.mu.RUnlock()
-	parent, err := childDir(d.private, area, false)
+	parent, err := d.area(area, false)
 	if err != nil {
 		return s, err
 	}
@@ -170,7 +170,7 @@ func (d *Data) SaveSnapshot(area, id string, expected uint64, body []byte) (s Sn
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	parent, err := childDir(d.private, area, true)
+	parent, err := d.area(area, true)
 	if err != nil {
 		return s, err
 	}

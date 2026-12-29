@@ -135,3 +135,32 @@ func replacePrivate(dir *os.Root, name string, b []byte) error {
 	}
 	return syncDirectory(dir)
 }
+
+// 目录句柄约束相对路径，但在允许改名的平台，整个目录仍可能离开原位置。
+func sameDirectory(dir *os.Root, named os.FileInfo) bool {
+	if named == nil || !named.IsDir() {
+		return false
+	}
+	current, err := dir.Stat(".")
+	return err == nil && os.SameFile(current, named)
+}
+
+// verifyBoundary 不能把位置不明返回成 os.ErrNotExist，否则上层可能按首次运行重建授权。
+func (d *Data) verifyBoundary() error {
+	root, err := os.Lstat(d.root.Name())
+	if err != nil || !sameDirectory(d.root, root) {
+		return errUnsafe
+	}
+	private, err := d.root.Lstat("private")
+	if err != nil || !sameDirectory(d.private, private) {
+		return errUnsafe
+	}
+	return checkParent(d.private)
+}
+
+func (d *Data) area(name string, create bool) (*os.Root, error) {
+	if err := d.verifyBoundary(); err != nil {
+		return nil, err
+	}
+	return childDir(d.private, name, create)
+}
