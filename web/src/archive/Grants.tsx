@@ -1,8 +1,9 @@
 /** 查看和撤销本机决定。只说明生效范围，不在许可面板中展示受限原话。 */
 import { useRef, useState } from "react";
+import { useDecision } from "../LocalDecisions.tsx";
 import { useAction } from "../action.ts";
 import { request, feedback } from "../api.ts";
-import { decision, receipt, type Permissions } from "../permissions.ts";
+import { receipt, type Permissions } from "../permissions.ts";
 
 /** 清单由归档页同步，撤销后旧阅读视图失效。 */
 interface GrantsProps {
@@ -26,6 +27,7 @@ const impact = {
 /** 从当前清单明确选中一个许可，显示撤销后果，再按选中时的修订提交。 */
 export function Grants({ token, status, expire, refresh }: GrantsProps) {
   const action = useAction(expire);
+  const decide = useDecision();
   const [confirm, setConfirm] = useState("");
   const trigger = useRef<HTMLButtonElement | null>(null);
   const panel = useRef<HTMLParagraphElement>(null);
@@ -36,7 +38,10 @@ export function Grants({ token, status, expire, refresh }: GrantsProps) {
   }
   function revoke() {
     if (!selected) return;
-    const cmd = { ...decision(status.head), grant: selected.id };
+    const cmd = {
+      ...decide(status.head, "revoke", selected.id),
+      grant: selected.id,
+    };
     action.submit(
       async (signal) =>
         receipt(

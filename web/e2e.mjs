@@ -408,9 +408,31 @@ try {
     await observer.getByText(example.title, { exact: true }).count(),
     0,
   );
+  stage = "阅读许可核对失败后按原决定重交";
+  const failOnce = async (tab, path) => {
+    const keys = [];
+    await tab.route(
+      "**/api/permissions/" + path,
+      async (route) => {
+        keys.push(route.request().postDataJSON().requestKey);
+        if (keys.length === 1)
+          return route.fulfill({ status: 503, json: { error: "unavailable" } });
+        await route.continue();
+      },
+      { times: 2 },
+    );
+    return () => {
+      assert.equal(keys.length, 2);
+      assert.ok(keys[0] && keys[0] === keys[1]);
+    };
+  };
+  const checkRead = await failOnce(observer, "read");
+  await allowRead.click();
+  await observer.getByText(/已重新查询本机权限/).waitFor();
   await allowRead.click();
   const original = observer.locator("article");
   await original.getByText(example.title, { exact: true }).waitFor();
+  checkRead();
   const texts = await original.locator(".message .plain").allTextContents();
   assert.deepEqual(
     texts,
@@ -476,9 +498,15 @@ try {
   await restart
     .getByText("阅读许可 " + label.slice(-9), { exact: false })
     .waitFor();
+  const checkRevoke = await failOnce(restart, "revoke");
+  await button(restart, label).click();
+  await button(restart, "确认撤销").click();
+  await restart.getByText(/请核对最新许可清单/).waitFor();
+  await button(restart, "管理本机权限").click();
   await button(restart, label).click();
   await button(restart, "确认撤销").click();
   await button(restart, "允许阅读此会话").waitFor();
+  checkRevoke();
   assert.equal(await restart.locator("article").count(), 0);
   assert.equal(await grants.count(), 0);
   await button(restart, "管理本机权限").click();

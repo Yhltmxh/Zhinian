@@ -1,5 +1,6 @@
 /** 用户先批准临时接收，核对范围后再单独决定是否永久保存。 */
 import { useEffect, useRef, useState } from "react";
+import { useDecision } from "../LocalDecisions.tsx";
 import { useAction } from "../action.ts";
 import { feedback, Rejected, request } from "../api.ts";
 import { decision, receipt, type Decision } from "../permissions.ts";
@@ -37,6 +38,7 @@ export function ImportPanel({
 }: ImportProps) {
   const access = usePermissions(token, expire);
   const action = useAction(expire);
+  const decide = useDecision();
   const [batch, setBatch] = useState<Preview | null>(null);
   const [selected, setSelected] = useState<string[]>([]);
   const [collect, setCollect] = useState<Decision | null>(null);
@@ -137,7 +139,7 @@ export function ImportPanel({
   }
   function discard() {
     if (!status || !batch) return;
-    const cmd = { ...decision(status.head), grant: batch.id };
+    const cmd = { ...decide(status.head, "revoke", batch.id), grant: batch.id };
     setError("");
     action.submit(
       async (signal) =>

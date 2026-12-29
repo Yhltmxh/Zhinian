@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { pair, ticket } from "./api.ts";
 import { useAction } from "./action.ts";
 import type { SaveCommand } from "./sources/selection.ts";
+import { LocalDecisions } from "./LocalDecisions.tsx";
 import { Sources } from "./sources/Sources.tsx";
 import { Archive } from "./archive/Archive.tsx";
 import { Tasks } from "./tasks/Tasks.tsx";
@@ -168,21 +169,23 @@ function App() {
           <span className="online">已连接本机</span>
         </div>
       </header>
-      <main className="workspace">
-        {page === "tasks" ? (
-          <Tasks token={token} expire={expire} />
-        ) : page === "archive" ? (
-          <Archive token={token} expire={expire} openTask={openTask} />
-        ) : (
-          <Sources
-            saving={saving}
-            setSaving={setSaving}
-            token={token}
-            expire={expire}
-            openTask={openTask}
-          />
-        )}
-      </main>
+      <LocalDecisions>
+        <main className="workspace">
+          {page === "tasks" ? (
+            <Tasks token={token} expire={expire} />
+          ) : page === "archive" ? (
+            <Archive token={token} expire={expire} openTask={openTask} />
+          ) : (
+            <Sources
+              saving={saving}
+              setSaving={setSaving}
+              token={token}
+              expire={expire}
+              openTask={openTask}
+            />
+          )}
+        </main>
+      </LocalDecisions>
     </>
   );
 }

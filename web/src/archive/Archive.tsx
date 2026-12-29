@@ -1,8 +1,9 @@
 /** 归档清单及阅读入口。未授权时只按签收信息辨认会话，不预取原话。 */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { feedback, request, SessionExpired } from "../api.ts";
+import { useDecision } from "../LocalDecisions.tsx";
 import { useAction } from "../action.ts";
-import { decision, receipt, type Permissions } from "../permissions.ts";
+import { receipt, type Permissions } from "../permissions.ts";
 import { usePermissions } from "../usePermissions.ts";
 import { catalog, type Catalog } from "./records.ts";
 import { Reader } from "./Reader.tsx";
@@ -48,6 +49,7 @@ function ArchiveList({
   changed,
 }: ListProps) {
   const action = useAction(expire);
+  const decide = useDecision();
   const [list, setList] = useState<Catalog | null>(null);
   const [error, setError] = useState("");
   const panel = useRef<HTMLElement>(null);
@@ -80,7 +82,7 @@ function ArchiveList({
     ? list.rows.find((r) => r.id === selected)
     : list.rows[0];
   function allow(id: string) {
-    const cmd = { ...decision(status.head), selected: [id] };
+    const cmd = { ...decide(status.head, "read", id), selected: [id] };
     select(id);
     action.submit(
       async (signal) =>
