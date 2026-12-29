@@ -35,3 +35,19 @@ func unsealContact(value string) (string, error) {
 	_, err = windows.LocalFree(windows.Handle(unsafe.Pointer(out.Data)))
 	return key, err
 }
+
+// OpenBrowser 仅请 Windows 默认浏览器打开已验证的 IPv4 回环首页，不传入本地文件或凭据。
+func OpenBrowser(host string) error {
+	if !loopback(host) {
+		return errUnsafe
+	}
+	verb, err := windows.UTF16PtrFromString("open")
+	if err != nil {
+		return err
+	}
+	url, err := windows.UTF16PtrFromString("http://" + host + "/")
+	if err != nil {
+		return err
+	}
+	return windows.ShellExecute(0, verb, url, nil, nil, windows.SW_SHOWNORMAL)
+}

@@ -6,7 +6,9 @@
 
 ## 运行预检演示
 
-按下方[工程命令](#工程规范)准备并构建后运行 `./build/zhinian`，或在仓库根运行 `go run ./cmd/zhinian`。浏览器打开启动窗口给出的本机地址，输入同一窗口显示的 8 位配对码。两分钟内有效，已用过或过期可点「获取新配对码」。保留启动窗口，按 Ctrl+C 停服。
+按下方[工程命令](#工程规范)准备并构建后，在 Windows 双击 `build/zhinian.exe`，或在仓库根运行 `go run ./cmd/zhinian`。Windows 默认打开系统浏览器，也可自行打开启动窗口给出的本机地址。输入同一窗口显示的 8 位配对码，两分钟内有效。失效后点「获取新配对码」。保留启动窗口，按 Ctrl+C 停服。
+
+默认数据目录在 Windows 的 `%LOCALAPPDATA%\Zhinian`，Linux 开发环境在用户配置目录下的 `Zhinian`。可用 `-data "D:\ZhinianDemo"` 指定独立的本地 NTFS 目录，用 `-no-browser` 禁止自动打开浏览器。首次运行会创建目录、锁文件和私有运行信息。重复启动同一目录会唤回原窗口，回原窗口查看新码。若唤醒失败，先检查原进程和目录权限，勿删除锁文件。
 
 点「预检演示样本」，可见 1 条可归档、1 条重复和 1 条异常。四条模拟消息取自需求 8.1。本次检查不保存会话，不连接模型。
 
@@ -45,4 +47,10 @@ go mod verify
 npm --prefix web ci --ignore-scripts
 python3 -B scripts/check.py ci
 go build -trimpath -o build/zhinian ./cmd/zhinian
+```
+
+Windows 本机构建将最后一行的输出名改为 `build/zhinian.exe`。在 Linux 或 WSL 为 Windows x64 构建可用以下命令。
+
+```bash
+GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -o build/zhinian.exe ./cmd/zhinian
 ```

@@ -1,0 +1,105 @@
+package main
+
+import (
+	"context"
+	"crypto/hmac"
+	"encoding/json/v2"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+
+	"github.com/Yhltmxh/Zhinian/internal/local"
+)
+
+// 只有拿到数据根独占权的进程才拥有监听器。启动器不能代替用户确认任何业务动作。
+func launch(ctx context.Context, args []string, out io.Writer, browse func(string) error) (result error) {
+	flags := flag.NewFlagSet("zhinian", flag.ContinueOnError)
+	// 解析器默认会回显错误参数，启动失败统一只显示安全提示。
+	flags.SetOutput(io.Discard)
+	dir := flags.String("data", "", "数据根")
+	manual := flags.Bool("no-browser", false, "只显示本机地址")
+	if err := flags.Parse(args); err != nil || flags.NArg() != 0 {
+		return os.ErrInvalid
+	}
+	chosen := false
+	flags.Visit(func(f *flag.Flag) {
+		if f.Name == "data" {
+			chosen = true
+		}
+	})
+	if !chosen {
+		base, err := os.UserConfigDir()
+		if runtime.GOOS == "windows" {
+			base = os.Getenv("LOCALAPPDATA")
+			err = nil
+		}
+		if err != nil || !filepath.IsAbs(base) {
+			return os.ErrInvalid
+		}
+		*dir = filepath.Join(base, "Zhinian")
+	}
+	if *manual {
+		browse = nil
+	}
+	data, err := local.OpenData(*dir)
+	if errors.Is(err, local.ErrInUse) {
+		return notify(ctx, *dir, out)
+	}
+	if err != nil {
+		return err
+	}
+	defer func() { result = errors.Join(result, data.Close()) }()
+	l, err := listen()
+	if err != nil {
+		return err
+	}
+	return run(ctx, l, out, data, browse)
+}
+
+// notify 只连接已校验的本机地址。端口可能已经重用，拒绝代理与重定向，
+// 必须验证原实例的回执，不跟随新地址、不自行打开页面或抢锁。
+func notify(ctx context.Context, dir string, out io.Writer) error {
+	host, proof, expected, err := local.Activation(dir)
+	if err != nil {
+		return err
+	}
+	origin := "http://" + host
+	req, err := http.NewRequestWithContext(ctx, "POST", origin+"/api/activate", strings.NewReader("{}"))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Origin", origin)
+	req.Header.Set("X-Zhinian-Request", "1")
+	req.Header.Set("X-Zhinian-Activation", proof)
+	client := http.Client{
+		Timeout:       4 * time.Second,
+		Transport:     &http.Transport{Proxy: nil, DisableKeepAlives: true, MaxResponseHeaderBytes: 16 << 10},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	res, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	b, err := io.ReadAll(io.LimitReader(res.Body, 1025))
+	if err = errors.Join(err, res.Body.Close()); err != nil {
+		return err
+	}
+	var reply struct {
+		// Receipt 必须与当前实例和本次唤醒方向匹配，绝不输出。
+		Receipt string `json:"receipt"`
+	}
+	if res.StatusCode != 200 || len(b) > 1024 || json.Unmarshal(b, &reply, json.RejectUnknownMembers(true)) != nil ||
+		!hmac.Equal([]byte(reply.Receipt), []byte(expected)) {
+		return local.ErrInUse
+	}
+	_, err = fmt.Fprintln(out, "知年已启动，请回到原窗口继续配对。")
+	return err
+}

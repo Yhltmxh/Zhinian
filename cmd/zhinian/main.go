@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Yhltmxh/Zhinian/internal/httpui"
+	"github.com/Yhltmxh/Zhinian/internal/local"
 )
 
 func listen() (net.Listener, error) { return net.Listen("tcp4", "127.0.0.1:0") }
@@ -30,12 +31,34 @@ func (diagnostic) Write(p []byte) (int, error) {
 }
 
 // run 接管监听器，启动窗口用于交互，不向诊断流写入配对信息。
-func run(ctx context.Context, l net.Listener, out io.Writer) error {
+func run(ctx context.Context, l net.Listener, out io.Writer, data *local.Data, browse func(string) error) (result error) {
 	host := l.Addr().String()
+	instance, err := data.Announce(host)
+	if err != nil {
+		return errors.Join(err, l.Close())
+	}
+	defer func() { result = errors.Join(result, instance.Close()) }()
 	ui := httpui.New(host, func(code string) error {
 		_, err := fmt.Fprintln(out, "配对码", code)
 		return err
 	})
+	open := func() {
+		if browse != nil && browse(host) != nil {
+			// 默认浏览器不可用时仍能复制启动窗口的地址，后台不因此退出。
+			fmt.Fprintln(os.Stderr, "未能打开默认浏览器，请复制上方本机地址。")
+		}
+	}
+	ui.Activate = func(proof string) (string, error) {
+		receipt, err := instance.Accept(proof)
+		if err != nil {
+			return "", err
+		}
+		if err := ui.PairingCode(); err != nil {
+			return "", err
+		}
+		open()
+		return receipt, nil
+	}
 	server := http.Server{
 		Handler: ui, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second,
 		WriteTimeout: 30 * time.Second, IdleTimeout: time.Minute, MaxHeaderBytes: 16 << 10,
@@ -49,6 +72,7 @@ func run(ctx context.Context, l net.Listener, out io.Writer) error {
 	}
 	done := make(chan error, 1)
 	go func() { done <- server.Serve(l) }()
+	open()
 	select {
 	case err := <-done:
 		return err
@@ -57,7 +81,7 @@ func run(ctx context.Context, l net.Listener, out io.Writer) error {
 	// 先停接请求再等处理返回。超时强制关闭连接，仍须收回 Serve 的退出结果。
 	shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	err := server.Shutdown(shutdown)
+	err = server.Shutdown(shutdown)
 	if err != nil {
 		err = errors.Join(err, server.Close())
 	}
@@ -70,16 +94,12 @@ func run(ctx context.Context, l net.Listener, out io.Writer) error {
 func start() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	l, err := listen()
-	if err != nil {
-		return err
-	}
-	return run(ctx, l, os.Stdout)
+	return launch(ctx, os.Args[1:], os.Stdout, local.OpenBrowser)
 }
 
 func main() {
 	if err := start(); err != nil {
-		fmt.Fprintln(os.Stderr, "知年未能正常启停，请检查本机回环网络和窗口状态。")
+		fmt.Fprintln(os.Stderr, "知年未能正常启停，请检查原窗口、数据目录权限、本机回环网络和启动参数。")
 		os.Exit(1)
 	}
 }

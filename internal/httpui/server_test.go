@@ -271,3 +271,44 @@ func TestExactLifetimeLimits(t *testing.T) {
 	}
 	paired(t, s, code)
 }
+
+func TestActivationIsNotPairing(t *testing.T) {
+	s := New(host, func(string) error { t.Fatal("普通 API 不应自行显示配对码"); return nil })
+	var calls int
+	s.Activate = func(proof string) (string, error) {
+		calls++
+		if proof != "once" {
+			return "", errors.New("不应透出")
+		}
+		return "reply", nil
+	}
+	makeRequest := func() *http.Request {
+		r := request("POST", "/api/activate", "{}", "")
+		r.Header.Set("X-Zhinian-Activation", "once")
+		return r
+	}
+	for _, change := range []func(*http.Request){
+		func(r *http.Request) { r.Header.Del("X-Zhinian-Activation") },
+		func(r *http.Request) { r.Header.Add("X-Zhinian-Activation", "twice") },
+		func(r *http.Request) { r.Header.Set("Origin", "https://invalid.example") },
+		func(r *http.Request) { r.Method = "GET" },
+		func(r *http.Request) { r.Header.Del("X-Zhinian-Request") },
+	} {
+		r := makeRequest()
+		change(r)
+		if w := serve(s, r); w.Code < 400 || calls != 0 {
+			t.Fatal("唤醒入口未校验完整请求")
+		}
+	}
+	r := makeRequest()
+	r.Header.Set("X-Zhinian-Activation", "invalid")
+	if w := serve(s, r); w.Code != 403 || strings.Contains(w.Body.String(), "不应透出") {
+		t.Fatal("错误凭据未安全拒绝")
+	}
+	if w := serve(s, makeRequest()); w.Code != 200 || w.Body.String() != `{"receipt":"reply"}` || len(s.sessions) != 0 || calls != 2 {
+		t.Fatal("原实例没有确认唤醒，或误发了登录会话")
+	}
+	if w := serve(s, request("POST", "/api/demo", "[]", "reply")); w.Code != 401 {
+		t.Fatal("唤醒回执可以越权读取")
+	}
+}

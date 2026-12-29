@@ -1,6 +1,7 @@
 /** 从独立可执行文件验证浏览器交互。只输出失败环节，不保存票据和正文。 */
 import { chromium } from "playwright";
-import { spawn } from "node:child_process";
+import { spawn, execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { createInterface } from "node:readline";
 import { once } from "node:events";
 import { mkdtemp, readdir, rm } from "node:fs/promises";
@@ -10,10 +11,17 @@ import assert from "node:assert/strict";
 import example from "../internal/app/testdata/example.json" with { type: "json" };
 
 const root = await mkdtemp(join(tmpdir(), "知年 e2e-"));
-const server = spawn(resolve(process.argv[2]), [], {
+const executable = resolve(process.argv[2]);
+const args = ["-data", root, "-no-browser"];
+const env = {
+  HOME: root,
+  USERPROFILE: root,
+  SystemRoot: process.env.SystemRoot,
+};
+const server = spawn(executable, args, {
   cwd: root,
   stdio: ["ignore", "pipe", "pipe"],
-  env: { HOME: root, USERPROFILE: root, SystemRoot: process.env.SystemRoot },
+  env,
 });
 const exited = once(server, "exit");
 const output = createInterface({ input: server.stdout })[
@@ -41,7 +49,21 @@ async function next(pattern) {
 try {
   const base = await next(/^知年 (http:\/\/127\.0\.0\.1:\d+)\/$/);
   const pin = /^配对码 ([A-Z2-7]{8})$/;
+  const previous = await next(pin);
+  stage = "重复启动只唤醒原窗口";
+  const second = await promisify(execFile)(executable, args, {
+    cwd: root,
+    env,
+    timeout: 8000,
+  });
   const code = await next(pin);
+  assert.notEqual(code, previous);
+  assert.ok(
+    second.stdout.includes("原窗口") &&
+      !second.stdout.includes(code) &&
+      !second.stdout.includes(previous),
+  );
+  assert.equal(second.stderr, "");
   stage = "启动隔离浏览器";
   browser = await chromium.launch();
   const context = await browser.newContext({
@@ -144,8 +166,17 @@ try {
   assert.equal(external, 0);
   assert.equal(failures, 0);
   assert.equal(diagnostic, false);
-  assert.deepEqual(await readdir(root), []);
-  console.log("Chromium 配对、预检、刷新、窄窗与纯文本隔离通过");
+  // 预检只读，重复启动只允许有单实例运行信息，不能写任务或原文。
+  assert.deepEqual(
+    (await readdir(root, { recursive: true })).sort(),
+    [
+      ".zhinian.lock",
+      "private",
+      join("private", "run"),
+      join("private", "run", "contact.json"),
+    ].sort(),
+  );
+  console.log("双进程唤醒、Chromium 配对、预检、刷新、窄窗与纯文本隔离通过");
 } catch (error) {
   console.error("浏览器验证失败", stage, error.name);
   process.exitCode = 1;

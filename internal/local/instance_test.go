@@ -74,6 +74,9 @@ func TestContactBounds(t *testing.T) {
 	d := own(t, dir)
 	defer release(t, d)
 	for _, bad := range []string{"", "localhost:12", "[::1]:12", "127.0.0.2:54321", "127.0.0.1:0", "127.0.0.1:19/other", "0.0.0.0:50000", "example.com:443"} {
+		if err := OpenBrowser(bad); err == nil {
+			t.Fatal("浏览器不能打开任意地址")
+		}
 		if i, err := d.Announce(bad); err == nil {
 			_ = i.Close()
 			t.Fatal("不安全的地址被接受")

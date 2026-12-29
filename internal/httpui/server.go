@@ -17,6 +17,8 @@ import (
 
 // Server 只供绑定到 127.0.0.1 动态端口的单个实例使用。
 type Server struct {
+	// Activate 由启动器校验一次性唤醒请求。未设置或校验失败时不得创建会话、显示新码或打开页面。
+	Activate   func(proof string) (string, error)
 	host       string
 	display    func(string) error
 	now        func() time.Time
@@ -189,6 +191,24 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if !strings.HasPrefix(r.URL.Path, "/api/") {
 		serveAsset(w, r.URL.Path)
+		return
+	}
+	if r.Method == "POST" && r.URL.Path == "/api/activate" {
+		proof := r.Header.Get("X-Zhinian-Activation")
+		if s.Activate == nil || proof == "" || !single(r, "X-Zhinian-Activation", proof) {
+			fail(w, 403, "forbidden")
+			return
+		}
+		if !decode(w, r, 1024, &struct{}{}) {
+			return
+		}
+		receipt, err := s.Activate(proof)
+		if err != nil {
+			fail(w, 403, "forbidden")
+			return
+		}
+		// 只答复本次启动器。回执、配对短码和页面会话三者不可互换。
+		reply(w, 200, map[string]string{"receipt": receipt})
 		return
 	}
 	if r.Method == "POST" && r.URL.Path == "/api/pair" {
