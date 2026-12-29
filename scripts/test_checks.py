@@ -191,6 +191,14 @@ class ProductTests(unittest.TestCase):
         required = {'example.org/demo/internal/app'}
         check_tests(passed, required)
         tools_only = passed.replace("internal/app", "scripts/godoc")
+        with self.assertRaisesRegex(ValueError, "未执行.*godoc"):
+            check_tests(passed, required | {"example.org/demo/scripts/godoc"})
         for events in ("", '{"Action":"pass"}', tools_only, passed + '\n{"Action":"skip","Test":"TestMissing"}'):
             with self.assertRaisesRegex(ValueError, "未执行|跳过"):
                 check_tests(events, required)
+
+    def test_tools_also_require_tests(self):
+        from product import go_packages
+        packages = {p["ImportPath"] for p in go_packages({})}
+        self.assertTrue(any(p.endswith("/scripts/godoc") for p in packages))
+        self.assertTrue(any(p.endswith("/internal/app") for p in packages))

@@ -61,15 +61,14 @@ def check_tests(events, required):
     return cases
 
 
-def product_packages(env):
+def go_packages(env):
     # go list 输出连续 JSON 对象，按解码边界拆分，不依赖字段换行。
     raw = run("go", "list", "-json", "./...", env=env, capture=True)
     packages = []
     while raw.strip():
         raw = raw.lstrip()
         item, end = json.JSONDecoder().raw_decode(raw)
-        if item["ImportPath"] != item["Module"]["Path"] + "/scripts/godoc":
-            packages.append(item)
+        packages.append(item)
         raw = raw[end:]
     return packages
 
@@ -91,10 +90,12 @@ def check_go(mode, architecture):
     graph = architecture_graph(architecture)
     required = set()
     for target in ({}, {"GOOS": "windows", "GOARCH": "amd64", "CGO_ENABLED": "0"}):
-        packages = product_packages(target)
-        check_imports(packages, graph)
+        listed = go_packages(target)
         if not target:
-            required = {p["ImportPath"] for p in packages}
+            required = {p["ImportPath"] for p in listed}
+        # 工具包同样必须运行测试，只有业务架构和声明检查限定在产品包。
+        packages = [p for p in listed if p["ImportPath"] != p["Module"]["Path"] + "/scripts/godoc"]
+        check_imports(packages, graph)
         sources = [str(Path(p["Dir"]).relative_to(Path.cwd()) / f)
                    for p in packages for f in p.get("GoFiles", []) + p.get("CgoFiles", [])]
         print(f"{target.get('GOOS', '本机')} {len(packages)} 个产品包，核对直接依赖和声明", flush=True)
