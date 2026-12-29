@@ -23,6 +23,8 @@ func (s *Server) archive(w http.ResponseWriter, r *http.Request) {
 		var result any
 		var err error
 		switch {
+		case path == "/api/backups":
+			result, err = s.App.Backups(ctx)
 		case path == "/api/directories":
 			result, err = s.App.Directories(ctx)
 		case path == "/api/permissions":
@@ -39,6 +41,13 @@ func (s *Server) archive(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch path {
+	case "/api/backups":
+		var cmd app.BackupCommand
+		if !s.command(w, r, &cmd) {
+			return
+		}
+		j, err := s.App.SubmitBackup(ctx, cmd)
+		businessReply(w, 202, j, err)
 	case "/api/imports/prepare":
 		var cmd app.UploadCommand
 		if !s.command(w, r, &cmd) {

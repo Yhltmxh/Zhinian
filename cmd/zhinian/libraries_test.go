@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -84,5 +85,37 @@ func TestNoActivationOfLibrary(t *testing.T) {
 	var output bytes.Buffer
 	if err := launch(t.Context(), []string{"-data", dir, "-vault", t.TempDir()}, &output, nil); !errors.Is(err, local.ErrLibrary) || output.Len() != 0 {
 		t.Fatal("库被占用时不能唤醒或提示已启动", err)
+	}
+}
+
+func TestLaunchBackupOutsideWorkspace(t *testing.T) {
+	t.Setenv("LOCALAPPDATA", t.TempDir())
+	target, vault, data := t.TempDir(), t.TempDir(), t.TempDir()
+	for _, bad := range []string{"", vault, data, filepath.Join(target, "不存在")} {
+		var out bytes.Buffer
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		if err := launch(ctx, []string{"-data", data, "-vault", vault, "-backup", bad}, &out, nil); err == nil || out.Len() != 0 {
+			t.Fatal("接受空、嵌套或不存在的目标")
+		}
+	}
+	var out bytes.Buffer
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	called := false
+	err := launch(ctx, []string{"-data", data, "-vault", vault, "-backup", target}, &out, func(string) error {
+		defer cancel()
+		called = true
+		if d, err := local.OpenWorkspaceWithBackup(t.TempDir(), "", "", target); err == nil {
+			d.Close()
+			t.Fatal("目标没有独占")
+		}
+		return nil
+	})
+	if err != nil || !called || strings.Contains(out.String(), target) {
+		t.Fatal("无法指定已有目标", err)
+	}
+	if entries, err := os.ReadDir(target); err != nil || len(entries) > 0 {
+		t.Fatal("未授权就创建备份")
 	}
 }

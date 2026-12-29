@@ -240,6 +240,8 @@ HTTP 路径统一以 `/api` 开头，下表省略此前缀和会话认证信息�
 | `POST /imports/examples` | 只提交临时接收决定。返回 `id, expires, options, duplicates, invalid`，不返回消息正文 |
 | `POST /imports` | 永久保存决定另含 `previewId, selected`。只接受后台清单内的版本编号，签收后返回 `202` 和任务视图 |
 | `GET /archive`、`GET /archive/{id}` | 先列可选择的本机编号。获准后列标题、消息数、`ref` 和 `relation`（首份、追加或并列），比照版也可读时才列其编号 `comparedTo`。详情返回同一编号、版本、原话、阅读版相对位置及逐条 `marks`（消息版本和变化），不返回私有复用出处 |
+| `GET /backups` | 同一策略修订下的两库、树外目标选择和历次签收状态。省略路径、命令键和备份内容。活动任务含单次决定号供撤销，成功后给出大小、整包摘要与缺项统计 |
+| `POST /backups` | 带许可修订、身份和请求键，明确指定 `target`、至少一个 `vault` 或 `sources` 选择号，以及 `attachments`、`history` 两个布尔值。签收后返回 `202`。备份占用时其他暂缓的命令返回 `409 backup_busy` |
 | `GET /directories` | 当前策略修订及两库的选择号、末级目录名和可选阅读许可。未挂载的库返回空对象，不创建目录 |
 | `POST /permissions/directory` | 决定另含 `kind, id`。按当前用途和实际库根核对，仅允许 `vault` 或 `sources` 二选一 |
 | `POST /directories/scan` | 以 `kind, id, grant` 手动检查。可选 `selected` 只接受文件版本选择号。按链接选择另交 `via`，含来源选择号 `from` 和原文导航列表中从 1 开始的 `number`。返回相对位置、属性、保护原因和统计。选中文件后才有正文，可带同库链接 `links`。`note` 给选择号，`attachment` 给位置，`missing`、`ambiguous` 均不给目标。阅读版原本对应的归档也可读时才提供 `originalId`。主库笔记可附 `citations`。阅读原话另传 `cite`，只含引用序号 `number` 和该版的阅读许可 `grant`。与 `via` 互斥。重新核对主库文件、资料库挂载和原话许可后，只给选定项附上 `quote` 和 `originalId`，其余项不附正文。来源不可用时只保留笔记自己的标识。一次只进行一轮检查。并发、旧选择返回 `409`，超限 `413`，无法核实目录或保护记录 `503` |

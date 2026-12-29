@@ -26,6 +26,7 @@ func launch(ctx context.Context, args []string, out io.Writer, browse func(strin
 	dir := flags.String("data", "", "数据根")
 	vault := flags.String("vault", "", "已有主库")
 	sources := flags.String("sources", "", "已有资料库")
+	backup := flags.String("backup", "", "已有的库外备份目录")
 	manual := flags.Bool("no-browser", false, "只显示本机地址")
 	if err := flags.Parse(args); err != nil || flags.NArg() != 0 {
 		return os.ErrInvalid
@@ -56,12 +57,12 @@ func launch(ctx context.Context, args []string, out io.Writer, browse func(strin
 	if *manual {
 		browse = nil
 	}
-	data, err := local.OpenWorkspace(*dir, *vault, *sources)
+	data, err := local.OpenWorkspaceWithBackup(*dir, *vault, *sources, *backup)
 	if errors.Is(err, local.ErrInUse) {
 		if err := notify(ctx, *dir, *manual, out); err != nil {
 			return err
 		}
-		if *vault != "" || *sources != "" {
+		if *vault != "" || *sources != "" || *backup != "" {
 			if _, err := fmt.Fprintln(out, "原窗口沿用已选目录。需要更换时，请先停止原实例。"); err != nil {
 				return err
 			}

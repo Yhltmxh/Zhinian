@@ -28,8 +28,14 @@ func (s *Server) command(w http.ResponseWriter, r *http.Request, dst any) bool {
 		fail(w, 400, "invalid")
 		return false
 	}
+	if _, backup := dst.(*app.BackupCommand); backup {
+		if fields["attachments"] == nil || fields["history"] == nil {
+			fail(w, 400, "invalid")
+			return false
+		}
+	}
 	switch dst.(type) {
-	case *app.Decision, *app.ImportCommand, *app.ReadCommand, *app.RevokeCommand, *app.UploadCommand, *app.DirectoryCommand:
+	case *app.BackupCommand, *app.Decision, *app.ImportCommand, *app.ReadCommand, *app.RevokeCommand, *app.UploadCommand, *app.DirectoryCommand:
 		// 修订 0 也必须明确提交，不能把漏传当成同意首次授权。
 		if fields["expectedRevision"] == nil || fields["expectedIdentity"] == nil {
 			fail(w, 400, "invalid")
@@ -114,6 +120,8 @@ func businessReply(w http.ResponseWriter, status int, value any, err error) {
 		fail(w, 403, "denied")
 	case errors.Is(err, app.ErrExpired):
 		fail(w, 410, "expired")
+	case errors.Is(err, app.ErrBackingUp):
+		fail(w, 409, "backup_busy")
 	case errors.Is(err, app.ErrScanning):
 		fail(w, 409, "scanning")
 	case errors.Is(err, app.ErrDirectory):
