@@ -6,7 +6,6 @@ import (
 	"errors"
 	"os"
 	"slices"
-	"strings"
 
 	"github.com/Yhltmxh/Zhinian/internal/local"
 )
@@ -24,7 +23,8 @@ func (r Ref) write(root string, later bool) local.SourceWrite {
 	w := local.SourceWrite{Operation: r.operation(), Root: root, Record: r.Scope(), Path: r.path()}
 	if later {
 		w.Alongside = w.Operation
-		w.Operation = "O" + fingerprint([]byte("delta-source\x00"+r.Scope()))
+		// 增量证据和写入意图分区同号，缺失映射时可从已登记的文件操作发现孤项。
+		w.Operation = r.slot(true)
 		w.Path = r.Source + "/" + r.ID + "/V" + r.Version + ".md"
 	}
 	return w
@@ -212,11 +212,50 @@ func (a *Archive) restore(ctx context.Context, e evidence) (evidence, error) {
 	return e, nil
 }
 
+// 仅枚举本会话的部分标识，再由调用者逐条核对完整身份。每次文件写入必须先有
+// 同号证据。反过来只有证据时，可能还没有开始操作文件。
+func (a *Archive) versionSlots(ref Ref) ([]string, error) {
+	evidenceIDs, err := a.data.SnapshotIDsWithPrefix("archive", ref.prefix())
+	if err != nil {
+		return nil, ErrUnverified
+	}
+	writes, err := a.data.SnapshotIDsWithPrefix("writes", ref.prefix())
+	if err != nil {
+		return nil, ErrUnverified
+	}
+	for _, id := range writes {
+		if _, ok := slices.BinarySearch(evidenceIDs, id); !ok {
+			return nil, ErrUnverified
+		}
+	}
+	return evidenceIDs, nil
+}
+
+// 先前已有文件回执时按实际决定补齐映射，不能把同一原话当成本次新增。
+// 尚无回执时保留原计划，只有和它争用同一新原话的版本需要等待。
+func (a *Archive) reconcile(ctx context.Context, old *evidence) error {
+	if old.CompletedBy != "" {
+		return nil
+	}
+	if old.Delta != nil {
+		restored, err := a.restore(ctx, *old)
+		if err != nil {
+			return err
+		}
+		*old = restored
+	}
+	return a.recordPublished(ctx, old, old.body())
+}
+
 // 仅在收到同会话的另一份获准输入时扫描其历史。原样重导和按版读取无需枚举。
-// 未完成的增量不作依据，首份未完成时不能另立会话起点。
+// 首份未完成时不能另立会话起点。增量未完成时不据它推断版本关系。
 func (a *Archive) history(ctx context.Context, r SaveRequest, ref Ref) (*delta, error) {
+	keys, err := a.versionSlots(ref)
+	if err != nil {
+		return nil, err
+	}
 	s, err := a.data.ReadSnapshot("archive", ref.ID)
-	if errors.Is(err, os.ErrNotExist) {
+	if errors.Is(err, os.ErrNotExist) && len(keys) == 0 {
 		return nil, nil
 	}
 	if err != nil {
@@ -226,36 +265,48 @@ func (a *Archive) history(ctx context.Context, r SaveRequest, ref Ref) (*delta, 
 	if err != nil || !first.Ref.sameConversation(ref) || first.Ref == ref {
 		return nil, ErrUnverified
 	}
-	if first.CompletedBy == "" || first.Write.Root != r.Root {
+	if first.Write.Root != r.Root {
+		return nil, ErrConflict
+	}
+	if err := a.reconcile(ctx, &first); err != nil {
+		return nil, err
+	}
+	if first.CompletedBy == "" {
 		return nil, ErrConflict
 	}
 	c := compareVersions(ref, r.Input)
 	c.plan.First = first.Ref.Version
 	c.consider(first.Ref, first.Input, nil)
-	keys, err := a.data.SnapshotIDs("archive")
-	if err != nil {
-		return nil, ErrUnverified
+	wanted := make(map[string]bool, len(c.plan.Order))
+	for _, part := range c.plan.Order {
+		wanted[part.Version] = true
 	}
 	for _, key := range keys {
 		if err := ctx.Err(); err != nil {
 			return nil, err
-		}
-		if !strings.HasPrefix(key, ref.prefix()) {
-			continue
 		}
 		s, err := a.data.ReadSnapshot("archive", key)
 		if err != nil {
 			return nil, ErrUnverified
 		}
 		old, err := a.stored(s, key)
-		if err != nil || !old.Ref.sameConversation(ref) || old.Ref == ref {
+		if err != nil || !old.Ref.sameConversation(ref) || old.Ref == ref || old.Delta == nil || old.Delta.First != first.Ref.Version {
 			return nil, ErrUnverified
 		}
 		if old.Write.Root != r.Root {
 			return nil, ErrConflict
 		}
+		if err := a.reconcile(ctx, &old); err != nil {
+			return nil, err
+		}
 		if old.CompletedBy != "" {
 			c.consider(old.Ref, old.Input, old.Delta)
+			continue
+		}
+		for _, part := range old.Delta.Order {
+			if part.From == "" && wanted[part.Version] {
+				return nil, ErrConflict
+			}
 		}
 	}
 	return &c.plan, nil

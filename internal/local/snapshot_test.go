@@ -318,3 +318,28 @@ func TestIsolateRedirectedKey(t *testing.T) {
 		t.Fatal("原任务被改动")
 	}
 }
+
+func TestSnapshotPrefixIsolation(t *testing.T) {
+	dir := t.TempDir()
+	d := own(t, dir)
+	defer release(t, d)
+	for _, key := range []string{"D2-C", "D1-z", "D1-a", "D10-other"} {
+		save(t, d, key, 0)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "private", "tasks", "不明文件夹"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.SnapshotIDs("tasks"); !errors.Is(err, ErrDamaged) {
+		t.Fatal("全区枚举忽略了异常名称")
+	}
+	if _, err := d.SnapshotIDsWithPrefix("tasks", "../"); err == nil {
+		t.Fatal("不应接受路径")
+	}
+	if ids, err := d.SnapshotIDsWithPrefix("tasks", "D1-"); err != nil || !slices.Equal(ids, []string{"D1-a", "D1-z"}) {
+		t.Fatal("未按前缀隔离并排序", err)
+	}
+	save(t, d, "d1-another", 0)
+	if _, err := d.SnapshotIDsWithPrefix("tasks", "D1-"); !errors.Is(err, ErrDamaged) {
+		t.Fatal("未拒绝大小写不一致的同组记录")
+	}
+}

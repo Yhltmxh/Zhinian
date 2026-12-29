@@ -174,6 +174,12 @@ func (a *Archive) reserve(ctx context.Context, r SaveRequest, ref Ref) (evidence
 		if err := ctx.Err(); err != nil {
 			return evidence{}, err
 		}
+		if plan != nil {
+			// 直接出处可能已在上次保存之后损坏。先按新清单完整复原，再登记本版证据。
+			if _, err := a.restore(ctx, e.compact()); err != nil {
+				return evidence{}, err
+			}
+		}
 		err = a.persist(e, 0)
 	}
 	if err == nil && e.Write.Root != r.Root {

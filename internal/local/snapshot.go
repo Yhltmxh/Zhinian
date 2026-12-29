@@ -63,7 +63,16 @@ func digest(data []byte) string {
 
 // SnapshotIDs 按名称列出已发布的私有记录，包括需要单独隔离的损坏项。
 // 首次签收前的暂存目录不进入调度，调用者须逐条 ReadSnapshot。
-func (d *Data) SnapshotIDs(area string) (ids []string, err error) {
+func (d *Data) SnapshotIDs(area string) ([]string, error) {
+	return d.SnapshotIDsWithPrefix(area, "")
+}
+
+// SnapshotIDsWithPrefix 只列指定组的记录。无关组的异常名称不影响当前组。
+// 空前缀查整个区域，前缀只用于筛选，不能用于打开文件。
+func (d *Data) SnapshotIDsWithPrefix(area, prefix string) (ids []string, err error) {
+	if prefix != "" && !allowedName(prefix) {
+		return nil, errUnsafe
+	}
 	d.mu.RLock()
 	defer d.mu.RUnlock()
 	parent, err := d.area(area, false)
@@ -83,9 +92,15 @@ func (d *Data) SnapshotIDs(area string) (ids []string, err error) {
 		if strings.HasPrefix(name, ".pending-") {
 			continue
 		}
+		if !strings.HasPrefix(name, prefix) {
+			if len(name) >= len(prefix) && strings.EqualFold(name[:len(prefix)], prefix) {
+				return nil, ErrDamaged
+			}
+			continue
+		}
 		if !allowedName(name) {
 			// 操作系统可能留下 desktop.ini 等普通文件，既不能读它们也不能让它们阻塞其他任务。
-			if entry.Type().IsRegular() {
+			if prefix == "" && entry.Type().IsRegular() {
 				continue
 			}
 			return nil, ErrDamaged
