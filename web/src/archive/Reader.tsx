@@ -27,7 +27,10 @@ const labels = {
 function locate(position: number) {
   const target = document.getElementById("evidence-" + position);
   target?.focus({ preventScroll: true });
-  target?.scrollIntoView({ block: "center" });
+  // 长消息居中会把角色、原序号和开头移出视口。优先让读者看到证据的起点。
+  target?.scrollIntoView({
+    block: target.offsetHeight > window.innerHeight ? "start" : "center",
+  });
 }
 
 /** 原话按纯文本展示，路径和来源键不转为链接。 */
@@ -126,14 +129,20 @@ export function Reader({ token, selected, failed }: ReaderProps) {
               <summary>查看 {branch.gaps.length} 处缺口</summary>
               {branch.gaps.map((g, i) => (
                 <p key={i}>
-                  {g.message && "消息 " + g.message + " · "}
+                  {g.message && (
+                    <>
+                      消息 <bdi>{g.message}</bdi> ·{" "}
+                    </>
+                  )}
                   {g.relation === "parent"
                     ? "上文"
                     : g.relation === "current"
                       ? "导出所选"
                       : "后续"}
                   无法核实
-                  <code>{g.node}</code>
+                  <code>
+                    <bdi>{g.node}</bdi>
+                  </code>
                 </p>
               ))}
             </details>
@@ -227,7 +236,9 @@ export function Reader({ token, selected, failed }: ReaderProps) {
         <code>{detail.path}</code>
         <p>来源会话键</p>
         {input.key ? (
-          <code>{input.key}</code>
+          <code>
+            <bdi>{input.key}</bdi>
+          </code>
         ) : (
           <small>
             未提供会话键。仅复用完全相同的快照，内容改变后不会自动关联。
@@ -236,7 +247,9 @@ export function Reader({ token, selected, failed }: ReaderProps) {
         {input.projectKey && (
           <>
             <p>来源项目键</p>
-            <code>{input.projectKey}</code>
+            <code>
+              <bdi>{input.projectKey}</bdi>
+            </code>
           </>
         )}
         <p>原文版本</p>

@@ -689,9 +689,15 @@ try {
   await goTo(observer, "数据源");
   const gap = {
     ...fork,
-    id: "orphan",
+    id: "orphan   case",
     title: "合成片段",
-    mapping: { pick: fork.mapping.pick },
+    mapping: {
+      pick: {
+        ...fork.mapping.pick,
+        message: { ...fork.mapping.pick.message, id: "m   key" },
+        children: ["lost one", "lost  one"],
+      },
+    },
   };
   await input.setInputFiles({
     name: "forks.json",
@@ -736,8 +742,15 @@ try {
   await original.getByText(/分支未知，待核对/).waitFor();
   assert.deepEqual(await branchTexts.allTextContents(), ["我选 B"]);
   await original.getByText(/导出指向消息/).waitFor();
-  await original.getByText("查看 1 处缺口").click();
+  await original.getByText("查看 3 处缺口").click();
   await original.getByText("choices", { exact: true }).waitFor();
+  const rawGaps = await original.locator(".branch code").allInnerTexts();
+  assert.deepEqual(rawGaps.sort(), ["choices", "lost  one", "lost one"]);
+  assert.ok(
+    (await original.locator(".branch").innerText()).includes("m   key"),
+  );
+  await original.getByText("来源与阅读版位置", { exact: true }).click();
+  assert.ok((await original.innerText()).includes("orphan   case"));
   assert.equal(uploadCount.length, 3);
   stage = "增量与修订另存，逐版授权并定位改变的原话";
   const previousFiles = await originals();
@@ -766,7 +779,8 @@ try {
     }
     await original.getByText("合成对话 · 复查计划", { exact: true }).waitFor();
   };
-  await saveExport(extendedExport("合成追加决定"), false);
+  const longMessage = "合成追加决定\n" + "后续核对内容。\n".repeat(100);
+  await saveExport(extendedExport(longMessage), false);
   const versions = observer.getByRole("combobox", { name: "切换原文版本" });
   await versions.waitFor();
   assert.equal(await versions.locator("option").count(), 2);
@@ -776,6 +790,12 @@ try {
     const last = original.locator(".message").nth(2);
     await button(observer, "跳到第 3 条消息").click();
     assert.ok(await last.evaluate((el) => el === document.activeElement));
+    assert.ok(
+      await last.getByRole("heading").evaluate((el) => {
+        const line = el.getBoundingClientRect();
+        return line.top >= 0 && line.bottom <= innerHeight;
+      }),
+    );
     await last.getByText("消息定位", { exact: true }).click();
     const codes = await last.locator("code").allTextContents();
     assert.equal(codes[0], "m3");
@@ -783,7 +803,7 @@ try {
     return codes.at(-1);
   };
   const appendStamp = await evidenceOfLast();
-  assert.equal((await branchTexts.allTextContents()).at(-1), "合成追加决定");
+  assert.equal((await branchTexts.allTextContents()).at(-1), longMessage);
   const firstID = await versions
     .locator("option")
     .filter({ hasText: "首份" })
@@ -810,14 +830,11 @@ try {
   );
   await observer.setViewportSize({ width: 1180, height: 880 });
   await button(observer, "查看比照版本").click();
-  await original.getByText("合成追加决定", { exact: true }).waitFor();
+  await original.getByText(/^合成追加决定/u).waitFor();
   assert.equal(await versions.inputValue(), appendID);
   await versions.selectOption(editID);
   await original.getByText("修订后的决定", { exact: true }).waitFor();
-  assert.equal(
-    await original.getByText("合成追加决定", { exact: true }).count(),
-    0,
-  );
+  assert.equal(await original.getByText(/^合成追加决定/u).count(), 0);
   stage = "旧包晚到不会把已存修订替换掉";
   await saveExport(singleExport(), true);
   await original.getByText("修订后的决定", { exact: true }).waitFor();

@@ -645,6 +645,7 @@ small {
   margin-top: 4px;
 }
 .original .message {
+  scroll-margin-block: 12px;
   display: block;
   margin: 20px 0;
 }
@@ -684,7 +685,7 @@ small {
 }
 .original code {
   display: block;
-  white-space: normal;
+  white-space: pre-wrap;
   user-select: all;
   font-size: 0.89rem;
 }
@@ -885,6 +886,6 @@ small {
   font-size: 0.85rem;
   width: fit-content;
 }
-.original .message-proof code {
+.original bdi {
   white-space: pre-wrap;
 }
