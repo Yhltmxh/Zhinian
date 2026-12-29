@@ -43,6 +43,8 @@ type Instance struct {
 	current contact
 }
 
+// 从已核过权限的私有运行目录读取。地址、凭据格式或用户保护无法验证时拒绝唤醒。
+// 解开的值只留在进程内用于证明身份，不能直接发送或记进诊断。
 func readContact(dir *os.Root) (contact, error) {
 	b, err := readPrivate(dir, contactName, 1024)
 	if err != nil {
@@ -59,6 +61,7 @@ func readContact(dir *os.Root) (contact, error) {
 	return c, nil
 }
 
+// 仅在初始化或持有实例锁时轮换。先替换磁盘数据再切换内存凭据，失败不能确认唤醒。
 func (i *Instance) rotate() error {
 	c := contact{Host: i.current.Host, Key: rand.Text()}
 	stored := c

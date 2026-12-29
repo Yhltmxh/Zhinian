@@ -60,7 +60,7 @@ func launch(ctx context.Context, args []string, out io.Writer, browse func(strin
 	if err != nil {
 		return err
 	}
-	return run(ctx, l, out, data, browse)
+	return run(ctx, l, out, data, browse, 5*time.Second)
 }
 
 // notify 只连接已校验的本机地址。端口可能已经重用，拒绝代理与重定向，

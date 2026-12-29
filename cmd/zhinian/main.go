@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"time"
 
 	"github.com/Yhltmxh/Zhinian/internal/httpui"
@@ -31,19 +32,30 @@ func (diagnostic) Write(p []byte) (int, error) {
 }
 
 // run 接管监听器，启动窗口用于交互，不向诊断流写入配对信息。
-func run(ctx context.Context, l net.Listener, out io.Writer, data *local.Data, browse func(string) error) (result error) {
+func run(ctx context.Context, l net.Listener, out io.Writer, data *local.Data, browse func(string) error, grace time.Duration) (result error) {
 	host := l.Addr().String()
 	instance, err := data.Announce(host)
 	if err != nil {
 		return errors.Join(err, l.Close())
 	}
 	defer func() { result = errors.Join(result, instance.Close()) }()
+	ctx, cancelRequests := context.WithCancel(ctx)
+	var admission sync.Mutex
+	var active sync.WaitGroup
+	// 关掉连接只中断网络 I/O。已进入的显示回调和文件提交仍可能运行。
+	// 先在同一把锁内停止登记，再等待全部处理返回，最后才清理联络信息和释放目录。
+	defer func() {
+		admission.Lock()
+		cancelRequests()
+		admission.Unlock()
+		active.Wait()
+	}()
 	ui := httpui.New(host, func(code string) error {
 		_, err := fmt.Fprintln(out, "配对码", code)
 		return err
 	})
 	open := func() {
-		if browse != nil && browse(host) != nil {
+		if ctx.Err() == nil && browse != nil && browse(host) != nil {
 			// 默认浏览器不可用时仍能复制启动窗口的地址，后台不因此退出。
 			fmt.Fprintln(os.Stderr, "未能打开默认浏览器，请复制上方本机地址。")
 		}
@@ -59,10 +71,26 @@ func run(ctx context.Context, l net.Listener, out io.Writer, data *local.Data, b
 		if !manual {
 			open()
 		}
+		// 显示或打开浏览器可能耗时，停服后不能再确认唤醒成功。
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
 		return receipt, nil
 	}
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		admission.Lock()
+		if ctx.Err() != nil {
+			admission.Unlock()
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		active.Add(1)
+		admission.Unlock()
+		defer active.Done()
+		ui.ServeHTTP(w, r)
+	})
 	server := http.Server{
-		Handler: ui, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second,
+		Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second,
 		WriteTimeout: 30 * time.Second, IdleTimeout: time.Minute, MaxHeaderBytes: 16 << 10,
 		ErrorLog: log.New(diagnostic{}, "", 0),
 	}
@@ -77,11 +105,12 @@ func run(ctx context.Context, l net.Listener, out io.Writer, data *local.Data, b
 	open()
 	select {
 	case err := <-done:
-		return err
+		cancelRequests()
+		return errors.Join(err, server.Close())
 	case <-ctx.Done():
 	}
 	// 先停接请求再等处理返回。超时强制关闭连接，仍须收回 Serve 的退出结果。
-	shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	shutdown, cancel := context.WithTimeout(context.Background(), grace)
 	defer cancel()
 	err = server.Shutdown(shutdown)
 	if err != nil {
