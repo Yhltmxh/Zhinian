@@ -1,4 +1,5 @@
 /** 从独立可执行文件验证浏览器交互。只输出失败环节，不保存票据和正文。 */
+import { syntheticZip, singleExport } from "./export-fixture.mjs";
 import { chromium } from "playwright";
 import { spawn, execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -106,6 +107,8 @@ try {
   await field.fill(code.toLowerCase());
   await field.press("Enter");
   await page.getByRole("heading", { name: "数据源" }).waitFor();
+  stage = "ChatGPT 导出入口";
+  assert.equal(await page.getByLabel("ChatGPT 导出文件").count(), 1);
   stage = "预检入口";
   const preview = page.getByRole("button", { name: "预检演示样本" });
   await preview.waitFor();
@@ -565,6 +568,111 @@ try {
   console.log(
     "临时接收、逐项归档、签收核对、单条授权阅读、跨页撤销和人工修改后重导通过",
   );
+  stage = "选择 ChatGPT 文件不上传，逐项授权后可以查回丢失的预检";
+  await observer.bringToFront();
+  await observer.setViewportSize({ width: 1100, height: 840 });
+  await goTo(observer, "数据源");
+  const input = observer.getByLabel("ChatGPT 导出文件");
+  const collection = observer.getByLabel("本机集合号", { exact: true });
+  const inspectFile = button(observer, "允许接收并预检文件");
+  const uploadCount = [];
+  const captureUpload = (req) => {
+    if (req.url().endsWith("/api/imports/inspect")) uploadCount.push(req);
+  };
+  observer.on("request", captureUpload);
+  const bundle = syntheticZip();
+  await input.setInputFiles({
+    name: "private-filename.data",
+    mimeType: "text/plain",
+    buffer: bundle,
+  });
+  assert.ok(await inspectFile.isDisabled());
+  await collection.fill("008");
+  assert.ok(await inspectFile.isDisabled());
+  await collection.fill("8");
+  assert.equal(uploadCount.length, 0);
+  await observer.route(
+    "**/api/imports/inspect",
+    async (route) => {
+      const res = await route.fetch();
+      assert.equal(res.status(), 200);
+      await route.abort();
+    },
+    { times: 1 },
+  );
+  await inspectFile.click();
+  await button(observer, "查回本次预检").click();
+  await observer.getByText("2 条可选", { exact: true }).waitFor();
+  assert.equal(uploadCount.length, 1);
+  assert.ok(
+    !JSON.stringify(uploadCount[0].headers()).includes("private-filename"),
+  );
+  for (const name of [
+    "1 条同批重复",
+    "1 条异常",
+    "1 条无法识别",
+    "1 条暂不支持",
+    "跳过 1 个其他文件",
+  ]) {
+    await observer.getByText(name, { exact: true }).waitFor();
+  }
+  const choice = observer.getByRole("checkbox", {
+    name: /合成对话 · 复查计划/,
+  });
+  await choice.check();
+  await observer.getByText("已选 1 条", { exact: true }).waitFor();
+  assert.deepEqual(await originals(), files);
+  await observer.setViewportSize({ width: 350, height: 740 });
+  assert.ok(
+    await observer.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  );
+  stage = "签收 ChatGPT 选择后按许可浏览，未选内容不落盘";
+  await save.click();
+  await button(observer, "查看归档任务").click();
+  await stateOf(observer, "已归档").waitFor();
+  await goTo(observer, "归档");
+  await allowRead.click();
+  await original.getByText("合成对话 · 复查计划", { exact: true }).waitFor();
+  assert.deepEqual(
+    await original.locator(".message .plain").allTextContents(),
+    ["  保留这些空格。\n\n", "    return 1\n"],
+  );
+  await original.getByText(/ChatGPT · 集合 8 · 演练/).waitFor();
+  const afterUpload = await originals();
+  assert.equal(afterUpload.length, files.length + 1);
+  for (const folder of ["private", "sources"]) {
+    for (const entry of await readdir(join(root, folder), {
+      recursive: true,
+      withFileTypes: true,
+    })) {
+      if (!entry.isFile()) continue;
+      const bytes = await readFile(join(entry.parentPath, entry.name));
+      assert.ok(
+        !bytes.includes("未选的合成资料") &&
+          !bytes.includes("private-filename"),
+      );
+    }
+  }
+  stage = "重新选择 JSON 时识别 ZIP 内已经保存的相同版本";
+  await goTo(observer, "数据源");
+  await input.setInputFiles({
+    name: "single.json",
+    mimeType: "application/json",
+    buffer: singleExport(),
+  });
+  await collection.fill("8");
+  await inspectFile.click();
+  await observer.getByText("1 条已归档", { exact: true }).waitFor();
+  assert.equal(uploadCount.length, 2);
+  await choice.check();
+  await save.click();
+  await button(observer, "查看归档任务").click();
+  await stateOf(observer, "已复用原文").waitFor();
+  assert.deepEqual(await originals(), afterUpload);
+  observer.off("request", captureUpload);
+  console.log("合成 ZIP 一次上传、查回预检、选择、阅读和 JSON 重导通过");
   await observer.close();
   stage = "会话过期移除任务与凭据";
   await restart.route("**/api/jobs", (route) =>

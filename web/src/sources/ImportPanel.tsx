@@ -4,6 +4,7 @@ import { useDecision } from "../LocalDecisions.tsx";
 import { useAction } from "../action.ts";
 import { feedback, Rejected, request } from "../api.ts";
 import { decision, receipt, type Decision } from "../permissions.ts";
+import { ExportPanel } from "./ExportPanel.tsx";
 import { usePermissions } from "../usePermissions.ts";
 import {
   accepted,
@@ -50,7 +51,23 @@ export function ImportPanel({
   const pending = action.pending;
   const ready =
     batch &&
-    status?.grants.some((g) => g.id === batch.id && g.action === "collect");
+    status?.grants.some(
+      (g) =>
+        g.id === batch.id &&
+        g.action === "collect" &&
+        (batch.report
+          ? g.source === "chatgpt" &&
+            g.collection === "set-" + batch.report.collection
+          : g.source === "example"),
+    );
+  const chosen = new Set(selected);
+  const bytes =
+    batch?.options.reduce(
+      (total, opt) =>
+        total + (chosen.has(opt.id) ? (opt.details?.bytes ?? 0) : 0),
+      0,
+    ) ?? 0;
+  const tooLarge = !!batch?.report && bytes > batch.report.limit;
 
   useEffect(() => {
     if (!batch) return;
@@ -77,6 +94,16 @@ export function ImportPanel({
     if (ready || signed) result.current?.focus();
   }, [ready, signed]);
 
+  function accept(p: Preview) {
+    setCollect(null);
+    setBatch(p);
+    setSelected([]);
+    setError("");
+    setNotice("");
+    setSigned("");
+    access.changed();
+  }
+
   function inspect() {
     if (!status) return;
     const cmd = collect ?? decision(status.head);
@@ -90,12 +117,7 @@ export function ImportPanel({
           await request("/api/imports/examples", token, cmd, signal),
           cmd,
         ),
-      (p) => {
-        setCollect(null);
-        setBatch(p);
-        setSelected([]);
-        access.changed();
-      },
+      accept,
       (err) => {
         if (err instanceof Rejected) setCollect(null);
         setError(feedback(err));
@@ -116,7 +138,7 @@ export function ImportPanel({
               .map((i) => i.id),
           }
         : null);
-    if (!cmd) return;
+    if (!cmd || tooLarge) return;
     setError("");
     setNotice("");
     setSaving(cmd);
@@ -161,30 +183,48 @@ export function ImportPanel({
   }
 
   return (
-    <section className="panel import-panel" aria-label="归档内置样本">
-      <div className="row spread">
-        <div>
-          <h2>
-            会话归档 <span className="tag">内置样本</span>
-          </h2>
-          <p>5 条合成记录。允许后在本机临时保留 15 分钟，供你挑选。</p>
-        </div>
-        {!batch && !saving && (
+    <section className="panel import-panel" aria-label="会话归档">
+      {!batch && !saving && !signed && !collect && (
+        <ExportPanel
+          token={token}
+          status={status}
+          action={action}
+          accept={accept}
+          refresh={access.changed}
+        />
+      )}
+      {!batch && !saving && !signed && (
+        <div className="row spread demo-entry">
+          <div>
+            <h2>
+              体验归档 <span className="tag">内置样本</span>
+            </h2>
+            <p>5 条合成记录。允许后在本机临时保留 15 分钟，供你挑选。</p>
+          </div>
           <button
-            className="primary"
             disabled={pending || !status}
             onClick={(e) => {
               if (e.detail <= 1) inspect();
             }}
           >
-            {pending
+            {pending && collect
               ? "正在预检…"
               : collect
                 ? "核对本次接收"
                 : "允许临时接收并预检"}
           </button>
-        )}
-      </div>
+        </div>
+      )}
+      {batch && ready && !saving && (
+        <h2>
+          选择会话{" "}
+          <span className="tag">
+            {batch.report
+              ? "ChatGPT · 集合 " + batch.report.collection
+              : "内置样本"}
+          </span>
+        </h2>
+      )}
       {access.error ? (
         <p role="alert">
           {access.error} <button onClick={access.refresh}>重新查询权限</button>
@@ -206,7 +246,12 @@ export function ImportPanel({
             </h3>
             <p>现在可以关闭网页。任务 #{signed.slice(-8)} 可查看每项结果。</p>
           </div>
-          <button onClick={() => openTask(signed)}>查看归档任务</button>
+          <div className="row">
+            <button onClick={() => setSigned("")}>继续导入</button>
+            <button className="primary" onClick={() => openTask(signed)}>
+              查看归档任务
+            </button>
+          </div>
         </div>
       )}
       {saving ? (
@@ -234,31 +279,85 @@ export function ImportPanel({
               </h3>
               <span>{batch.duplicates} 条同批重复</span>
               <span>{batch.invalid} 条异常</span>
+              {batch.report && (
+                <>
+                  <span>
+                    {batch.options.filter((o) => o.details?.known).length}{" "}
+                    条已归档
+                  </span>
+                  <span>{batch.report.unrecognized} 条无法识别</span>
+                  <span>{batch.report.unmatched} 条待核对</span>
+                  <span>{batch.report.unsupported} 条暂不支持</span>
+                  <span>跳过 {batch.report.ignored} 个其他文件</span>
+                </>
+              )}
               <small>临时保留至 {clock.format(new Date(batch.expires))}</small>
             </div>
-            <fieldset disabled={pending} className="options">
-              <legend>选择要保留的会话</legend>
-              {batch.options.map((option) => (
-                <label key={option.id}>
-                  <input
-                    type="checkbox"
-                    checked={selected.includes(option.id)}
-                    onChange={(e) =>
-                      setSelected(
-                        e.currentTarget.checked
-                          ? [...selected, option.id]
-                          : selected.filter((id) => id !== option.id),
-                      )
-                    }
-                  />
-                  <span>{option.title}</span>
-                  <small>{option.messages} 条消息</small>
-                </label>
-              ))}
-            </fieldset>
+            {batch.report && (
+              <div className="export-notes">
+                <small>
+                  已归档的相同版本仍可选，重导只复用。待核对表示身份或路径有缺口，附件及其他媒体暂不支持。
+                </small>
+                {batch.report.isolated > 0 && (
+                  <p role="alert">
+                    有 {batch.report.isolated}{" "}
+                    项既有任务无法核实，重复统计可能不全。
+                  </p>
+                )}
+              </div>
+            )}
+            {batch.options.length > 0 ? (
+              <fieldset disabled={pending} className="options">
+                <legend>选择要保留的会话</legend>
+                {batch.options.map((option) => (
+                  <label key={option.id}>
+                    <input
+                      type="checkbox"
+                      checked={chosen.has(option.id)}
+                      onChange={(e) =>
+                        setSelected(
+                          e.currentTarget.checked
+                            ? [...selected, option.id]
+                            : selected.filter((id) => id !== option.id),
+                        )
+                      }
+                    />
+                    <span>
+                      <bdi>{option.title}</bdi>
+                      {option.details && (
+                        <small className="option-detail">
+                          {option.details.location} ·{" "}
+                          <bdi>{option.details.project || "未归类"}</bdi> ·{" "}
+                          {option.details.created || "时间未提供"} ·{" "}
+                          {Math.ceil(option.details.bytes / 1024)} KiB
+                          {option.details.known && <strong> · 已归档</strong>}
+                        </small>
+                      )}
+                    </span>
+                    <small>{option.messages} 条消息</small>
+                  </label>
+                ))}
+              </fieldset>
+            ) : (
+              <p className="notice">
+                本次没有可保存的会话。请撤销本次接收后检查其他导出文件。
+              </p>
+            )}
             <div className="commit-area">
               <div>
                 <strong>已选 {selected.length} 条</strong>
+                {batch.report && (
+                  <small>
+                    {" "}
+                    · 集合 {batch.report.collection} · {Math.ceil(bytes / 1024)}{" "}
+                    / {batch.report.limit / 1024} KiB
+                  </small>
+                )}
+                {tooLarge && (
+                  <p role="alert">
+                    所选内容超过签收上限，请减少选择，剩余会话可重新预检后分批保存。
+                  </p>
+                )}
                 <p>
                   所选原话将永久保存到本机，阅读版放在资料库 sources
                   中。网页查看原文需要另行授权。
@@ -270,7 +369,7 @@ export function ImportPanel({
                 </button>
                 <button
                   className="primary"
-                  disabled={pending || !selected.length}
+                  disabled={pending || !selected.length || tooLarge}
                   onClick={save}
                 >
                   确认保存所选

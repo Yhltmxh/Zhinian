@@ -731,3 +731,99 @@ small {
     max-height: 216px;
   }
 }
+
+/* 导出接收与内置演示分开。文件选择器在窄屏仍保留浏览器的本地选择状态。 */
+.export-panel {
+  margin-bottom: 20px;
+  padding-bottom: 18px;
+  border-bottom: 1px solid var(--line);
+}
+.export-panel details,
+.export-notes,
+.resume-preview {
+  margin-top: 12px;
+}
+.export-panel details {
+  font-size: 0.9rem;
+  color: var(--muted);
+}
+.export-panel summary {
+  cursor: pointer;
+  color: var(--accent);
+}
+.export-panel p {
+  margin-top: 6px;
+}
+.file-row {
+  margin: 18px 0 8px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 9rem max-content;
+  align-items: end;
+  gap: 16px;
+}
+.file-row label {
+  display: grid;
+  gap: 6px;
+  font-size: 0.92rem;
+  min-width: 0;
+}
+.file-row input {
+  width: 100%;
+  min-width: 0;
+}
+.file-row input[type="file"] {
+  padding: 4px 8px;
+}
+.file-row input::file-selector-button {
+  font: inherit;
+  font-weight: 550;
+  margin-right: 10px;
+  border: 0;
+  border-radius: 5px;
+  background: var(--soft);
+  color: var(--accent);
+  padding: 4px 12px;
+  cursor: pointer;
+}
+.file-row button {
+  min-height: 42px;
+}
+.resume-preview {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+}
+.option-detail {
+  display: block;
+  margin-top: 3px;
+  overflow-wrap: anywhere;
+}
+.option-detail strong {
+  color: var(--accent);
+}
+.options:has(.option-detail) {
+  max-height: min(46vh, 520px);
+  overflow: auto;
+  padding: 4px;
+}
+@media (max-width: 760px) {
+  .file-row {
+    grid-template-columns: minmax(0, 1fr) 8rem;
+    gap: 10px;
+  }
+  .file-row button {
+    grid-column: 1/-1;
+  }
+}
+@media (max-width: 540px) {
+  .file-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .file-row button,
+  .demo-entry button {
+    width: 100%;
+  }
+  .options label {
+    grid-template-columns: 18px minmax(0, 1fr);
+  }
+}
