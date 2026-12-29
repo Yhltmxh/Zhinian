@@ -142,11 +142,12 @@ func (d *Data) availableFor(ctx context.Context, w Replacement) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		owners[id] = true
 		r, _, err := d.readReplacement(id)
 		if err != nil {
 			return err
 		}
+		// 已知丢失且已按目标冻结的历史不再阻止独立项，未知现场仍须阻断。
+		owners[id] = r.State != "frozen"
 		if strings.EqualFold(id, w.Operation) {
 			return ErrReplacementChanged
 		}
@@ -173,16 +174,15 @@ func (r replacementRecord) constrains(w Replacement) bool {
 // 拟写副本的目录可能是登记前中断，保留原处，不认领、不删除。
 func (d *Data) checkHistory(ctx context.Context, owners map[string]bool) (err error) {
 	h, err := d.area("history", false)
-	if errors.Is(err, os.ErrNotExist) && len(owners) == 0 {
-		return nil
-	}
-	if err != nil {
+	var entries []fs.DirEntry
+	if err == nil {
+		defer func() { err = errors.Join(err, h.Close()) }()
+		entries, err = fs.ReadDir(h.FS(), ".")
+		if err != nil {
+			return err
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
 		return errors.Join(ErrDamaged, err)
-	}
-	defer func() { err = errors.Join(err, h.Close()) }()
-	entries, err := fs.ReadDir(h.FS(), ".")
-	if err != nil {
-		return err
 	}
 	for _, entry := range entries {
 		if err := ctx.Err(); err != nil {
@@ -192,7 +192,7 @@ func (d *Data) checkHistory(ctx context.Context, owners map[string]bool) (err er
 		if !entry.IsDir() {
 			continue
 		}
-		if owners[id] {
+		if _, known := owners[id]; known {
 			delete(owners, id)
 			continue
 		}
@@ -211,8 +211,10 @@ func (d *Data) checkHistory(ctx context.Context, owners map[string]bool) (err er
 			}
 		}
 	}
-	if len(owners) > 0 {
-		return ErrDamaged
+	for _, required := range owners {
+		if required {
+			return ErrDamaged
+		}
 	}
 	return ctx.Err()
 }

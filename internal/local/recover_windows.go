@@ -53,11 +53,15 @@ func (s *editSite) abandon(r replacementRecord, rev uint64) error {
 	return s.cleanup(r)
 }
 
-func (s *editSite) cleanup(r replacementRecord) error {
-	reason := ErrNotReplaced
+func (r replacementRecord) stoppedReason() error {
 	if r.State == "stale" {
-		reason = ErrReplacementChanged
+		return ErrReplacementChanged
 	}
+	return ErrNotReplaced
+}
+
+func (s *editSite) cleanup(r replacementRecord) error {
+	reason := r.stoppedReason()
 	if err := s.clearPending(r); err != nil {
 		return errors.Join(reason, ErrReplacementCleanup)
 	}
@@ -69,7 +73,7 @@ func (v *Vault) retryCleanup(r replacementRecord) (err error) {
 	s := &editSite{vault: v.dir, parent: v.dir.root}
 	defer func() { err = errors.Join(err, s.close()) }()
 	if err := s.history(r.Write.Operation, false); err != nil || s.area != r.Area {
-		return ErrReplacementCleanup
+		return errors.Join(r.stoppedReason(), ErrReplacementCleanup)
 	}
 	return s.cleanup(r)
 }
@@ -80,21 +84,27 @@ func (s *editSite) confirmCapture(r replacementRecord) (Baseline, error) {
 	d := s.vault.data
 	if missing(s.work, r.Capture) != nil {
 		previous, err := proofOf(s.work, r.Capture, r.OldSize, true)
-		if err != nil || previous != r.Write.Before || missing(s.work, "actual") != nil || s.historical(r) != nil {
-			return Baseline{}, d.freeze(r, 3)
+		if err != nil || previous != r.Write.Before {
+			return Baseline{}, d.afterAttempt(r, err)
+		}
+		if err := missing(s.work, "actual"); err != nil {
+			return Baseline{}, d.afterAttempt(r, err)
+		}
+		if err := s.historical(r); err != nil {
+			return Baseline{}, d.afterAttempt(r, err)
 		}
 		now, size, err := s.current()
 		if err != nil || now != r.after() || size != r.Size {
-			return Baseline{}, d.freeze(r, 3)
+			return Baseline{}, d.afterAttempt(r, err)
 		}
 		if err := moveNew(s.work, r.Capture, s.work, "actual"); err != nil {
-			return Baseline{}, d.freeze(r, 3)
+			return Baseline{}, d.afterAttempt(r, err)
 		}
 	}
 	return s.confirm(r)
 }
 
-// RecoverReplacement 供 library 在提交锁内按同一决定核对。疑似尝试过替换时须有本库读权。
+// RecoverReplacement 供 library 在提交锁内按同一决定核对。检查未决现场时须有本库读权。
 // 只补可证实的回执或私有备份，不生成提交句柄。返回的是写入当时的基线，不能当作现状。
 // ErrNotReplaced 或 ErrReplacementChanged 可同时伴随 ErrReplacementCleanup，提示清理待办。
 func (v *Vault) RecoverReplacement(ctx context.Context, w Replacement) (b Baseline, err error) {
@@ -141,13 +151,13 @@ func (v *Vault) RecoverReplacement(ctx context.Context, w Replacement) (b Baseli
 	}
 	if r.Pending == "" {
 		// 意图已写、暂存身份尚未登记。即使字节相同也不能按名称清理。
-		if missing(s.work, "pending") != nil || missing(s.work, "actual") != nil || s.historical(r) != nil {
-			return Baseline{}, d.freeze(r, rev)
-		}
-		var current Baseline
-		current, _, err = s.current()
-		if err == nil && current != r.Write.Before {
-			err = ErrReplacementChanged
+		err = errors.Join(missing(s.work, "pending"), missing(s.work, "actual"), s.historical(r))
+		if err == nil {
+			var current Baseline
+			current, _, err = s.current()
+			if err == nil && current != r.Write.Before {
+				err = ErrReplacementChanged
+			}
 		}
 	} else {
 		err = s.beforeReplacement(r)
@@ -165,4 +175,30 @@ func (v *Vault) RecoverReplacement(ctx context.Context, w Replacement) (b Baseli
 		return Baseline{}, err
 	}
 	return Baseline{}, s.abandon(r, rev)
+}
+
+// Discard 在提交锁内取消本实例尚未尝试的替换。只读写私有区，撤权后也不打开笔记。
+// ErrNotReplaced 表示已取消。提交有可能开始时须保留现场，获准后再用 RecoverReplacement 核对。
+func (t *StagedReplacement) Discard() error {
+	if t == nil || t.used == nil || t.vault == nil {
+		return ErrReplacementChanged
+	}
+	t.used.Store(true)
+	v := t.vault
+	d := v.dir.data
+	r, rev, err := d.readReplacement(t.record.Write.Operation)
+	if err != nil || r.Write != t.record.Write {
+		return ErrReplacementUncertain
+	}
+	if r.State == "abandoned" || r.State == "stale" {
+		return v.retryCleanup(r)
+	}
+	if rev != 2 || r != t.record {
+		return ErrReplacementUncertain
+	}
+	r.State = "abandoned"
+	if err := d.saveReplacement(r, rev); err != nil {
+		return errors.Join(ErrReplacementUncertain, err)
+	}
+	return v.retryCleanup(r)
 }

@@ -140,25 +140,33 @@ func (t *StagedReplacement) start(ctx context.Context) (result *editSite, err er
 	return s, nil
 }
 
+// 已进入系统替换后遇到共享冲突，只能稍后重查回执，不能重新发起替换。
+func (d *Data) afterAttempt(r replacementRecord, err error) error {
+	if sharingError(err) {
+		return errors.Join(ErrReplacementUncertain, ErrReplacementBusy)
+	}
+	return d.freeze(r, 3)
+}
+
 // 核对实际被移入和移出的两个版本。只看到新内容不能证明系统捕获了审阅时的旧文件。
 func (s *editSite) confirm(r replacementRecord) (Baseline, error) {
 	d := s.vault.data
 	if err := s.historical(r); err != nil {
-		return Baseline{}, d.freeze(r, 3)
+		return Baseline{}, d.afterAttempt(r, err)
 	}
 	if err := missing(s.work, r.Capture); err != nil {
-		return Baseline{}, d.freeze(r, 3)
+		return Baseline{}, d.afterAttempt(r, err)
 	}
 	if err := missing(s.work, "pending"); err != nil {
-		return Baseline{}, d.freeze(r, 3)
+		return Baseline{}, d.afterAttempt(r, err)
 	}
 	old, err := proofOf(s.work, "actual", r.OldSize, true)
 	if err != nil || old != r.Write.Before {
-		return Baseline{}, d.freeze(r, 3)
+		return Baseline{}, d.afterAttempt(r, err)
 	}
 	after, size, err := s.current()
 	if err != nil || after != r.after() || size != r.Size {
-		return Baseline{}, d.freeze(r, 3)
+		return Baseline{}, d.afterAttempt(r, err)
 	}
 	r.State = "applied"
 	if err := d.saveReplacement(r, 3); err != nil {
@@ -198,7 +206,7 @@ func (t *StagedReplacement) applyAndConfirm(s *editSite, paths swapPaths) (Basel
 		if sharingError(err) && s.beforeReplacement(r) == nil {
 			return Baseline{}, ErrReplacementBusy
 		}
-		return Baseline{}, s.vault.data.freeze(r, 3)
+		return Baseline{}, s.vault.data.afterAttempt(r, err)
 	}
 	return s.confirm(r)
 }
