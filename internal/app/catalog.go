@@ -56,6 +56,8 @@ type Catalog struct {
 }
 
 type archiveEntry struct {
+	// 任务签收时固定的资料库，用于筛去挂载不同的跳转。最终仍由归档核对实际发布回执。
+	root   string
 	head   policy.Head
 	ref    archive.Ref
 	row    ArchiveRow
@@ -112,7 +114,7 @@ func (a *App) archiveIndex(ctx context.Context) (map[string]archiveEntry, int, e
 				}
 			}
 			row := ArchiveRow{ID: key, JobID: id, Number: i + 1, Submitted: r.Created, State: "locked"}
-			entries[key] = archiveEntry{head: head, ref: ref, row: row, reused: reused}
+			entries[key] = archiveEntry{root: b.Root, head: head, ref: ref, row: row, reused: reused}
 		}
 	}
 	return entries, isolated, nil

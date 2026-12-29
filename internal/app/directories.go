@@ -63,6 +63,8 @@ type ScanCommand struct {
 	Selected string `json:"selected,omitzero"`
 	// Via 仅在按链接选择时指定，防止显示后新增的同名项令跳转失去依据。
 	Via *library.LinkOrigin `json:"via,omitzero"`
+	// Cite 仅允许从本次所选主库原文定位一条已获准阅读的消息。
+	Cite *CiteCommand `json:"cite,omitzero"`
 }
 
 // DirectoryView 限定本次查询的作用域，不提供内部版本摘要或路径访问入口。
@@ -78,6 +80,12 @@ type DirectoryView struct {
 	Grant string `json:"grant"`
 	// OriginalID 仅为已选择且已核实对应版本读权的阅读版提供原话定位。
 	OriginalID string `json:"originalId,omitzero"`
+	// Citations 依原文顺序列出，只有所选位置可能附上原话。
+	Citations []CitationLink `json:"citations,omitzero"`
+	// CitationsLimited 表示超过单篇引用列表上限，不截断正文。
+	CitationsLimited bool `json:"citationsLimited,omitzero"`
+	// 引用实际使用的资料库，供交付前核对挂载身份。
+	sourceRoot string
 }
 
 // 查询只打开已选或默认库的根。目录选择与当前数据根、用途和实际挂载一起核对。
@@ -184,6 +192,9 @@ func (a *App) ScanDirectory(ctx context.Context, c ScanCommand) (DirectoryView, 
 	if via := c.Via; via != nil && (c.Selected == "" || !digestID.MatchString(via.From) || via.Number < 1 || via.Number > library.MaxLinks) {
 		return DirectoryView{}, ErrInvalid
 	}
+	if request := c.Cite; request != nil && (c.Kind != "vault" || c.Selected == "" || c.Via != nil || request.Number < 1 || request.Number > library.MaxLinks || !grantName.MatchString(request.Grant)) {
+		return DirectoryView{}, ErrInvalid
+	}
 	scan, done, err := a.startScan(ctx)
 	if err != nil {
 		return DirectoryView{}, err
@@ -218,8 +229,13 @@ func (a *App) ScanDirectory(ctx context.Context, c ScanCommand) (DirectoryView, 
 	if scope != "" {
 		out.OriginalID = a.linkOriginal(scan, status, scope)
 	}
+	if c.Kind == "vault" && view.Page != nil {
+		if err := a.lookupCitations(scan, status, &out, c.Cite); err != nil {
+			return DirectoryView{}, err
+		}
+	}
 	current, _ := a.location(c.Kind, status.Head.Identity)
-	if current.ID != d.ID {
+	if current.ID != d.ID || !a.sameSource(out) {
 		return DirectoryView{}, ErrDirectory
 	}
 	head, err := a.policy.Head()

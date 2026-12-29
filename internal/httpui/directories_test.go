@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/Yhltmxh/Zhinian/internal/app"
@@ -154,4 +155,73 @@ func TestFollowLinkRequiresSameOriginAndUniqueTarget(t *testing.T) {
 	check(409)
 	delete(query, "via")
 	check(200)
+}
+
+// 原页面与引用都通过同一个目录请求交付。即使已编码完，移交响应前也不能沿用失效原话。
+func TestCitationIsNotDeliveredAfterRevocation(t *testing.T) {
+	t.Setenv("LOCALAPPDATA", t.TempDir())
+	synctest.Test(t, func(t *testing.T) {
+		root := t.TempDir()
+		s, token := taskServer(t, root)
+		done := make(chan error, 1)
+		go func() { done <- s.App.Run(t.Context()) }()
+		synctest.Wait()
+		defer func() {
+			s.App.Stop()
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+		}()
+		var p app.Preview
+		archiveAPI(t, s, token, "imports/examples", basis(t, s, token, "1"), 200, &p)
+		save := app.ImportCommand{Decision: basis(t, s, token, "2"), PreviewID: p.ID, Selected: []string{p.Options[0].ID}}
+		archiveAPI(t, s, token, "imports", save, 202, nil)
+		synctest.Wait()
+		var rows app.Catalog
+		archiveAPI(t, s, token, "archive", nil, 200, &rows)
+		read := app.ReadCommand{Decision: basis(t, s, token, "3"), Selected: []string{rows.Rows[0].ID}}
+		var permit, grant struct {
+			ID string `json:"id"`
+		}
+		archiveAPI(t, s, token, "permissions/read", read, 200, &permit)
+		var original app.ArchiveDetail
+		archiveAPI(t, s, token, "archive/"+rows.Rows[0].ID, nil, 200, &original)
+		dir := filepath.Join(root, "vault")
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		ref := "依据 " + original.Ref.ID + "@V" + original.Ref.Version + "/M2@" + original.Marks[1].Version
+		if err := os.WriteFile(filepath.Join(dir, "a.md"), []byte(ref), 0600); err != nil {
+			t.Fatal(err)
+		}
+		var loc app.Locations
+		archiveAPI(t, s, token, "directories", nil, 200, &loc)
+		allow := app.DirectoryCommand{Decision: basis(t, s, token, "4"), Kind: "vault", ID: loc.Vault.ID}
+		archiveAPI(t, s, token, "permissions/directory", allow, 200, &grant)
+		var listed, selected app.DirectoryView
+		query := app.ScanCommand{Kind: "vault", ID: allow.ID, Grant: grant.ID}
+		const endpoint = "directories/scan"
+		archiveAPI(t, s, token, endpoint, query, 200, &listed)
+		query.Selected = listed.Notes[0].ID
+		for _, bad := range []any{nil, 0, map[string]any{"number": 1, "grant": permit.ID, "path": "a.md"}, map[string]any{"number": 1}} {
+			archiveAPI(t, s, token, endpoint, map[string]any{"kind": "vault", "id": allow.ID, "grant": grant.ID, "selected": query.Selected, "cite": bad}, 400, nil)
+		}
+		query.Cite = &app.CiteCommand{Grant: permit.ID, Number: 1}
+		raw := archiveAPI(t, s, token, endpoint, query, 200, &selected)
+		if !strings.Contains(raw, "预算还没定") || strings.Contains(raw, "100 元") || len(selected.Citations) != 1 || selected.Citations[0].Quote == nil {
+			t.Fatal("单条原话选择有误")
+		}
+		// POST 读取请求前后各核一次会话，第三次才是在响应交付点。
+		revokeOnCheck(t, s, token, permit.ID, 3)
+		raw = archiveAPI(t, s, token, endpoint, query, 403, nil)
+		if raw != `{"error":"denied"}` {
+			t.Fatal("撤权后仍有正文")
+		}
+		s.now = time.Now
+		// 新检查仍可交付主库笔记，不能捎带已撤权的原始消息。
+		raw = archiveAPI(t, s, token, endpoint, query, 200, nil)
+		if !strings.Contains(raw, ref) || strings.Contains(raw, "预算还没定") || strings.Contains(raw, permit.ID) {
+			t.Fatal("失去原话读权后越界交付或误拒主库")
+		}
+	})
 }

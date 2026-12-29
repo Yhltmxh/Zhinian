@@ -46,7 +46,7 @@ func (a *App) ConfirmDelivery(ctx context.Context, result any) error {
 		before = v.Head
 	case DirectoryView:
 		d, _ := a.location(v.kind, v.head.Identity)
-		if d.ID == "" || d.ID != v.ID {
+		if d.ID == "" || d.ID != v.ID || !a.sameSource(v) {
 			return ErrDirectory
 		}
 		before = v.head
