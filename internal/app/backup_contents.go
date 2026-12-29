@@ -171,6 +171,11 @@ func (a *App) visitHistory(ctx context.Context, permit policy.BackupPermit, note
 	if err != nil {
 		return ErrStorage
 	}
+	status, err := a.policy.Status()
+	if err != nil {
+		return err
+	}
+	categories := make(map[string]bool)
 	seen := make(map[archive.Ref]bool)
 	for _, id := range ids {
 		if err := a.policy.CheckBackup(ctx, permit); err != nil {
@@ -211,6 +216,14 @@ func (a *App) visitHistory(ctx context.Context, permit policy.BackupPermit, note
 				}
 				if included {
 					past.Versions = append(past.Versions, ref)
+					// 一个会话可有多个获准版本，当前分类只随其中一份可备份的证据保存。
+					if digest := status.CategoryDigest(ref.ID); digest != "" && !categories[digest] {
+						data, err := a.archive.BackupCategory(ctx, permit, ref)
+						if _, err := record("categories/"+digest, "category-v1", data, err); err != nil {
+							return err
+						}
+						categories[digest] = true
+					}
 				}
 			}
 			// 可单独带走已核实的证据，但不能把一个混合批次伪装成仅提交过获准部分。

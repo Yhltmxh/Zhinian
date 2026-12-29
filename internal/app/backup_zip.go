@@ -111,6 +111,9 @@ func (z *backupZip) allowed(area, name, format string) bool {
 		case "task-v1":
 			id, ok := backupRecordID(name, "tasks/")
 			return ok && jobName.MatchString(id)
+		case "category-v1":
+			id, ok := backupRecordID(name, "categories/")
+			return s.Sources != "" && ok && digestID.MatchString(id)
 		case "archive-v1":
 			id, ok := backupRecordID(name, "archive/")
 			return s.Sources != "" && ok && digestID.MatchString(id)

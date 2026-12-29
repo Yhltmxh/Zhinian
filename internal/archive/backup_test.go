@@ -25,6 +25,9 @@ func TestBackupDistinguishesReadingsAndHistoricalEvidence(t *testing.T) {
 		t.Fatal(err)
 	}
 	permit(t, a, policy.Read, current, "4")
+	if _, err := a.Classify(ctx, current, currentHead(t, a), strings.Repeat("9", 32), Category{Project: "只随可读版本导出"}); err != nil {
+		t.Fatal(err)
+	}
 	scope := policy.BackupScope{Sources: req.Root, Target: strings.Repeat("a", 64)}
 	want := policy.BackupPermit{Scope: scope, Grant: read}
 	if list, err := a.BackupFiles(ctx, want); !errors.Is(err, policy.ErrDenied) || len(list.Files) != 0 {
@@ -61,6 +64,13 @@ func TestBackupDistinguishesReadingsAndHistoricalEvidence(t *testing.T) {
 		if denied, err := a.BackupEvidence(ctx, want, first); denied != nil || !errors.Is(err, policy.ErrDenied) {
 			t.Fatal("未批准的旧版原话进入私有副本", err)
 		}
+		if raw, err := a.BackupCategory(ctx, want, first); raw != nil || !errors.Is(err, policy.ErrDenied) {
+			t.Fatal("未授权的旧版导出分类", err)
+		}
+		cat, err := a.BackupCategory(ctx, want, current)
+		if extra && (err != nil || !bytes.Contains(cat, []byte("只随可读版本导出"))) || !extra && (cat != nil || !errors.Is(err, policy.ErrDenied)) {
+			t.Fatal("手动分类未按范围备份", err)
+		}
 		data, err := a.BackupEvidence(ctx, want, current)
 		if !extra {
 			if data != nil || !errors.Is(err, policy.ErrDenied) {
@@ -75,6 +85,9 @@ func TestBackupDistinguishesReadingsAndHistoricalEvidence(t *testing.T) {
 		}
 	}
 	rescind(t, a, want.Grant, "7")
+	if raw, err := a.BackupCategory(ctx, want, current); raw != nil || !errors.Is(err, policy.ErrDenied) {
+		t.Fatal("撤销备份后复制分类")
+	}
 	if raw, err := a.BackupEvidence(ctx, want, current); raw != nil || !errors.Is(err, policy.ErrDenied) {
 		t.Fatal("撤销后仍能取得证据")
 	}

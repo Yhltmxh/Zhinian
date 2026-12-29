@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Yhltmxh/Zhinian/internal/archive"
 	"github.com/Yhltmxh/Zhinian/internal/local"
 	"github.com/Yhltmxh/Zhinian/internal/policy"
 )
@@ -77,6 +78,14 @@ func TestBackupIncludesOnlyApprovedRecords(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	index, _, err := a.archiveIndex(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	x := index[listing.Rows[0].ID]
+	if _, err := a.archive.Classify(ctx, x.ref, x.head, strings.Repeat("a", 32), archive.Category{Domain: "仅可读分类"}); err != nil {
+		t.Fatal(err)
+	}
 	dir, id := a.location("sources", decide(t, a, "4").ExpectedIdentity)
 	if _, err := a.AllowDirectory(ctx, DirectoryCommand{Decision: decide(t, a, "4"), Kind: "sources", ID: dir.ID}); err != nil {
 		t.Fatal(err)
@@ -124,6 +133,14 @@ func TestBackupIncludesOnlyApprovedRecords(t *testing.T) {
 	}
 	if string(files["vault/合成.md"]) != "合成正文" || string(files["vault/图片.png"]) != "合成附件" || files["records/vault.json"] == nil || files["records/policy.json"] == nil || files["records/tasks/"+demo.ID+".json"] == nil || files["records/tasks/"+mixed.ID+".json"] != nil {
 		t.Fatal("任务或库范围越界")
+	}
+	status, err := a.policy.Status()
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := "records/categories/" + status.CategoryDigest(x.ref.ID) + ".json"
+	if !bytes.Contains(files[name], []byte("仅可读分类")) || bytes.Contains(files["records/policy.json"], []byte("仅可读分类")) {
+		t.Fatal("分类正文缺失或混入权限记录")
 	}
 	evidence := 0
 	for name, data := range files {

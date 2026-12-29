@@ -53,19 +53,46 @@ func (a *Archive) BackupProtection(ctx context.Context, permit policy.BackupPerm
 // BackupEvidence 只导出已完成且本版可读的证据、映射和发布回执。保留本版完整原话，
 // 即使增量引用另一版，也不能为恢复本版而连带复制未获准的其他正文。
 func (a *Archive) BackupEvidence(ctx context.Context, permit policy.BackupPermit, ref Ref) ([]byte, error) {
+	e, err := a.backupEvidence(ctx, permit, ref)
+	if err != nil {
+		return nil, err
+	}
+	return local.BackupRecord(e)
+}
+
+func (a *Archive) backupEvidence(ctx context.Context, permit policy.BackupPermit, ref Ref) (evidence, error) {
 	if !permit.Scope.History {
-		return nil, policy.ErrDenied
+		return evidence{}, policy.ErrDenied
 	}
 	s, err := a.backupSources(ctx, permit)
 	if err != nil {
-		return nil, err
+		return evidence{}, err
 	}
 	e, err := a.readable(ctx, ref)
 	if err != nil {
-		return nil, err
+		return evidence{}, err
 	}
 	if e.Write.Root != s.Identity() {
-		return nil, ErrUnverified
+		return evidence{}, ErrUnverified
 	}
-	return local.BackupRecord(e)
+	return e, nil
+}
+
+// BackupCategory 只备份本次可读原文关联的生效分类，未归类时无正文。
+func (a *Archive) BackupCategory(ctx context.Context, permit policy.BackupPermit, ref Ref) ([]byte, error) {
+	if _, err := a.backupEvidence(ctx, permit, ref); err != nil {
+		return nil, err
+	}
+	s, err := a.policy.Status()
+	if err != nil {
+		return nil, err
+	}
+	c, err := a.category(ctx, ref, s)
+	if err != nil || c.Schema == 0 {
+		return nil, err
+	}
+	if err := a.policy.CheckBackup(ctx, permit); err != nil {
+		return nil, err
+	}
+	return local.BackupRecord(c)
 }
