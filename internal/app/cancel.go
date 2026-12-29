@@ -39,6 +39,11 @@ func (a *App) Cancel(ctx context.Context, id string, cmd CancelCommand) (Job, er
 	if err != nil {
 		return Job{}, err
 	}
+	for _, h := range r.Holds {
+		if h.Continue != nil && cmd.RequestKey == h.Continue.RequestKey {
+			return Job{}, ErrConflict
+		}
+	}
 	for _, decision := range r.Cancellations {
 		if cmd.RequestKey == decision.RequestKey {
 			if cmd != decision {
@@ -78,7 +83,7 @@ func (c CancelCommand) valid() bool {
 
 // skip 只修改将要提交的副本。决定必须指向仍然待办的步骤。
 func (r *jobRecord) skip(cmd CancelCommand) bool {
-	if (r.State != "queued" && r.State != "running") || (!cmd.All && (cmd.Item > len(r.Items) || r.Items[cmd.Item-1].Outcome != "pending")) {
+	if (r.State != "queued" && r.State != "running" && r.State != "paused") || (!cmd.All && (cmd.Item > len(r.Items) || r.Items[cmd.Item-1].Outcome != "pending")) {
 		return false
 	}
 	skipped := 0

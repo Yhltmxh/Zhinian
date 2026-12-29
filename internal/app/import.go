@@ -252,6 +252,9 @@ func (a *App) archiveItem(ctx context.Context, r jobRecord, index int) (Item, er
 	}
 	request := r.saveRequest(b, index)
 	if done, err := a.archive.Confirmed(ctx, request); err != nil {
+		if errors.Is(err, policy.ErrUnverified) {
+			return Item{}, errPolicyUnavailable
+		}
 		if ctx.Err() != nil {
 			return Item{}, ctx.Err()
 		}
@@ -271,6 +274,8 @@ func (a *App) archiveItem(ctx context.Context, r jobRecord, index int) (Item, er
 		return Item{Outcome: "done"}, nil
 	case ctx.Err() != nil:
 		return Item{}, ctx.Err()
+	case errors.Is(err, policy.ErrUnverified):
+		return Item{}, errPolicyUnavailable
 	case errors.Is(err, policy.ErrDenied):
 		return Item{Outcome: "failed", Reason: "permission"}, nil
 	case errors.Is(err, archive.ErrConflict):

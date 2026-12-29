@@ -159,6 +159,12 @@ func (a *App) complete(ctx context.Context, id, hash string, index int, item Ite
 	}
 	if r.Kind == "import" {
 		item, err = a.archiveItem(ctx, r, index)
+		if errors.Is(err, errPolicyUnavailable) {
+			r.State = "paused"
+			r.Holds = append(r.Holds, hold{Before: j.Revision, Reason: "policy"})
+			_, err = a.save(r, j.Revision)
+			return err
+		}
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil

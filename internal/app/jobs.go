@@ -78,8 +78,10 @@ type Job struct {
 	Revision uint64 `json:"revision"`
 	// Kind 为 demo 表示合成预检，import 表示已签收的原文归档。
 	Kind string `json:"kind"`
-	// State 初次签收为 queued，领取后 running，执行结束为 completed 或 cancelled，结果需逐项查看。
+	// State 为 queued、running、paused、completed 或 cancelled，暂停后须明确续办，结果逐项查看。
 	State string `json:"state"`
+	// WaitReason 仅暂停时给出共享障碍的原因码，不包含权限记录细节。
+	WaitReason string `json:"waitReason,omitzero"`
 	// Created 是首次持久签收时刻，以 UTC 表示。
 	Created time.Time `json:"created"`
 	// Updated 是最后一次落盘时刻，仅用于展示与排序。
@@ -117,6 +119,8 @@ type jobRecord struct {
 	State string `json:"state"`
 	// Cancellations 与对应的跳过结果一起落盘，回执只在当前任务内重放。
 	Cancellations []CancelCommand `json:"cancellations,omitzero"`
+	// Holds 记录共享障碍暂停与明确续办的修订，重启后不自动解锁。
+	Holds []hold `json:"holds,omitzero"`
 	// Items 的顺序及长度与本次输入绑定。
 	Items []Item `json:"items"`
 }
@@ -146,7 +150,11 @@ func (r jobRecord) fingerprint() string {
 }
 
 func (r jobRecord) view(s local.Snapshot) Job {
-	return Job{ID: jobID(r.RequestKey), Revision: s.Revision, Kind: r.Kind, State: r.State,
+	wait := ""
+	if r.State == "paused" && len(r.Holds) > 0 {
+		wait = r.Holds[len(r.Holds)-1].Reason
+	}
+	return Job{ID: jobID(r.RequestKey), Revision: s.Revision, Kind: r.Kind, State: r.State, WaitReason: wait,
 		Created: r.Created, Updated: s.Updated, Items: slices.Clone(r.Items)}
 }
 
@@ -156,9 +164,9 @@ func (r jobRecord) valid(id string, revision uint64) bool {
 		r.Created.IsZero() || r.Hash != r.fingerprint() || !r.validInput() {
 		return false
 	}
-	// 每一代只有领取、取消或完成一项三种来源。仅演示任务可重算分类，
+	// 每代按领取、处理一项、取消、暂停或续办回放。仅演示任务可重算分类，
 	// 归档按已登记的结果核对状态机，校验过程不触发文件操作。
-	if revision == 0 || revision > uint64(2+len(r.Items)) || len(r.Cancellations) > len(r.Items) {
+	if revision == 0 || revision > uint64(2+len(r.Items)+2*len(r.Holds)) || len(r.Cancellations) > len(r.Items) {
 		return false
 	}
 	check := r
@@ -168,8 +176,36 @@ func (r jobRecord) valid(id string, revision uint64) bool {
 		check.Items[i].Outcome = "pending"
 	}
 	decisions := r.Cancellations
+	holds := r.Holds
 	seen := map[string]bool{}
 	for n := uint64(1); n < revision; n++ {
+		if len(holds) > 0 {
+			h := holds[0]
+			switch {
+			case h.Before == n:
+				if r.Kind != "import" || check.State != "running" || h.Reason != "policy" {
+					return false
+				}
+				check.State = "paused"
+				if h.Continue == nil {
+					// 未解除的暂停只能是最后一次，不能借用另一条续办命令。
+					if len(holds) != 1 {
+						return false
+					}
+					holds = holds[1:]
+				}
+				continue
+			case h.Continue != nil && h.Continue.ExpectedRevision == n:
+				key := h.Continue.RequestKey
+				if check.State != "paused" || h.Before >= n || seen[key] || !commandKey.MatchString(key) {
+					return false
+				}
+				check.State = "running"
+				seen[key] = true
+				holds = holds[1:]
+				continue
+			}
+		}
 		if len(decisions) > 0 && decisions[0].ExpectedRevision == n {
 			c := decisions[0]
 			if !c.valid() || seen[c.RequestKey] || !check.skip(c) {
@@ -199,7 +235,7 @@ func (r jobRecord) valid(id string, revision uint64) bool {
 			return false
 		}
 	}
-	return len(decisions) == 0 && r.State == check.State && slices.Equal(r.Items, check.Items)
+	return len(holds) == 0 && len(decisions) == 0 && r.State == check.State && slices.Equal(r.Items, check.Items)
 }
 
 // load 每次从已核对的记录重新派生对外视图。异常不得按“新任务”处理。
@@ -299,7 +335,12 @@ func (a *App) enqueue(ctx context.Context, r jobRecord) (Job, error) {
 		return Job{}, err
 	}
 	r.Created = time.Now().UTC()
-	job, err := a.save(r, 0)
+	return a.enqueueProgress(r, 0)
+}
+
+// 签收或明确续办先持久化新的可执行进度，再唤醒后台。不得在回执前提前领取。
+func (a *App) enqueueProgress(r jobRecord, prior uint64) (Job, error) {
+	job, err := a.save(r, prior)
 	if err == nil {
 		// 仅负责唤醒。通知合并甚至丢失，下一轮仍可从已签收记录恢复。
 		select {
