@@ -74,6 +74,22 @@ func TestIncompleteBranch(t *testing.T) {
 	}
 }
 
+func TestCurrentGapIsExclusive(t *testing.T) {
+	in := fork()
+	lost := Gap{Relation: "current", Node: "lost"}
+	in.Branch = &Branch{Gaps: []Gap{lost, {Relation: "child", Node: "missing"}}}
+	mustRef(t, in)
+	for _, b := range []*Branch{
+		{Declared: "a", Gaps: []Gap{lost}},
+		{Gaps: []Gap{lost, {Relation: "current", Node: "other"}}},
+	} {
+		in.Branch = b
+		if _, err := Identify(in); err == nil {
+			t.Error("接受互相矛盾的当前节点")
+		}
+	}
+}
+
 func TestInvalidTree(t *testing.T) {
 	for _, change := range []func(*Input){
 		func(i *Input) { i.Branch = nil }, func(i *Input) { i.Branch.Tip = "missing" }, func(i *Input) { i.Branch.Tip = "m2" },

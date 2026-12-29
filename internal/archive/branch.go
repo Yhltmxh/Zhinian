@@ -78,6 +78,8 @@ func (in Input) validPath() bool {
 	if b.Declared != "" && !leaf(b.Declared) {
 		return false
 	}
+	// 一份导出只声明一个当前节点，要么仍可定位，要么留一处缺口。
+	current := b.Declared != ""
 	for _, gap := range b.Gaps {
 		parent, found := seen[gap.Message]
 		budget -= len(gap.Message) + len(gap.Node) + len(gap.Relation)
@@ -92,9 +94,10 @@ func (in Input) validPath() bool {
 		case "child":
 			// 空起点也可声明一个缺失的子节点。
 		case "current":
-			if gap.Message != "" {
+			if current || gap.Message != "" {
 				return false
 			}
+			current = true
 		default:
 			return false
 		}

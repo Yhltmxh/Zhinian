@@ -190,6 +190,8 @@ function checkedBranch(value: unknown, messages: Message[], source: string) {
     if (tip || !Array.isArray(value.gaps) || value.gaps.length === 0)
       return invalid();
     const gaps = value.gaps.map((v: unknown) => gap(v, seen));
+    const missing = gaps.filter((g) => g.relation === "current").length;
+    if (missing > (declared ? 0 : 1)) return invalid();
     return { ...choice, gaps };
   }
   if (linear || (tip && !leaves(messages).some((m) => m.key === tip)))

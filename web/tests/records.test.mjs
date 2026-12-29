@@ -194,6 +194,14 @@ test("缺口处的已知末条只供核对，不能替换可核实的路径", ()
     ).input.branch;
   const partial = { tip: "", declared: "2", gaps };
   assert.deepEqual(read(partial), partial);
+  const lost = { message: "", relation: "current", node: "missing" };
+  const missing = { tip: "", gaps: [...gaps, lost] };
+  assert.deepEqual(read(missing), missing);
+  assert.throws(() => read({ ...partial, gaps: [lost] }), /格式/);
+  assert.throws(
+    () => read({ tip: "", gaps: [lost, { ...lost, node: "other" }] }),
+    /格式/,
+  );
   for (const changes of [
     { declared: "absent" },
     { declared: "1" },
