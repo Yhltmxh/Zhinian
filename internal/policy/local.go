@@ -29,14 +29,14 @@ var ErrUnverified = errors.New("暂时无法核实授权记录")
 // Policy 由本机实例持有，撤销与最后一次权限检查共用同一个入口。
 type Policy struct {
 	data    *local.Data
-	mu      sync.Mutex
+	mu      *sync.Mutex
 	now     func() time.Time
 	collect map[string]time.Time
 }
 
 // New 只绑定当前数据根，不创建默认授权。实例中各业务模块共用同一个 Policy。
 func New(data *local.Data) *Policy {
-	return &Policy{data: data, now: time.Now, collect: make(map[string]time.Time)}
+	return &Policy{data: data, mu: data.CommitLock(), now: time.Now, collect: make(map[string]time.Time)}
 }
 
 // Action 是已实现的本地用途。未知动作一律拒绝。

@@ -217,9 +217,16 @@ func TestLocalCommitAndRevocation(t *testing.T) {
 		p.mu.Unlock()
 		t.Fatal("交付前已松开授权锁")
 	}
+	// 即使一次装配误建了第二个策略入口，也不能从旁路完成撤销。
+	q := New(p.data)
+	if q.mu.TryLock() {
+		q.mu.Unlock()
+		release()
+		t.Fatal("同数据根的第二个入口越过尚未完成的受控提交")
+	}
 	returned := make(chan error, 1)
 	revoke := LocalCommand{RequestKey: strings.Repeat("3", 32), ExpectedRevision: 2, Action: Revoke, Grant: read2.ID}
-	go func() { _, _, err := p.Decide(t.Context(), revoke); returned <- err }()
+	go func() { _, _, err := q.Decide(t.Context(), revoke); returned <- err }()
 	release()
 	if err := <-returned; err != nil {
 		t.Fatal(err)

@@ -19,10 +19,15 @@ const leaseName = ".zhinian.lock"
 // Data 持有一个数据目录。目录句柄约束私有文件访问，执行者退出前不得释放。
 type Data struct {
 	mu      sync.RWMutex
+	commit  sync.Mutex
 	root    *os.Root
 	private *os.Root
 	lock    *os.File
 }
+
+// CommitLock 提供当前数据根的短提交锁，按同一顺序串行化授权变更和最后一步操作。
+// 先取此锁再读写快照。不可重入，也不能持锁等待外部服务或用户。
+func (d *Data) CommitLock() *sync.Mutex { return &d.commit }
 
 // OpenData 独占本地数据目录，必要时创建目录。接受根目录别名，拒绝重定向私有区或含 .. 的路径。
 // 成功后由调用方 Close。失败可能保留空目录和锁文件，不能据文件存在推断实例存活。
