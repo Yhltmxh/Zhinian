@@ -5,6 +5,7 @@ import {
   extendedExport,
 } from "./export-fixture.mjs";
 import { chromium } from "playwright";
+import { createHash } from "node:crypto";
 import { spawn, execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { createInterface } from "node:readline";
@@ -27,11 +28,14 @@ import example from "../internal/app/testdata/example.json" with { type: "json" 
 
 const root = await mkdtemp(join(tmpdir(), "知年 e2e-"));
 const executable = resolve(process.argv[2]);
-const args = ["-data", root, "-no-browser"];
+// Windows 挂载时立即在本机用户区创建目录锁。单独隔离它，仍逐个核对数据根内容。
+const profile = await mkdtemp(join(tmpdir(), "知年 用户区-"));
+const backupRoot = await mkdtemp(join(tmpdir(), "知年 备份-"));
+const args = ["-data", root, "-backup", backupRoot, "-no-browser"];
 const env = {
   HOME: root,
   USERPROFILE: root,
-  LOCALAPPDATA: root,
+  LOCALAPPDATA: profile,
   TEMP: root,
   TMP: root,
   SystemRoot: process.env.SystemRoot,
@@ -205,6 +209,10 @@ try {
       join("private", "run"),
       join("private", "run", "contact.json"),
     ].sort(),
+  );
+  assert.deepEqual(
+    await readdir(profile),
+    process.platform === "win32" ? ["ZhinianLibraryLocks"] : [],
   );
   console.log("双进程唤醒、Chromium 配对、预检、刷新、窄窗与纯文本隔离通过");
 
@@ -753,6 +761,154 @@ try {
   await links.waitFor();
   assert.equal(await links.getByRole("button").count(), 0);
   assert.equal(await links.getByText("同名或归属待核对").count(), 2);
+  stage = "备份范围默认不选，窄窗和键盘可用";
+  await goTo(observer, "任务");
+  const openBackups = button(observer, "本地备份");
+  await openBackups.focus();
+  await observer.keyboard.press("Enter");
+  const backupPane = observer.getByRole("region", { name: "手动备份" });
+  const submitBackup = button(observer, "允许并备份一次");
+  await submitBackup.waitFor();
+  assert.ok(await submitBackup.isDisabled());
+  assert.equal(
+    await backupPane.getByRole("checkbox", { checked: true }).count(),
+    0,
+  );
+  assert.equal((await readdir(backupRoot)).length, 0);
+  assert.ok(
+    await observer.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  );
+  const backupCheck = (name) => backupPane.getByRole("checkbox", { name });
+  await backupCheck(/主库/).check();
+  await backupCheck(/资料库/).check();
+  await backupCheck(/附件/).check();
+  await backupCheck(/私有历史/).check();
+  const excludedLine = "API_KEY = synthetic";
+  await writeFile(
+    join(libraryDir, "配置.md"),
+    excludedLine + "\n合成排除内容\n",
+  );
+  stage = "单次备份签收后丢响应，不得自动重交";
+  let backupRequests = 0,
+    backupId;
+  await observer.route("**/api/backups", async (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    backupRequests++;
+    const response = await route.fetch();
+    assert.equal(response.status(), 202);
+    backupId = (await response.json()).id;
+    return route.fulfill({ status: 503, json: { error: "unavailable" } });
+  });
+  await submitBackup.click();
+  await backupPane.getByText(/已查回本次签收/).waitFor({ timeout: 9000 });
+  const doneBackup = backupPane.getByText("已校验", { exact: true });
+  await doneBackup.waitFor({ timeout: 9000 });
+  assert.ok(
+    await doneBackup.evaluate(
+      (node) => node.closest("article") === document.activeElement,
+    ),
+  );
+  assert.equal(backupRequests, 1);
+  await observer.unroute("**/api/backups");
+  assert.match(backupId, /^B[a-f0-9]{64}$/u);
+  const outputDir = join(backupRoot, "ZhinianBackups");
+  assert.deepEqual(await readdir(outputDir), [backupId + ".zip"]);
+  const rawBackup = await readFile(join(outputDir, backupId + ".zip"));
+  for (const included of [
+    edited,
+    note,
+    "合成附件",
+    "records/policy.json",
+    "manifest.json",
+    '"recovery":"unverified"',
+  ])
+    assert.ok(rawBackup.includes(included));
+  for (const absent of [
+    "不应列出的配置",
+    "vault/\u00a0",
+    "合成排除内容",
+    excludedLine,
+  ])
+    assert.ok(!rawBackup.includes(absent));
+  const digest = createHash("sha256").update(rawBackup).digest("hex");
+  const backupText = await backupPane.innerText();
+  assert.ok(
+    backupText.includes(digest) && backupText.includes(backupId + ".zip"),
+  );
+  // 前一组目录用例保留了一个没有扩展名的附件，本次另有一份含凭据标记的正文。
+  assert.match(backupText, /跳过 1 · 排除 2 · 超限 0/);
+  assert.match(backupText, /受限 [1-9]/);
+  assert.match(backupText, /未验证完整恢复/);
+  assert.ok(
+    await observer.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  );
+  stage = "重新打开备份记录不重发";
+  await goTo(observer, "归档");
+  await goTo(observer, "任务");
+  await openBackups.click();
+  await doneBackup.waitFor();
+  assert.ok(await submitBackup.isDisabled());
+  assert.deepEqual(await readdir(outputDir), [backupId + ".zip"]);
+  stage = "未到达的签收需要用户用原选择重交";
+  await observer.setViewportSize({ width: 1080, height: 900 });
+  await backupCheck(/主库/).check();
+  let lost;
+  let postCount = 0;
+  await observer.route("**/api/backups", async (route) => {
+    const req = route.request();
+    if (req.method() !== "POST") return route.continue();
+    if (++postCount === 1) {
+      lost = req.postData();
+      return route.abort();
+    }
+    // 只比是否一致，不在测试异常中输出整个决定。
+    assert.ok(req.postData() === lost);
+    return route.continue();
+  });
+  await submitBackup.click();
+  const resend = button(observer, "重交原选择并备份");
+  await resend.waitFor();
+  await goTo(observer, "归档");
+  await goTo(observer, "任务");
+  await resend.waitFor();
+  assert.equal(postCount, 1);
+  assert.ok(
+    await observer.getByRole("checkbox", { name: /慢速演示/ }).isChecked(),
+  );
+  await button(observer, "开始试跑").click();
+  await stateOf(observer, "进行中").waitFor();
+  stage = "在上一任务项落稳前撤销备份，不动已有副本";
+  await resend.click();
+  const cancelBackup = button(observer, "撤销本次备份");
+  await cancelBackup.waitFor();
+  assert.equal(postCount, 2);
+  await cancelBackup.click();
+  await backupPane.getByText(/已撤销本次备份许可/).waitFor();
+  await backupPane
+    .getByText("本次许可已失效。", { exact: true })
+    .waitFor({ timeout: 8500 });
+  await observer.unroute("**/api/backups");
+  assert.deepEqual(await readdir(outputDir), [backupId + ".zip"]);
+  assert.equal(
+    createHash("sha256")
+      .update(await readFile(join(outputDir, backupId + ".zip")))
+      .digest("hex"),
+    digest,
+  );
+  await button(observer, "停止整批").click();
+  await stateOf(observer, "已停止").waitFor();
+  await observer.setViewportSize({ width: 350, height: 740 });
+  console.log(
+    "手动备份明确范围、丢响应核对、成品摘要、缺项、窄窗、原键重交与排队撤销通过",
+  );
+  await goTo(observer, "归档");
+  await button(observer, "主库笔记").click();
+  await button(observer, "检查主库").click();
+  await diskList.getByRole("button", { name: /TCP 笔记/ }).click();
   stage = "先看笔记，再核对一条原话，过期证据不显示";
   const citedName = join(libraryDir, "项目.md");
   const citedNote =
@@ -1333,5 +1489,7 @@ try {
   } finally {
     clearTimeout(timeout);
     await rm(root, { recursive: true, force: true });
+    await rm(profile, { recursive: true, force: true });
+    await rm(backupRoot, { recursive: true, force: true });
   }
 }

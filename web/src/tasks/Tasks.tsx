@@ -17,15 +17,8 @@ import {
   cancellation,
   resumption,
 } from "./jobs.ts";
+import { Backups, type BackupProps } from "./Backups.tsx";
 import { useJobs } from "./useJobs.ts";
-
-/** 入口只接收当前页面的配对身份，任务本身归后台。 */
-interface TasksProps {
-  /** 短会话不写入历史记录。 */
-  token: string;
-  /** 会话失效时由外壳清空页面并要求重新配对。 */
-  expire: () => void;
-}
 
 /** 一次明确的后台试跑决定。 */
 interface DemoCommand {
@@ -116,7 +109,9 @@ function previousID(): string {
 }
 
 /** 接单前明确说明本机保存范围。查询或恢复页面不会再次提交任务。 */
-export function Tasks({ token, expire }: TasksProps) {
+export function Tasks(props: BackupProps) {
+  const { token, expire } = props;
+  const [backups, setBackups] = useState(!!props.backup);
   const [selected, setSelected] = useState(previousID);
   const [slow, setSlow] = useState(true);
   const [notice, setNotice] = useState("");
@@ -260,10 +255,16 @@ export function Tasks({ token, expire }: TasksProps) {
           </h1>
           <p>关页后后台继续处理。重新配对后可查看进度。</p>
         </div>
-        <button disabled={action.pending} onClick={reload}>
-          刷新列表
-        </button>
+        <div className="row">
+          <button aria-expanded={backups} onClick={() => setBackups((v) => !v)}>
+            本地备份
+          </button>
+          <button disabled={action.pending} onClick={reload}>
+            刷新列表
+          </button>
+        </div>
       </div>
+      {backups && <Backups {...props} />}
       <section className="panel row spread trial">
         <div>
           <h2>

@@ -7,6 +7,7 @@ import type { SaveCommand } from "./sources/selection.ts";
 import { LocalDecisions } from "./LocalDecisions.tsx";
 import { Sources } from "./sources/Sources.tsx";
 import { Archive } from "./archive/Archive.tsx";
+import type { BackupCommand } from "./tasks/backups.ts";
 import { Tasks } from "./tasks/Tasks.tsx";
 
 function Brand() {
@@ -118,16 +119,19 @@ function App() {
   }, []);
   const [token, setToken] = useState("");
   // 只在本次配对内保留待核对的签收决定。切页丢弃临时标题和原文，不自动重放。
+  const [backup, setBackup] = useState<BackupCommand | null>(null);
   const [saving, setSaving] = useState<SaveCommand | null>(null);
   const [reason, setReason] = useState("");
   const expire = useCallback(() => {
     setReason("本次配对已过期，请获取新配对码。");
+    setBackup(null);
     setSaving(null);
     setToken("");
   }, []);
   // 从浏览器返回缓存还原时也不能展示曾经配对的内容。
   useEffect(() => {
     const clear = () => {
+      setBackup(null);
       setSaving(null);
       setToken("");
       setReason("请重新配对后查看。");
@@ -172,7 +176,12 @@ function App() {
       <LocalDecisions>
         <main className="workspace">
           {page === "tasks" ? (
-            <Tasks token={token} expire={expire} />
+            <Tasks
+              token={token}
+              expire={expire}
+              backup={backup}
+              setBackup={setBackup}
+            />
           ) : page === "archive" ? (
             <Archive token={token} expire={expire} openTask={openTask} />
           ) : (

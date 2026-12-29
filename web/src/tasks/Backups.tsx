@@ -1,0 +1,241 @@
+/** 手动备份共用配对会话和授权更新。页面只自动读取清单，找回签收也不会重发决定。 */
+import { useEffect, useState } from "react";
+import { useDecision } from "../LocalDecisions.tsx";
+import { useAction } from "../action.ts";
+import { feedback, Rejected, request, SessionExpired } from "../api.ts";
+import { expectedID, receipt } from "../permissions.ts";
+import { usePermissions } from "../usePermissions.ts";
+import { BackupChoice } from "./BackupChoice.tsx";
+import { BackupRecords } from "./BackupRecords.tsx";
+import {
+  backupPanel,
+  backupReceipt,
+  type BackupCommand,
+  type BackupPanel,
+} from "./backups.ts";
+
+/** 待核对的命令只在当前配对期间保留，可跨工作台页面查回。 */
+export interface BackupProps {
+  /** 当前页面短会话。 */
+  token: string;
+  /** 配对结束即清空未核实的命令。 */
+  expire: () => void;
+  /** 已发出但尚未确认签收的原选择。 */
+  backup: BackupCommand | null;
+  /** 成功、明确拒绝或用户放弃重交后清除。 */
+  setBackup: (cmd: BackupCommand | null) => void;
+}
+
+function sameSelection(p: BackupPanel, c: BackupCommand) {
+  return (
+    p.head.revision === c.expectedRevision &&
+    p.head.identity === c.expectedIdentity &&
+    p.target?.id === c.target &&
+    (!c.vault || (p.vault?.id === c.vault && !!p.vault.grant)) &&
+    (!c.sources || (p.sources?.id === c.sources && !!p.sources.grant))
+  );
+}
+
+/** 权限、位置或目标一旦失效就撤下旧选择。只对同键且同参的结果解除待核对状态。 */
+export function Backups({ token, expire, backup, setBackup }: BackupProps) {
+  const { status, error, refresh, changed } = usePermissions(token, expire);
+  const decide = useDecision();
+  const action = useAction(expire);
+  const [view, setView] = useState<BackupPanel | null>(null);
+  const [problem, setProblem] = useState("");
+  const [selected, setSelected] = useState("");
+  const [message, setMessage] = useState("");
+  const [warning, setWarning] = useState("");
+  useEffect(() => {
+    if (!status || action.pending) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    let next: number | undefined;
+    const read = async () => {
+      try {
+        const data = backupPanel(
+          await request("/api/backups", token, undefined, signal),
+          status,
+        );
+        if (backup) {
+          const id = await expectedID(backup, "B");
+          const found = data.jobs.find((j) => j.id === id);
+          if (found) {
+            await backupReceipt(found, backup);
+            if (signal.aborted) return;
+            setBackup(null);
+            setSelected(id);
+            setMessage("已查回本次签收 " + id.slice(-8) + "，没有重交。");
+            setWarning("");
+          }
+        }
+        if (signal.aborted) return;
+        setView(data);
+        setProblem("");
+        if (data.jobs.some((j) => "grant" in j))
+          next = window.setTimeout(() => void read(), 750);
+      } catch (err) {
+        if (signal.aborted) return;
+        if (err instanceof SessionExpired) {
+          expire();
+          return;
+        }
+        setProblem(feedback(err));
+      }
+    };
+    void read();
+    return () => {
+      controller.abort();
+      window.clearTimeout(next);
+    };
+  }, [token, expire, status, backup, setBackup, action.pending]);
+
+  const panel =
+    status &&
+    view &&
+    status.head.identity === view.head.identity &&
+    status.head.revision === view.head.revision &&
+    !problem
+      ? view
+      : null;
+  const active = panel?.jobs.some((j) => "grant" in j);
+  function submit(c: BackupCommand) {
+    action.submit(
+      async (signal) => {
+        setBackup(c);
+        setWarning("");
+        setMessage("");
+        return backupReceipt(
+          await request("/api/backups", token, c, signal),
+          c,
+        );
+      },
+      (j) => {
+        setBackup(null);
+        setSelected(j.id);
+        setMessage("后台已签收 " + j.id.slice(-8) + "，可关页后再回来查看。");
+        changed();
+      },
+      (err) => {
+        if (err instanceof Rejected) setBackup(null);
+        setWarning(feedback(err));
+        changed();
+      },
+    );
+  }
+  function revoke(grant: string) {
+    if (!panel) return;
+    const cmd = { ...decide(panel.head, "revoke", grant), grant };
+    setMessage("");
+    setWarning("");
+    action.submit(
+      async (signal) =>
+        receipt(
+          await request("/api/permissions/revoke", token, cmd, signal),
+          cmd,
+        ),
+      () => {
+        setMessage("已撤销本次备份许可，请核对最终结果。");
+        changed();
+      },
+      (err) => {
+        setWarning(feedback(err));
+        changed();
+      },
+    );
+  }
+  return (
+    <section className="panel backups" aria-label="手动备份">
+      <div className="row spread">
+        <h2>手动备份</h2>
+        <button type="button" disabled={action.pending} onClick={refresh}>
+          刷新备份
+        </button>
+      </div>
+      {message && (
+        <p className="notice" role="status">
+          {message}
+        </p>
+      )}
+      {warning && <p role="alert">{warning}</p>}
+      {error || problem ? (
+        <p role="alert">{error || problem} 请刷新备份。</p>
+      ) : (
+        !panel &&
+        !action.pending && <p role="status">正在核对目录和备份记录…</p>
+      )}
+      {action.pending ? (
+        <p role="status">
+          {backup ? "正在提交本次选择…" : "正在撤销本次备份…"}
+        </p>
+      ) : (
+        panel && (
+          <>
+            {backup ? (
+              <div className="backup-choice">
+                <p>尚未查到原签收。放弃重交不会取消已签收的任务。</p>
+                {sameSelection(panel, backup) && !active ? (
+                  <p>
+                    再次提交会按原选择备份一次。目标为{" "}
+                    <bdi>{panel.target?.name}</bdi>，范围包括
+                    {[
+                      backup.vault && "主库",
+                      backup.sources && "资料库",
+                      backup.attachments && "附件",
+                      backup.history && "私有历史",
+                    ]
+                      .filter(Boolean)
+                      .join("、")}
+                    ，ZIP 不加密。
+                  </p>
+                ) : (
+                  <p>请核对最新权限和任务记录，暂不能重交。</p>
+                )}
+                <div className="row">
+                  <button
+                    onClick={() => {
+                      setBackup(null);
+                      setWarning("");
+                    }}
+                  >
+                    放弃重交
+                  </button>
+                  {sameSelection(panel, backup) && !active && (
+                    <button
+                      disabled={panel.isolated > 0}
+                      onClick={() => submit(backup)}
+                    >
+                      重交原选择并备份
+                    </button>
+                  )}
+                </div>
+              </div>
+            ) : (
+              !active && (
+                <BackupChoice
+                  key={[
+                    panel.head.identity,
+                    panel.head.revision,
+                    panel.target?.id,
+                    panel.vault?.id,
+                    panel.sources?.id,
+                  ].join("-")}
+                  panel={panel}
+                  submit={submit}
+                />
+              )
+            )}
+          </>
+        )
+      )}
+      {panel && (
+        <BackupRecords
+          selected={selected}
+          panel={panel}
+          pending={action.pending}
+          revoke={revoke}
+        />
+      )}
+    </section>
+  );
+}

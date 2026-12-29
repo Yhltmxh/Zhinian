@@ -1144,3 +1144,134 @@ small {
     scroll-margin-block-start: 10px;
   }
 }
+
+/* 备份的许可选择与历史回执分区，长目录、摘要和完整文件名允许换行核对。 */
+.backups > .row {
+  margin-bottom: 12px;
+}
+.backups > p {
+  margin-block: 8px;
+}
+.backup-choice,
+.backup-log,
+.backup-result {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.backup-choice {
+  margin: 8px 0 18px;
+}
+.backup-choice fieldset {
+  min-width: 0;
+  margin: 0;
+  border: 0;
+  padding: 0;
+}
+.backup-choice legend {
+  padding: 0;
+  margin-bottom: 8px;
+  font-weight: 600;
+}
+.backup-options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.backup-options label {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  padding: 10px 14px;
+  cursor: pointer;
+}
+.backup-options label:has(:checked) {
+  background: var(--soft);
+  border-color: #6baf97;
+}
+.backup-options label:has(:disabled) {
+  cursor: default;
+  color: var(--muted);
+  background: #f6f8f7;
+}
+.backup-options input {
+  min-height: auto;
+  width: 17px;
+  height: 17px;
+  flex: none;
+  margin: 4px 0 0;
+  accent-color: var(--accent);
+}
+.backup-options small {
+  display: block;
+}
+.backup-choice bdi {
+  white-space: break-spaces;
+}
+.backup-choice fieldset p {
+  font-size: 0.9rem;
+  margin-top: 8px;
+}
+.backup-choice a,
+.backups summary {
+  color: var(--accent);
+}
+.backup-warning,
+.backups .stop {
+  color: var(--warn);
+}
+.backup-warning,
+.backup-missing {
+  font-size: 0.92rem;
+}
+.backup-choice .row small,
+.backup-result .row p {
+  flex: 1 1 250px;
+}
+.backup-log {
+  border-top: 1px solid var(--line);
+  padding-top: 14px;
+}
+.backup-result {
+  gap: 7px;
+}
+.backup-result + .backup-result,
+.backup-log details .backup-result {
+  border-top: 1px solid var(--line);
+  margin-top: 14px;
+  padding-top: 14px;
+}
+.backups summary {
+  cursor: pointer;
+  width: fit-content;
+  font-weight: 550;
+  font-size: 0.93rem;
+}
+.backups details p {
+  margin-top: 5px;
+  font-size: 0.9rem;
+}
+.backup-proof {
+  background: #f5f7f6;
+  border-radius: 8px;
+  padding: 12px 14px;
+}
+.backup-proof code {
+  display: block;
+  user-select: all;
+  font-size: 0.9rem;
+}
+.backup-proof code + small {
+  display: block;
+  margin-top: 8px;
+}
+@media (max-width: 620px) {
+  .backup-options {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .backup-choice .row button {
+    width: 100%;
+  }
+}
