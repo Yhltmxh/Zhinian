@@ -52,6 +52,11 @@ func (s *Sources) descend(parent *os.Root, name string, create bool) (*os.Root, 
 			return nil, "", err
 		}
 	}
+	return s.openFolder(parent, name)
+}
+
+// 枚举与创建共同核实每一级实际目录。打开目录句柄和受限根之间也不得改变身份。
+func (s *libraryRoot) openFolder(parent *os.Root, name string) (*os.Root, string, error) {
 	info, err := parent.Lstat(name)
 	if err != nil {
 		return nil, "", err
@@ -63,11 +68,15 @@ func (s *Sources) descend(parent *os.Root, name string, create bool) (*os.Root, 
 	if err != nil {
 		return nil, "", err
 	}
+	held, err := f.Stat()
+	if err != nil || !os.SameFile(info, held) {
+		return nil, "", errors.Join(ErrSourceConflict, f.Close())
+	}
 	key, err := fileIdentity(f)
 	if err = errors.Join(err, f.Close()); err != nil {
 		return nil, "", err
 	}
-	if key.volume != s.key.volume {
+	if !key.sameMount(s.key) {
 		return nil, "", ErrSourceConflict
 	}
 	dir, err := parent.OpenRoot(name)

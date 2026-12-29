@@ -9,7 +9,13 @@ import (
 
 type fileKey struct {
 	volume uint64
-	value  string
+	// mount 只在当前进程核对 Linux 的挂载边界，不写入跨次启动的身份。
+	mount int
+	value string
+}
+
+func (k fileKey) sameMount(other fileKey) bool {
+	return k.volume == other.volume && k.mount == other.mount
 }
 
 func (k fileKey) id() string { return digest([]byte(fmt.Sprintf("%x:%s", k.volume, k.value))) }
@@ -193,6 +199,9 @@ func (s *libraryRoot) verifyLocked() error {
 	}
 	data, err := s.data.root.Stat(".")
 	if err != nil || containsDir(opened, s.data.root.Name()) {
+		return errUnsafe
+	}
+	if !libraryLocation(s.path) {
 		return errUnsafe
 	}
 	if s.selected == "" {
