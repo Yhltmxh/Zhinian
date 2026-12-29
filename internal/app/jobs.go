@@ -39,6 +39,7 @@ type App struct {
 	mu      sync.Mutex
 	worker  context.CancelFunc
 	stopped bool
+	active  activeItem
 	wake    chan struct{}
 }
 
@@ -55,7 +56,7 @@ type DemoCommand struct {
 
 // Item 对应一条输入，顺序与签收时一致。
 type Item struct {
-	// Outcome 从 pending 进入 done、reused 或 failed，分别表示通过、重复或异常。
+	// Outcome 从 pending 进入 done、reused、failed 或 skipped，分别表示通过、重复、异常或跳过。
 	Outcome string `json:"outcome"`
 	// Reason 是安全的原因码。尚无原因时为空串，不能装入原文或系统错误。
 	Reason string `json:"reason"`
@@ -69,7 +70,7 @@ type Job struct {
 	Revision uint64 `json:"revision"`
 	// Kind 为 demo 时仅表示合成预检。
 	Kind string `json:"kind"`
-	// State 初次签收为 queued，领取后 running，处理结束为 completed，结果需逐项查看。
+	// State 初次签收为 queued，领取后 running，执行结束为 completed 或 cancelled，结果需逐项查看。
 	State string `json:"state"`
 	// Created 是首次持久签收时刻，以 UTC 表示。
 	Created time.Time `json:"created"`
@@ -104,6 +105,8 @@ type jobRecord struct {
 	Created time.Time `json:"created"`
 	// State 与 Items 同代提交，不能分别回退。
 	State string `json:"state"`
+	// Cancellations 与对应的跳过结果一起落盘，回执只在当前任务内重放。
+	Cancellations []CancelCommand `json:"cancellations,omitzero"`
 	// Items 的顺序及长度与本次输入绑定。
 	Items []Item `json:"items"`
 }
@@ -147,11 +150,17 @@ func (r jobRecord) valid(id string) bool {
 	if json.Unmarshal(r.Input, &messages) != nil || len(messages) != len(r.Items) {
 		return false
 	}
-	pending, ready := 0, 0
+	if !r.validCancellations() {
+		return false
+	}
+	pending, ready, skipped := 0, 0, 0
 	for _, item := range r.Items {
 		switch item {
 		case Item{Outcome: "pending"}:
 			pending++
+			continue
+		case Item{Outcome: "skipped", Reason: "cancelled"}:
+			skipped++
 			continue
 		case Item{Outcome: "done"}:
 			ready++
@@ -169,11 +178,13 @@ func (r jobRecord) valid(id string) bool {
 	}
 	switch r.State {
 	case "queued":
-		return pending == len(r.Items)
+		return pending > 0 && pending+skipped == len(r.Items)
 	case "running":
 		return pending > 0
 	case "completed":
-		return pending == 0
+		return pending == 0 && skipped < len(r.Items)
+	case "cancelled":
+		return pending == 0 && skipped > 0 && (skipped == len(r.Items) || r.Cancellations[len(r.Cancellations)-1].All)
 	default:
 		return false
 	}

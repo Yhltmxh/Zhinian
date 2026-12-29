@@ -75,29 +75,34 @@ func nextItem(items []Item) int {
 }
 
 // 首次领取前先持久标记运行中，重启后沿用此前的逐项结果。
-func (a *App) claim(ctx context.Context, id string) (jobRecord, error) {
+func (a *App) claim(ctx context.Context, id string) (jobRecord, <-chan struct{}, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.stopped || ctx.Err() != nil {
-		return jobRecord{}, nil
+		return jobRecord{}, nil, nil
 	}
 	r, j, err := a.load(id)
 	if err != nil {
-		return jobRecord{}, err
+		return jobRecord{}, nil, err
 	}
 	if r.State == "queued" {
 		r.State = "running"
 		if _, err := a.save(r, j.Revision); err != nil {
-			return jobRecord{}, err
+			return jobRecord{}, nil, err
 		}
 	}
-	return r, nil
+	// 在释放提交锁前登记等待，取消不会漏掉刚领取的这一项。
+	if r.State == "running" {
+		a.active = activeItem{id: id, number: nextItem(r.Items) + 1, interrupted: make(chan struct{})}
+		return r, a.active.interrupted, nil
+	}
+	return r, nil, nil
 }
 
 // 只从已签收 ID 找输入，每一项都有独立的停服检查和持久进度。
 func (a *App) runDemo(ctx context.Context, id string) error {
 	for ctx.Err() == nil {
-		r, err := a.claim(ctx, id)
+		r, interrupted, err := a.claim(ctx, id)
 		if err != nil || r.State != "running" {
 			return err
 		}
@@ -110,6 +115,8 @@ func (a *App) runDemo(ctx context.Context, id string) error {
 			select {
 			case <-ctx.Done():
 				return nil
+			case <-interrupted:
+				continue
 			case <-time.After(3 * time.Second):
 			}
 		}
@@ -133,7 +140,14 @@ func (a *App) complete(ctx context.Context, id, hash string, index int, item Ite
 		return err
 	}
 	// 只把结果提交给领取时的同一输入和待处理项。停服后仍是未完成项，重启再处理。
-	if r.Hash != hash || r.State != "running" || nextItem(r.Items) != index {
+	if r.Hash != hash || index < 0 || index >= len(r.Items) {
+		return ErrIsolated
+	}
+	if r.Items[index].Outcome == "skipped" {
+		// 取消先于结果落盘，丢弃迟到的纯本地预检，不影响下一项。
+		return nil
+	}
+	if r.State != "running" || nextItem(r.Items) != index {
 		return ErrIsolated
 	}
 	r.Items[index] = item
