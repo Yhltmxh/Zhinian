@@ -29,7 +29,7 @@ func (s *Server) command(w http.ResponseWriter, r *http.Request, dst any) bool {
 		return false
 	}
 	switch dst.(type) {
-	case *app.Decision, *app.ImportCommand, *app.ReadCommand, *app.RevokeCommand:
+	case *app.Decision, *app.ImportCommand, *app.ReadCommand, *app.RevokeCommand, *app.UploadCommand:
 		// 修订 0 也必须明确提交，不能把漏传当成同意首次授权。
 		if fields["expectedRevision"] == nil || fields["expectedIdentity"] == nil {
 			fail(w, 400, "invalid")
@@ -114,6 +114,12 @@ func businessReply(w http.ResponseWriter, status int, value any, err error) {
 		fail(w, 403, "denied")
 	case errors.Is(err, app.ErrExpired):
 		fail(w, 410, "expired")
+	case errors.Is(err, app.ErrUploadLimit):
+		fail(w, 413, "too_large")
+	case errors.Is(err, app.ErrUploadFormat):
+		fail(w, 422, "export_format")
+	case errors.Is(err, app.ErrUploadBusy):
+		fail(w, 409, "upload_busy")
 	case errors.Is(err, app.ErrCapacity):
 		fail(w, 409, "capacity")
 	case errors.Is(err, app.ErrNotFound):

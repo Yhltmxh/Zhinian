@@ -149,7 +149,16 @@ func (s *Server) allowed(r *http.Request) bool {
 	if len(r.Header.Values("Sec-Fetch-Site")) > 0 && !single(r, "Sec-Fetch-Site", "same-origin") {
 		return false
 	}
-	return r.Method == "GET" || r.Method == "POST" && single(r, "Origin", origin) && single(r, "Content-Type", "application/json")
+	if r.Method == "GET" {
+		return true
+	}
+	if r.Method != "POST" || !single(r, "Origin", origin) {
+		return false
+	}
+	if r.URL.Path == "/api/imports/inspect" {
+		return single(r, "Content-Type", "application/octet-stream") && len(r.Header.Values("Content-Encoding")) == 0 && len(r.Header.Values("Content-Disposition")) == 0
+	}
+	return single(r, "Content-Type", "application/json")
 }
 
 // readBody 也限制分块请求实际字节数，读取未完成时不得进入业务操作。
@@ -187,6 +196,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
 	w.Header().Set("X-Frame-Options", "DENY")
+	// 上传提前拒绝或取消时不为复用连接继续读取剩余正文。
+	if r.URL.Path == "/api/imports/inspect" {
+		w.Header().Set("Connection", "close")
+	}
 	if !s.allowed(r) {
 		fail(w, 403, "forbidden")
 		return

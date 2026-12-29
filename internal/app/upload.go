@@ -12,6 +12,9 @@ import (
 	"github.com/Yhltmxh/Zhinian/internal/policy"
 )
 
+// MaxUploadBytes 让传输入口在接收前拒绝已明确超限的上传。实际字节数仍由解析器核实。
+const MaxUploadBytes = chatgpt.MaxUpload
+
 // ErrUploadBusy 表示已有导出正在接收，或可同时保留的临时导出清单已满。
 var ErrUploadBusy = errors.New("请等上传结束或撤销暂时不用的预检")
 
