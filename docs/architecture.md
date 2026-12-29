@@ -375,7 +375,7 @@ A-02 在本地固定 NTFS 卷使用数据根下的 `.zhinian.lock`，创建 `pri
 
 同一数据根用 [CreateFileW](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilew) 持有不共享的专用锁文件句柄。除数据根的锁外，按已解析的库目录身份在当前用户的应用数据区互斥，避免两个数据根经别名共用同一库。按固定顺序获取，部分失败全部释放，不往用户库里放锁文件。锁文件存在不等于持锁。第二次启动只通知原实例打开工作台，握手失败提示检查，不抢锁、不再跑队列。实例联络信息仅当前用户可读，验证一次性随机凭据，不能据 PID 或端口直接授权。登录自启暂默认关闭，静默启动不弹浏览器。
 
-A-03 按需锁定 `sources/`。显式指定库时只接受已存在且独立于数据根的目录。Windows 按 NTFS 卷序列号和目录文件索引的摘要创建[全局命名对象](https://learn.microsoft.com/en-us/windows/win32/termserv/kernel-object-namespaces)，再在 `%LOCALAPPDATA%/ZhinianLibraryLocks/` 下持文件锁。两者都成功才可继续。即使启动器改变环境变量也不能绕过互斥。[对象已存在](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-createmutexw)或无法取得时拒绝打开，代价是预占同名对象也会使库暂不可用。Linux 开发环境锁目录本身。实际目录、指定别名、数据根或私有区移位时停止写入。私有暂存与资料库不能确认同卷时拒绝创建原文。
+A-03 按需锁定 `sources/`。显式指定库时只接受已存在且独立于数据根的目录。Windows 按 NTFS 卷序列号和目录文件索引的摘要创建[全局命名对象](https://learn.microsoft.com/en-us/windows/win32/termserv/kernel-object-namespaces)，再在 `%LOCALAPPDATA%/ZhinianLibraryLocks/` 下持文件锁。两者都成功才可继续。即使启动器改变环境变量也不能绕过互斥。[对象已存在](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-createmutexw)或无法取得时拒绝打开，代价是预占同名对象也会使库暂不可用。Linux 开发环境锁目录本身，要求卷能提供[原生文件句柄](https://man7.org/linux/man-pages/man2/open_by_handle_at.2.html)。在 ext4 上删除重建可立即复用 inode，需连同句柄中的代次识别。实际目录、指定别名、数据根或私有区移位时停止写入。私有暂存与资料库不能确认同卷时拒绝创建原文。
 
 `private/run/contact.json` 只保存实际回环地址和一次性唤醒凭据。Windows 用当前用户 [DPAPI](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata) 保护，失败不回退为明文。Linux 开发环境仅用当前用户的目录和文件权限隔离。启动器只向该地址发送 `POST /api/activate`，用 `X-Zhinian-Activation` 提交一次性证明，禁代理和重定向。请求和回执分别核对方向及地址，先轮换再唤醒，凭据不能换取页面会话。联络文件不进入备份。
 
@@ -476,7 +476,7 @@ A-02 的私有快照按区域和记录 ID 分目录，单份业务 JSON 最多 8
 | 选择 | 实际用途与替代 | 免安装影响 |
 |---|---|---|
 | Go 标准库为主 | HTTP、ZIP、JSON、摘要、文件和嵌入资源。避免 Web 框架、ORM、任务引擎、模型 SDK 和运行时容器 | 编进同一程序，使用系统浏览器 |
-| 一个直接 Go 扩展 `golang.org/x/sys/windows` | [Windows 系统调用封装](https://pkg.go.dev/golang.org/x/sys/windows)用于实例句柄、DPAPI 和文件操作。缺少直接绑定时仅在 `local` 通过系统 DLL 窄封装。比手写全部调用少维护平台细节 | [锁定](../go.mod) v0.51.0，BSD-3-Clause，无传递模块或额外运行库。升级复查权限、句柄和 NTFS 竞争，发布带许可 |
+| 一个直接 Go 扩展 `golang.org/x/sys` | [Windows 系统调用封装](https://pkg.go.dev/golang.org/x/sys/windows)用于实例句柄、DPAPI 和文件操作。[unix 包](https://pkg.go.dev/golang.org/x/sys/unix)用于 Linux 回归的文件身份与排他新建。缺少直接绑定时仅在 `local` 通过系统 DLL 窄封装。比手写全部调用少维护平台细节 | [锁定](../go.mod) v0.51.0，BSD-3-Clause，无传递模块或额外运行库。升级复查权限、句柄和 NTFS 竞争，发布带许可 |
 | `react`、`react-dom` 与 TypeScript | 技术栈已定。原生控件与本地状态覆盖 A，暂不增加组件库、路由和全局状态依赖 | 只发布编译后的脚本和样式，不从 CDN 拉取 |
 | 构建机使用 `typescript`、相应 React 类型声明和 `esbuild` | 类型检查、打包 TSX 和静态资源。相对完整开发服务器工具链，配置少，代价是自行提供简短构建命令和开发刷新方式 | Node 与打包器只在开发构建时需要，锁定依赖并查发布清单。单文件实测不合格时可用解压即用目录 |
 | 首个外部服务采用 [Chat Completions 文本请求](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create) 形状 | 限一种非流式 JSON 请求与响应，禁工具，先接模拟端。具体服务由用户选择，兼容性、计价、保留策略逐个核对，不推定有幂等或查账接口 | 配钥和网络只影响获准的模型步骤。归档、浏览、备份都可离线 |

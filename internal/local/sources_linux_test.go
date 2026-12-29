@@ -71,3 +71,26 @@ func TestSourcesAncestorMoved(t *testing.T) {
 		})
 	}
 }
+
+func TestSourcesRecreatedIdentity(t *testing.T) {
+	// 空库被删除重建后，文件系统可能立刻复用设备号和 inode。旧决定不能跟过去。
+	base := t.TempDir()
+	seen := map[string]bool{}
+	for range 24 {
+		d := own(t, base)
+		s, err := d.OpenSources("", true)
+		if err != nil {
+			release(t, d)
+			t.Fatal(err)
+		}
+		id := s.Identity()
+		release(t, d)
+		if seen[id] {
+			t.Fatal("新建资料库复用了旧身份")
+		}
+		seen[id] = true
+		if err := os.Remove(filepath.Join(base, "sources")); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
