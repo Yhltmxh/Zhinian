@@ -249,3 +249,45 @@ func TestDuplicateReadingAfterAddedHeader(t *testing.T) {
 		}
 	}
 }
+
+func TestReadingHeaderWhitespace(t *testing.T) {
+	in := chatInput()
+	ref := mustRef(t, in)
+	original := string(readingCopy(in, ref, currentSchema, nil))
+	for _, header := range []string{"\n", "---\ntags: [网络]\n---\n \r\n\r\n", "\ufeff---\r\ntags: [原文]\r\n---\r\n\r\n"} {
+		if readingHint(header+original) != ref.Scope() {
+			t.Error("属性区后的空行影响定位")
+		}
+	}
+	if readingHint("手写的笔记\n"+original) != "" || readingHint(strings.Repeat("\n", 65537)+original) != "" {
+		t.Error("在正文中搜索了身份线索")
+	}
+}
+
+func TestFirstFormatDuplicate(t *testing.T) {
+	dir := t.TempDir()
+	a := openArchive(t, dir)
+	in := chatInput()
+	ref := mustRef(t, in)
+	req := request(t, a, in, "1")
+	prior := evidence{Schema: 1, Ref: ref, Input: in, Write: ref.write(req.Root, false)}
+	if err := a.persist(prior, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Save(t.Context(), req); err != nil {
+		t.Fatal(err)
+	}
+	grant := permitDisk(t, a, req.Root, "2")
+	if err := os.WriteFile(filepath.Join(dir, "sources", "原样复制.md"), prior.body(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	both, err := a.Readings(t.Context(), grant)
+	if err != nil || len(both.Marks) != 2 {
+		t.Fatal(err)
+	}
+	for _, m := range both.Marks {
+		if m.Scope != "" || m.Issue != "duplicate" || m.Protection == "" {
+			t.Fatal("旧版原样复制未挂起关联")
+		}
+	}
+}

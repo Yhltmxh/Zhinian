@@ -181,6 +181,9 @@ func readingHint(text string) string {
 	if !ok {
 		return ""
 	}
+	// 只允许头部先有少量空白。不能到消息里寻找一个碰巧相似的头。
+	text = text[:min(len(text), 64<<10)]
+	text = strings.TrimLeft(text, " \t\r\n")
 	var ref Ref
 	for i := range 7 {
 		line, rest, _ := strings.Cut(text, "\n")
@@ -217,6 +220,7 @@ func (r *Readings) associate(published []local.Published, protected map[string]s
 	byFile := make(map[string]local.Published, len(published))
 	waiting := make(map[string]bool, len(published))
 	locations := make(map[string]bool, len(published))
+	originals := make(map[string]string, len(published))
 	for _, p := range published {
 		if _, known := byFile[p.File.Identity]; known || waiting[p.Create.Record] || locations[p.Create.Path] {
 			return ErrUnverified
@@ -224,11 +228,16 @@ func (r *Readings) associate(published []local.Published, protected map[string]s
 		byFile[p.File.Identity] = p
 		waiting[p.Create.Record] = true
 		locations[p.Create.Path] = true
+		originals[p.File.Digest] = p.Create.Record
 	}
 	hints := make([]string, len(r.Set.Files))
 	count := make(map[string]int)
 	for i, f := range r.Set.Files {
 		hints[i] = readingHint(f.Text)
+		// 第一版没有独立版本行。整份发布字节完全相同可以提示副本，仍不能证明身份。
+		if hints[i] == "" {
+			hints[i] = originals[f.Base.Digest]
+		}
 		if hints[i] != "" {
 			count[hints[i]]++
 		}
