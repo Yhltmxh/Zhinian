@@ -23,12 +23,49 @@ func (a *App) ConfirmDelivery(ctx context.Context, result any) error {
 	// 长期读权只随策略身份或修订变化。临时清单还有到期、签收等独立失效条件。
 	var before policy.Head
 	switch v := result.(type) {
+	case IMEHistory:
+		b, err := a.imeBook(ctx)
+		if err != nil {
+			return err
+		}
+		if v.Head != b.status.Head || v.Revision != b.revision() {
+			return ErrConflict
+		}
+		before = v.Head
+	case IMEOpened:
+		b, err := a.imeBook(ctx)
+		if err != nil {
+			return err
+		}
+		if v.Head != b.status.Head || !b.readable(v.IMERef) {
+			return ErrDenied
+		}
+		if v.Revision != b.revision() {
+			return ErrConflict
+		}
+		if _, err := a.openIME(ctx, b, v.IMERef); err != nil {
+			return err
+		}
+		before = v.Head
 	case IMEPreview:
 		// 接收后到编码完成之间仍可撤销，过期或已用作保存的预览也不能再次交付。
+		if err := a.checkIMEIntake(v.Grant); err != nil {
+			return err
+		}
+		b, err := a.imeBook(ctx)
+		if err != nil {
+			return err
+		}
+		if v.Version != b.revision()+1 {
+			return ErrConflict
+		}
+		if _, err := a.editSource(ctx, b, a.imeDraft.prepare); err != nil {
+			return err
+		}
 		if _, err := a.policy.Selection(v.Grant); err != nil {
 			return permissionError(err)
 		}
-		return ctx.Err()
+		before = a.imeDraft.head
 	case Preview:
 		if _, err := a.selection(v.ID); err != nil {
 			return err

@@ -44,6 +44,75 @@ func TestIMECollectOnce(t *testing.T) {
 	checkIMEBackup(t, p, 2, r.ID, revoke.ID)
 }
 
+func TestIMEVersionRights(t *testing.T) {
+	p := accessPolicy(t, t.TempDir())
+	collect := decision(Collect, 0, '1')
+	collect.Source, collect.Collection = "ime", "personal"
+	once := approve(t, p, collect)
+	c := decision(Store, 1, '2')
+	c.ExpectedIdentity = identity(t, p)
+	c.Source, c.Collection, c.Intake, c.IMEVersion = "ime", "personal", once.ID, 1
+	deny := func(cmd LocalCommand) {
+		t.Helper()
+		if _, _, err := p.Decide(t.Context(), cmd); !errors.Is(err, ErrDenied) {
+			t.Fatal("接受不完整或跨用途决定", err)
+		}
+	}
+	deny(c)
+	allowed(t, p, Access{Action: Collect, Grant: once.ID, Source: "ime", Collection: "personal"}, true)
+	for _, change := range []func(*LocalCommand){
+		func(c *LocalCommand) { c.IMEVersion = 0 },
+		func(c *LocalCommand) { c.Records = []string{sample, variant} },
+		func(c *LocalCommand) { c.Intake = "" },
+		func(c *LocalCommand) { c.Intake = ""; c.Source = "example"; c.Collection = "sample" },
+		func(c *LocalCommand) { c.Intake = ""; c.Action = Read },
+	} {
+		bad := c
+		change(&bad)
+		deny(bad)
+	}
+	save := approve(t, p, c)
+	s, err := p.Status()
+	if err != nil || !s.RecordedIME(save.ID, c) || s.Grants[0].IMEVersion != 1 || s.ReadGrant("ime", "personal", sample) != "" {
+		t.Fatal("保存未核账或附带阅读")
+	}
+	lock, err := p.AcquireStore(t.Context(), save.ID, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock()
+	// 不允许通用 Acquire 绕过冻结的整份选择和接收复核。
+	allowed(t, p, Access{Action: Store, Grant: save.ID, Source: "ime", Collection: "personal", Record: sample}, false)
+	r := decision(Read, 2, '3')
+	r.Source, r.Collection, r.IMEVersion, r.ExpectedIdentity = "ime", "personal", 1, identity(t, p)
+	bad := r
+	bad.IMEVersion = 2
+	deny(bad)
+	bad = r
+	bad.Records = []string{variant}
+	deny(bad)
+	read := approve(t, p, r)
+	if lock, err := p.AcquireStore(t.Context(), save.ID, c); lock != nil || !errors.Is(err, ErrDenied) {
+		t.Fatal("决定修订推进后仍可持旧许可写入")
+	}
+	want := Access{Action: Read, Source: "ime", Collection: "personal", Record: sample}
+	allowed(t, p, want, false)
+	want.Grant = read.ID
+	allowed(t, p, want, true)
+	revoke := func(id, key string, n uint64) Receipt {
+		return approve(t, p, LocalCommand{Action: Revoke, Grant: id, RequestKey: strings.Repeat(key, 32), ExpectedRevision: n})
+	}
+	r1 := revoke(save.ID, "4", 3)
+	allowed(t, p, want, true)
+	r2 := revoke(read.ID, "5", 4)
+	allowed(t, p, want, false)
+	s, err = p.Status()
+	if err != nil || !s.RecordedIME(save.ID, c) || s.RecordedIME(read.ID, c) {
+		t.Fatal("撤权改变了核账依据")
+	}
+	checkIMEBackup(t, p, 5, save.ID, read.ID, once.ID, r1.ID, r2.ID)
+}
+
 // 只过滤词表相关决定及指向它们的撤销。不能通过丢弃全部历史来满足断言。
 func checkIMEBackup(t *testing.T, p *Policy, revision uint64, excluded ...string) {
 	t.Helper()

@@ -20,13 +20,39 @@ func (s *Server) ime(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithDeadline(r.Context(), end)
 	defer cancel()
+	if r.Method == "GET" && r.URL.Path == "/api/ime/history" {
+		h, err := s.App.ListIME(ctx)
+		s.sendReading(w, r, h, err)
+		return
+	}
 	if r.Method != "POST" {
 		fail(w, 404, "missing")
 		return
 	}
 	switch r.URL.Path {
+	case "/api/ime/save":
+		var cmd app.IMESave
+		if !s.command(w, r, &cmd) {
+			return
+		}
+		saved, err := s.App.SaveIME(ctx, cmd)
+		businessReply(w, 200, saved, err)
+	case "/api/ime/read":
+		var cmd app.IMERead
+		if !s.command(w, r, &cmd) {
+			return
+		}
+		receipt, err := s.App.AllowIMERead(ctx, cmd)
+		businessReply(w, 200, receipt, err)
+	case "/api/ime/open":
+		var q app.IMERef
+		if !s.command(w, r, &q) {
+			return
+		}
+		view, err := s.App.OpenIME(ctx, q)
+		s.sendReading(w, r, view, err)
 	case "/api/ime/prepare":
-		var cmd app.Decision
+		var cmd app.IMEPrepare
 		if !s.command(w, r, &cmd) {
 			return
 		}

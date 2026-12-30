@@ -50,26 +50,27 @@ func (a *App) PrepareUpload(ctx context.Context, cmd UploadCommand) (policy.Rece
 	if err != nil {
 		return policy.Receipt{}, ErrInvalid
 	}
-	return a.prepareIntake(ctx, cmd.Decision, "chatgpt", collection)
-}
-
-// 手填词表和文件上传共用一次接收决定，来源与集合由入口固定。
-func (a *App) prepareIntake(ctx context.Context, cmd Decision, source, collection string) (policy.Receipt, error) {
-	if !commandKey.MatchString(cmd.RequestKey) || !digestID.MatchString(cmd.ExpectedIdentity) {
-		return policy.Receipt{}, ErrInvalid
-	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	r, _, err := a.prepareIntake(ctx, cmd.Decision, "chatgpt", collection)
+	return r, err
+}
+
+// 持 a.mu 调用。手填词表和文件上传共用一次接收决定，来源与集合由入口固定。
+func (a *App) prepareIntake(ctx context.Context, cmd Decision, source, collection string) (policy.Receipt, bool, error) {
+	if !commandKey.MatchString(cmd.RequestKey) || !digestID.MatchString(cmd.ExpectedIdentity) {
+		return policy.Receipt{}, false, ErrInvalid
+	}
 	if a.stopped {
-		return policy.Receipt{}, ErrStopped
+		return policy.Receipt{}, false, ErrStopped
 	}
 	if a.backup != "" {
-		return policy.Receipt{}, ErrBackingUp
+		return policy.Receipt{}, false, ErrBackingUp
 	}
 	c := cmd.command(policy.Collect)
 	c.Source, c.Collection = source, collection
-	r, _, err := a.policy.Decide(ctx, c)
-	return r, permissionError(err)
+	r, fresh, err := a.policy.Decide(ctx, c)
+	return r, fresh, permissionError(err)
 }
 
 // 只串行化领取和交付，解析时不占用任务锁或权限锁，允许用户立即撤销。
@@ -93,6 +94,11 @@ func (a *App) beginIntake(ctx context.Context, grant, source, collection string,
 	}
 	if a.backup != "" {
 		return nil, time.Time{}, ErrBackingUp
+	}
+	if source == "ime" {
+		if err := a.checkIMEIntake(grant); err != nil {
+			return nil, time.Time{}, err
+		}
 	}
 	count := 0
 	for _, p := range a.previews {

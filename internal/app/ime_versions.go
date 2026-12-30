@@ -1,0 +1,213 @@
+package app
+
+import (
+	"context"
+	"encoding/json/v2"
+	"time"
+
+	"github.com/Yhltmxh/Zhinian/internal/ime"
+	"github.com/Yhltmxh/Zhinian/internal/policy"
+)
+
+// IMEPrepare 在接收本批前固定编辑起点。保存已有词表时要核实对应版读权。
+type IMEPrepare struct {
+	// Decision 只授权临时接收。
+	Decision
+	// Base 是开始编辑时看到的当前修订，首次为 0。
+	Base uint64 `json:"base"`
+	// Read 是读取原版时核实的许可，首次新建不带。
+	Read string `json:"read,omitzero"`
+}
+
+// IMESave 只引用已核实的内存预览，不能附带另一组正文。
+type IMESave struct {
+	// Decision 是本次独立的永久保存决定。
+	Decision
+	// Grant 为原单次接收许可。
+	Grant string `json:"grant"`
+	// Keep 仅在核对后保留短码冲突时为真。
+	Keep bool `json:"keep"`
+}
+
+// IMESaved 是版本发布后的保存回执，不授予阅读或导出。
+type IMESaved struct {
+	// Version 是本次另存的新版本号。
+	Version uint64 `json:"version"`
+	// Grant 为本次保存许可编号。
+	Grant string `json:"grant"`
+}
+
+// IMERead 只申请读取明确的一版。
+type IMERead struct {
+	// Decision 与本次授权修订和命令键绑定。
+	Decision
+	// Version 为已经保存的版本号。
+	Version uint64 `json:"version"`
+}
+
+// IMERef 固定要读取的版本和用户已核实的读权。重新授权不能复用它。
+type IMERef struct {
+	// Version 指向不可变的词表版本。
+	Version uint64 `json:"version"`
+	// Read 是当前读权编号。
+	Read string `json:"read"`
+}
+
+// IMEVersion 只为清单标注保存时间和可用读权。
+type IMEVersion struct {
+	// IMERef 的 Read 为空时仍可展示本版编号。
+	IMERef
+	// Saved 为本机保存时刻，UTC。
+	Saved time.Time `json:"saved"`
+}
+
+// IMEHistory 无需打开各版正文，不提供内容摘要。
+type IMEHistory struct {
+	// Head 是当前权限修订。
+	Head policy.Head `json:"head"`
+	// Revision 是最近一次保存的版本号。
+	Revision uint64 `json:"revision"`
+	// Versions 按版本号从新到旧列出，包括未授权阅读的版本。
+	Versions []IMEVersion `json:"versions"`
+}
+
+// IMEOpened 为一次获准的整版读取，交付前仍须复核。
+type IMEOpened struct {
+	// IMERef 标记本次读取对应的版本及许可。
+	IMERef
+	// Head 是读取时的策略修订。
+	Head policy.Head `json:"head"`
+	// Revision 是另起编辑时需要核对的当前修订。
+	Revision uint64 `json:"revision"`
+	// Rows 含用户当时排除的行，保持原顺序和编号。
+	Rows []ime.Row `json:"rows"`
+	// Result 从已核实的不可变版本重新生成。
+	ime.Result
+}
+
+// SaveIME 只在原修订上另存本次选项。重交同一命令仅返回原回执，不能借重交获得正文。
+func (a *App) SaveIME(ctx context.Context, cmd IMESave) (IMESaved, error) {
+	if !cmd.valid() {
+		return IMESaved{}, ErrInvalid
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	b, err := a.imeBook(ctx)
+	if err != nil {
+		return IMESaved{}, err
+	}
+	for i, e := range b.index.Entries {
+		if e.Command.RequestKey != cmd.RequestKey {
+			continue
+		}
+		if e.Command != cmd {
+			return IMESaved{}, ErrConflict
+		}
+		return IMESaved{Version: uint64(i + 1), Grant: e.Store}, nil
+	}
+	if a.backup != "" {
+		return IMESaved{}, ErrBackingUp
+	}
+	draft := a.imeDraft
+	if draft == nil || cmd.Grant != draft.grant || draft.rows == nil {
+		return IMESaved{}, ErrExpired
+	}
+	if draft.head != b.status.Head || draft.head.Identity != cmd.ExpectedIdentity || draft.head.Revision != cmd.ExpectedRevision || draft.prepare.Base != b.revision() {
+		return IMESaved{}, ErrConflict
+	}
+	if _, err := a.editSource(ctx, b, draft.prepare); err != nil {
+		return IMESaved{}, err
+	}
+	n := b.revision() + 1
+	result := ime.Preview(n, draft.rows)
+	if len(result.Errors) != 0 || cmd.Keep != result.NeedsKeep() {
+		return IMESaved{}, ErrInvalid
+	}
+	raw, err := json.Marshal(imeFile{Schema: 1, Version: n, Command: cmd, Rows: draft.rows})
+	if err != nil {
+		return IMESaved{}, ErrInvalid
+	}
+	e := imeEntry{Command: cmd, Record: checksum(raw), Saved: time.Now().UTC()}
+	c := cmd.approval(n, e.Record)
+	receipt, _, err := a.policy.Decide(ctx, c)
+	if err != nil {
+		return IMESaved{}, permissionError(err)
+	}
+	// 即使持久化失败，也不能用本次临时选择发起另一份保存。
+	defer a.dropIME()
+	release, err := a.policy.AcquireStore(ctx, receipt.ID, c)
+	if err != nil {
+		return IMESaved{}, permissionError(err)
+	}
+	defer release()
+	e.Store = receipt.ID
+	if err := a.publishIME(ctx, b, e, raw, draft.until); err != nil {
+		return IMESaved{}, err
+	}
+	return IMESaved{Version: n, Grant: e.Store}, nil
+}
+
+// ListIME 只查询版本清单和可用读权。在交付前须再调用 ConfirmDelivery。
+func (a *App) ListIME(ctx context.Context) (IMEHistory, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	b, err := a.imeBook(ctx)
+	if err != nil {
+		return IMEHistory{}, err
+	}
+	h := IMEHistory{Head: b.status.Head, Revision: b.revision()}
+	for i := b.revision(); i > 0; i-- {
+		h.Versions = append(h.Versions, IMEVersion{IMERef: b.ref(i), Saved: b.index.Entries[i-1].Saved})
+	}
+	return h, nil
+}
+
+// AllowIMERead 独立授权读取整个版本，含排除行。授权本身不打开正文。
+func (a *App) AllowIMERead(ctx context.Context, cmd IMERead) (policy.Receipt, error) {
+	if !commandKey.MatchString(cmd.RequestKey) || !digestID.MatchString(cmd.ExpectedIdentity) {
+		return policy.Receipt{}, ErrInvalid
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	b, err := a.imeBook(ctx)
+	if err != nil {
+		return policy.Receipt{}, err
+	}
+	if a.backup != "" {
+		return policy.Receipt{}, ErrBackingUp
+	}
+	e, err := b.entry(cmd.Version)
+	if err != nil {
+		return policy.Receipt{}, err
+	}
+	c := cmd.command(policy.Read)
+	c.Source, c.Collection, c.IMEVersion = "ime", "personal", cmd.Version
+	c.Records = []string{e.Record}
+	receipt, _, err := a.policy.Decide(ctx, c)
+	return receipt, permissionError(err)
+}
+
+// OpenIME 仅读取获准的一版。交付前须再调用 ConfirmDelivery。
+func (a *App) OpenIME(ctx context.Context, q IMERef) (IMEOpened, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	b, err := a.imeBook(ctx)
+	if err != nil {
+		return IMEOpened{}, err
+	}
+	return a.openIME(ctx, b, q)
+}
+
+func (a *App) editSource(ctx context.Context, b imeBook, cmd IMEPrepare) ([]ime.Row, error) {
+	if cmd.Base != b.revision() {
+		return nil, ErrConflict
+	}
+	if cmd.Base == 0 {
+		if cmd.Read != "" {
+			return nil, ErrInvalid
+		}
+		return nil, nil
+	}
+	v, err := a.openIME(ctx, b, IMERef{Version: cmd.Base, Read: cmd.Read})
+	return v.Rows, err
+}

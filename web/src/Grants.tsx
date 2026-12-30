@@ -24,6 +24,12 @@ const impact = {
   read: "该许可覆盖的原文会在工作台锁定。已保存的文件仍保留在本机。",
 };
 
+const imeImpact = {
+  collect: "本批接收和预览将失效。页面上手填的草稿仍保留。",
+  store: "撤销不删除本版，也不改变单独授予的阅读许可。",
+  read: "本版及依赖它的草稿和预览将隐藏，未保存编辑会丢失。磁盘上的版本仍保留。",
+};
+
 /** 从当前清单明确选中一个许可，显示撤销后果，再按选中时的修订提交。 */
 export function Grants({ token, status, expire, refresh }: GrantsProps) {
   const action = useAction(expire);
@@ -73,7 +79,7 @@ export function Grants({ token, status, expire, refresh }: GrantsProps) {
                   <div>
                     <strong>
                       {purpose[g.action]} · {sourceLabel(g)}
-                      {g.count && g.source !== "markdown"
+                      {g.count && g.source !== "markdown" && g.source !== "ime"
                         ? " · " + g.count + " 条"
                         : ""}
                     </strong>
@@ -110,7 +116,7 @@ export function Grants({ token, status, expire, refresh }: GrantsProps) {
                       {g.source === "markdown"
                         ? "依赖此许可的扫描将停止，相关清单与原文会隐藏。磁盘文件和单独授权的归档阅读不受影响。"
                         : g.source === "ime"
-                          ? "本批接收和预览将失效。页面上手填的草稿仍保留。"
+                          ? imeImpact[g.action]
                           : impact[g.action]}
                       未完成的备份可能因撤权而停止。
                     </p>

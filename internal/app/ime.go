@@ -17,6 +17,8 @@ const MaxIMEBytes = 1 << 20
 
 // IMEPreview 是一次接收的内存结果，不代表已保存或可写入文件。
 type IMEPreview struct {
+	// Version 是本次预览的预期新版本号。
+	Version uint64 `json:"version"`
 	// Grant 对应用户发出本批前核对的单次许可。
 	Grant string `json:"grant"`
 	// Expires 为原接收许可过期时间，UTC。
@@ -25,9 +27,86 @@ type IMEPreview struct {
 	ime.Result
 }
 
-// PrepareIME 记录本机用户对本批的接收决定。原键重交不重开已用窗口。
-func (a *App) PrepareIME(ctx context.Context, cmd Decision) (policy.Receipt, error) {
-	return a.prepareIntake(ctx, cmd, "ime", "personal")
+type imeSelection struct {
+	prepare IMEPrepare
+	head    policy.Head
+	grant   string
+	timer   *time.Timer
+	// until 取自权限层实际消费的截止时刻，提交前仍须按时钟复核。
+	until time.Time
+	// rows 仅在整批通过校验后保留，内容不与调用者共享。
+	rows []ime.Row
+}
+
+// PrepareIME 核实起始修订和读权，记录本机用户对本批的接收决定。原键不重开已用窗口。
+func (a *App) PrepareIME(ctx context.Context, cmd IMEPrepare) (policy.Receipt, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	b, err := a.imeBook(ctx)
+	if err != nil {
+		return policy.Receipt{}, err
+	}
+	if a.upload.cancel != nil {
+		return policy.Receipt{}, ErrUploadBusy
+	}
+	if cmd.Base != b.revision() {
+		return policy.Receipt{}, ErrConflict
+	}
+	if cmd.Base == 0 && cmd.Read != "" || cmd.Base > 0 && !b.readable(IMERef{Version: cmd.Base, Read: cmd.Read}) {
+		return policy.Receipt{}, ErrDenied
+	}
+	r, fresh, err := a.prepareIntake(ctx, cmd.Decision, "ime", "personal")
+	if err != nil {
+		return policy.Receipt{}, err
+	}
+	if !fresh {
+		if a.imeDraft == nil || a.imeDraft.grant != r.ID || r.Revoked {
+			return policy.Receipt{}, ErrExpired
+		}
+		if a.imeDraft.prepare != cmd {
+			return policy.Receipt{}, ErrConflict
+		}
+		return r, nil
+	}
+	a.dropIME()
+	d := &imeSelection{prepare: cmd, head: policy.Head{Identity: cmd.ExpectedIdentity, Revision: r.Revision}, grant: r.ID}
+	a.imeDraft = d
+	d.timer = time.AfterFunc(15*time.Minute, func() {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if a.imeDraft == d {
+			a.dropIME()
+		}
+	})
+	return r, nil
+}
+
+// 由持 a.mu 的撤销、停服、替换或到期处理释放。旧计时器不能清除下一批。
+func (a *App) dropIME() {
+	if d := a.imeDraft; d != nil {
+		if a.upload.grant == d.grant && a.upload.cancel != nil {
+			a.upload.cancel()
+		}
+		d.timer.Stop()
+		a.imeDraft = nil
+		a.policy.EndSelection(d.grant)
+	}
+}
+
+// 任何新决定都使本次核对失效，包括撤销后重授。接管前、解析后和交付前共用。
+func (a *App) checkIMEIntake(grant string) error {
+	d := a.imeDraft
+	if d == nil || grant != d.grant {
+		return ErrDenied
+	}
+	h, err := a.policy.Head()
+	if err != nil {
+		return permissionError(err)
+	}
+	if d.head != h {
+		return ErrDenied
+	}
+	return nil
 }
 
 // PreviewIME 在读入 JSON 前消费许可，输入出错需重新授权。阻塞的输入须可并发关闭，
@@ -43,15 +122,42 @@ func (a *App) PreviewIME(ctx context.Context, grant string, source io.Reader) (I
 	stop := interruptRead(readCtx, source)
 	rows, err := readIMERows(source)
 	stop()
-	var view IMEPreview
-	if err == nil {
-		view = IMEPreview{Grant: grant, Expires: until.UTC(), Result: ime.Preview(1, rows)}
-	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if err := a.finishUpload(readCtx, grant, err); err != nil {
-		a.policy.EndSelection(grant)
+		a.dropIME()
 		return IMEPreview{}, err
+	}
+	if err := a.checkIMEIntake(grant); err != nil {
+		return IMEPreview{}, err
+	}
+	b, err := a.imeBook(ctx)
+	if err != nil {
+		return IMEPreview{}, err
+	}
+	d := a.imeDraft
+	original, err := a.editSource(ctx, b, d.prepare)
+	if err != nil {
+		return IMEPreview{}, err
+	}
+	version := b.revision() + 1
+	view := IMEPreview{Grant: grant, Expires: until.UTC(), Version: version, Result: ime.Preview(version, rows)}
+	if len(view.Errors) == 0 {
+		// 页面给出的新增编号只在草稿内有效。只有获准起点中同类型的原行可以继承历史编号。
+		known := make(map[string]string, len(original))
+		for _, row := range original {
+			known[row.ID] = row.Kind
+		}
+		for i, row := range rows {
+			if known[row.ID] != "" {
+				if known[row.ID] != row.Kind {
+					return IMEPreview{}, ErrInvalid
+				}
+			} else {
+				rows[i].ID = checksum([]byte(grant + "\x00" + row.ID))[:32]
+			}
+		}
+		d.rows, d.until = rows, until
 	}
 	return view, nil
 }

@@ -1,6 +1,7 @@
 /** 工作台只显示当前接收许可对应的词表，拒绝无法核实的回执。 */
 import test from "node:test";
 import assert from "node:assert/strict";
+import { history, opened } from "../src/ime/versions.ts";
 import { request } from "../src/api.ts";
 import { expectedID, permissions, sourceLabel } from "../src/permissions.ts";
 import { previewBatch, parsePreview } from "../src/ime/preview.ts";
@@ -43,6 +44,26 @@ test("临时词表许可与上传、阅读互斥", () => {
   }
 });
 
+test("词表保存与阅读许可按版本独立展示，拒绝其他来源借用版本号", () => {
+  for (const action of ["read", "store"]) {
+    const exact = { ...collect, action, count: 1, imeVersion: 2 };
+    const status = permissions({ head, grants: [exact] });
+    assert.equal(sourceLabel(status.grants[0]), "输入法词表 · 第 2 版");
+    for (const change of [
+      { imeVersion: 0 },
+      { imeVersion: 0.5 },
+      { imeVersion: null },
+      { count: 2 },
+      { source: "example", collection: "sample" },
+      { action: "collect", count: 0 },
+    ]) {
+      assert.throws(() =>
+        permissions({ head, grants: [{ ...exact, ...change }] }),
+      );
+    }
+  }
+});
+
 test("传输前核对许可格式与字节数，许可只经专用头发送", async (t) => {
   const calls = [];
   t.mock.method(globalThis, "fetch", async (path, init) => {
@@ -69,6 +90,7 @@ test("传输前核对许可格式与字节数，许可只经专用头发送", as
 test("核对预览归属、行数及可定位的字段错误", () => {
   const good = {
     grant,
+    version: 1,
     expires: time,
     errors: [],
     notices: [],
@@ -79,6 +101,37 @@ test("核对预览归属、行数及可定位的字段错误", () => {
       '# Rime dictionary\n# encoding: utf-8\n---\nname: zhinian\nversion: "1"\nsort: by_weight\nuse_preset_vocabulary: false\n...\n知年\tzhi nian\t100\n',
   };
   assert.deepEqual(parsePreview(good, grant, rows), good);
+  const entry = { version: 1, read: grant, saved: time };
+  const status = permissions({
+    head,
+    grants: [{ ...collect, action: "read", imeVersion: 1, count: 1 }],
+  });
+  const list = { head, revision: 1, versions: [entry] };
+  assert.deepEqual(history(list, status), list);
+  for (const patch of [
+    { head: { ...head, revision: 2 } },
+    { revision: 0 },
+    { versions: [entry, entry] },
+    { versions: [{ ...entry, read: "" }] },
+    { versions: [{ ...entry, saved: "bad" }] },
+    { versions: [{ ...entry, version: 2 }] },
+  ])
+    assert.throws(() => history({ ...list, ...patch }, status));
+  const { grant: ref, expires, ...result } = good;
+  assert.ok(ref && expires);
+  const book = { ...result, head, revision: 1, rows, read: grant };
+  assert.deepEqual(opened(book, status, entry, 1), book);
+  assert.throws(() => opened(book, status, entry, 2));
+  for (const patch of [
+    { version: 2 },
+    { read: "" },
+    { rows: [...rows, ...rows] },
+    { rows: [{ ...rows[0], selected: null }] },
+    { revision: 0 },
+    { rows: [{ ...rows[0], id: "broken" }] },
+  ])
+    assert.throws(() => opened({ ...book, ...patch }, status, entry, 1));
+  assert.throws(() => opened(book, { head, grants: [] }, entry, 1));
   const bad = {
     ...good,
     errors: [{ line: 1, field: "code", reason: "syllables" }],
@@ -90,6 +143,8 @@ test("核对预览归属、行数及可定位的字段错误", () => {
   for (const change of [
     { grant: "G" + "f".repeat(64) },
     { expires: "bad" },
+    { version: 0 },
+    { version: 2 },
     { words: 0 },
     { dictionary: "" },
     { words: -1 },
@@ -125,6 +180,7 @@ test("两表独立计数，重码提示能够定位到选用行", () => {
   const conflict = { line: 3, related: 2, reason: "shortcut" };
   const good = {
     grant,
+    version: 1,
     expires: time,
     words: 1,
     phrases: 2,
@@ -198,6 +254,7 @@ test("重复勾选须指回首选行，多音、同音和跨表提示保持原�
   ];
   const good = {
     grant,
+    version: 1,
     expires: time,
     words: 3,
     phrases: 1,
@@ -340,6 +397,7 @@ test("跨页变化在传输前阻止发出正文，移交后不交付迟到预�
     sent++;
     return Response.json({
       grant: id,
+      version: 1,
       expires: new Date(expiresAt).toISOString(),
       errors: [],
       notices: [],
@@ -382,6 +440,28 @@ test("跨页变化在传输前阻止发出正文，移交后不交付迟到预�
   expiresAt = allowedAt + 899_000;
   await submit();
   assert.equal(sent, 3);
+});
+
+test("版本读取与保存的失败说明定位于词表，不要求放弃草稿", async (t) => {
+  let status = 403;
+  t.mock.method(globalThis, "fetch", async () =>
+    Response.json({ error: "conflict", detail: "secret" }, { status }),
+  );
+  for (const op of ["history", "read", "open", "save"]) {
+    for (status of [403, 409, 503]) {
+      await assert.rejects(
+        request(
+          "/api/ime/" + op,
+          "test",
+          op === "history" ? undefined : {},
+          AbortSignal.timeout(2000),
+        ),
+        (err) =>
+          /词表|版本/.test(err.message) &&
+          !/刷新|任务|secret/.test(err.message),
+      );
+    }
+  }
 });
 
 test("词表被拒绝或回执不明时保留草稿，不引导刷新或查任务", async (t) => {

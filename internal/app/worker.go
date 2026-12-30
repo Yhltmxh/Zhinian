@@ -96,6 +96,7 @@ func (a *App) stopLocked() {
 	if a.upload.cancel != nil {
 		a.upload.cancel()
 	}
+	a.dropIME()
 	for id := range a.previews {
 		a.dropPreview(id)
 	}

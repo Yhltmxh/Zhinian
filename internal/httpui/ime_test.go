@@ -17,7 +17,7 @@ func imeTicket(t *testing.T, s *Server, token, key string) string {
 	var result struct {
 		ID string `json:"id"`
 	}
-	archiveAPI(t, s, token, "ime/prepare", basis(t, s, token, key), 200, &result)
+	archiveAPI(t, s, token, "ime/prepare", app.IMEPrepare{Decision: basis(t, s, token, key)}, 200, &result)
 	if result.ID == "" {
 		t.Fatal("缺接收编号")
 	}
@@ -95,6 +95,59 @@ func TestIMEPhrases(t *testing.T) {
 		if i == 1 && (len(p.Errors) != 1 || p.Errors[0].Line != 2 || strings.Contains(w.Body.String(), "example.invalid") || p.Dictionary != "" || p.Table != "") {
 			t.Fatal("换行注入未阻止或回显正文")
 		}
+	}
+}
+
+func TestIMEVersions(t *testing.T) {
+	s, token := taskServer(t, t.TempDir())
+	var h app.IMEHistory
+	archiveAPI(t, s, "", "ime/history", nil, 401, nil)
+	archiveAPI(t, s, token, "ime/history", nil, 200, &h)
+	if h.Revision != 0 {
+		t.Fatal("初次启动已有词表")
+	}
+	archiveAPI(t, s, token, "ime/prepare", basis(t, s, token, "1"), 400, nil)
+	grant := imeTicket(t, s, token, "1")
+	w := serve(s, imeRequest(token, grant, imeForm))
+	var p app.IMEPreview
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &p) != nil || p.Version != 1 {
+		t.Fatal("没有预期的版本号")
+	}
+	c := app.IMESave{Decision: basis(t, s, token, "2"), Grant: grant}
+	data := map[string]any{"grant": grant, "expectedRevision": c.ExpectedRevision, "expectedIdentity": c.ExpectedIdentity, "requestKey": c.RequestKey}
+	archiveAPI(t, s, token, "ime/save", data, 400, nil)
+	data["keep"] = false
+	data["rows"] = "个人合成内容"
+	archiveAPI(t, s, token, "ime/save", data, 400, nil)
+	delete(data, "rows")
+	delete(data, "expectedRevision")
+	archiveAPI(t, s, token, "ime/save", data, 400, nil)
+	var saved app.IMESaved
+	first := archiveAPI(t, s, token, "ime/save", c, 200, &saved)
+	if saved.Version != 1 || saved.Grant == "" || strings.Contains(first, "知年") || archiveAPI(t, s, token, "ime/save", c, 200, nil) != first {
+		t.Fatal("回执重交异常或附带正文")
+	}
+	c.Keep = true
+	archiveAPI(t, s, token, "ime/save", c, 409, nil)
+	raw := archiveAPI(t, s, token, "ime/history", nil, 200, &h)
+	if strings.Contains(raw, "知年") || strings.Contains(raw, c.RequestKey) || h.Revision != 1 || len(h.Versions) != 1 || h.Versions[0].Read != "" {
+		t.Fatal("历史清单泄密或已可读")
+	}
+	archiveAPI(t, s, token, "ime/open", app.IMERef{Version: 1, Read: saved.Grant}, 403, nil)
+	var auth struct {
+		ID string `json:"id"`
+	}
+	archiveAPI(t, s, token, "ime/read", app.IMERead{Decision: basis(t, s, token, "3"), Version: 1}, 200, &auth)
+	var opened app.IMEOpened
+	q := app.IMERef{Version: 1, Read: auth.ID}
+	archiveAPI(t, s, token, "ime/open", q, 200, &opened)
+	if opened.Read != auth.ID || len(opened.Rows) != 1 || opened.Rows[0].Text != "知年" {
+		t.Fatal("整版读回不完整")
+	}
+	archiveAPI(t, s, token, "ime/prepare", app.IMEPrepare{Decision: basis(t, s, token, "4")}, 409, nil)
+	revokeOnCheck(t, s, token, auth.ID, 4)
+	if raw := archiveAPI(t, s, token, "ime/open", q, 403, nil); strings.Contains(raw, "知年") {
+		t.Fatal("交付前撤权后仍有内容")
 	}
 }
 

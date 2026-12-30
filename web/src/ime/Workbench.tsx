@@ -1,10 +1,18 @@
-/** 本页按全表编辑与预览，搜索和选择不改变行号。 */
+/** 词表工作台。临时编辑、重开保存版和只读查看旧版互不覆盖。 */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useAction } from "../action.ts";
-import { requestKey, feedback } from "../api.ts";
+import { feedback, request, SessionExpired } from "../api.ts";
 import { usePermissions } from "../usePermissions.ts";
+import type { Permissions } from "../permissions.ts";
+import { Editor } from "./Editor.tsx";
 import { Tables } from "./Tables.tsx";
-import { explain, previewBatch, type Entry, type Problem } from "./preview.ts";
+import {
+  history,
+  readable,
+  readVersion,
+  type History,
+  type Opened,
+} from "./versions.ts";
 
 /** 只在配对期间挂载。外壳管理导航时的离页提示。 */
 interface Props {
@@ -13,162 +21,120 @@ interface Props {
   /** 告知外壳本页是否有尚未保存的内容。 */ onDirty: (dirty: boolean) => void;
 }
 
-const blank = { text: "", code: "" };
-const pane = { draft: blank, search: "", filter: "全部" };
-const labels = {
-  word: {
-    text: "词语",
-    code: "拼音",
-    item: "词条",
-    sample: "知年",
-    example: "zhi nian",
-    rule: "每词 1 至 32 个汉字。小写无调拼音，以空格分隔。",
-  },
-  phrase: {
-    text: "短语",
-    code: "短码",
-    item: "短语",
-    sample: "知年测试短语",
-    example: "zncs",
-    rule: "每句 1 至 256 个字符，限单行。短码用 2 至 16 个小写英文字母。",
-  },
-};
-const filterNames = ["全部", "已选用", "已排除", "有错误"];
-
-/** 手填草稿只在组件中持有。失联或改权撤下预览，允许继续修改自己的输入。 */
-export function Workbench({ token, expire, onDirty }: Props) {
-  const { status, error, changed, watch } = usePermissions(token, expire);
-  const action = useAction(expire);
-  const [rows, setRows] = useState<Entry[]>([]);
-  const [kind, setKind] = useState<Entry["kind"]>("word");
-  const [panes, setPanes] = useState({ word: pane, phrase: pane });
-  const { draft, filter, search } = panes[kind];
-  const copy = labels[kind];
-  function changePane(next: Partial<typeof pane>) {
-    setPanes((current) => ({
-      ...current,
-      [kind]: { ...current[kind], ...next },
-    }));
-  }
-  const [notice, setNotice] = useState("");
-  const [result, setResult] = useState<Awaited<
-    ReturnType<typeof previewBatch>
-  > | null>(null);
-  const typing = !!(draft.text || draft.code);
-  const hasInput = Object.values(panes).some(
-    ({ draft }) => draft.text || draft.code,
-  );
-  const dirty = hasInput || rows.length > 0;
-  const preview =
-    result &&
-    status?.head.identity === result.head.identity &&
-    status.head.revision === result.head.revision &&
-    status.grants.some((g) => g.id === result.view.grant)
-      ? result.view
+// 与权限轮询同批查版本号。公开清单缺失或损坏时不能用空白编辑替代，迟到响应不能覆盖新修订。
+function useHistory(
+  token: string,
+  status: Permissions | null,
+  expire: () => void,
+) {
+  const [list, setList] = useState<History | null>(null);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    if (!status) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      controller.abort();
+      setList(null);
+      setError("核对词表超时，已暂停展示。");
+    }, 3000);
+    void request("/api/ime/history", token, undefined, controller.signal)
+      .then((v) => {
+        if (controller.signal.aborted) return;
+        setList(history(v, status));
+        setError("");
+      })
+      .catch((err: unknown) => {
+        if (controller.signal.aborted) return;
+        setList(null);
+        if (err instanceof SessionExpired) expire();
+        else setError(feedback(err));
+      })
+      .finally(() => window.clearTimeout(timer));
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+    };
+  }, [token, status, expire]);
+  const current =
+    list &&
+    status?.head.identity === list.head.identity &&
+    status.head.revision === list.head.revision
+      ? list
       : null;
+  return { list: current, error };
+}
+
+/** 阅读失效时卸载对应草稿。查看旧版只隐藏编辑器，返回时保留手填改动。 */
+export function Workbench({ token, expire, onDirty }: Props) {
+  const permissions = usePermissions(token, expire);
+  const { status, changed, watch } = permissions;
+  const { list, error } = useHistory(token, status, expire);
+  const action = useAction(expire);
+  const [edit, setEdit] = useState<Opened | "initial" | null>("initial");
+  const [generation, setGeneration] = useState(0);
+  const [editingBusy, setEditingBusy] = useState(false);
+  const [view, setView] = useState<Opened | null>(null);
+  const [choice, setChoice] = useState(0);
+  const [notice, setNotice] = useState("");
+  const [dirty, setDirty] = useState(false);
+  const markDirty = useCallback(
+    (value: boolean) => {
+      setDirty(value);
+      onDirty(value);
+    },
+    [onDirty],
+  );
   const title = useRef<HTMLHeadingElement>(null);
-  const first = useRef<HTMLTextAreaElement>(null);
-  const output = useRef<HTMLElement>(null);
+  const result = useRef<HTMLElement>(null);
+  const original = edit === "initial" ? null : edit;
+  const base = original?.version ?? 0;
+  const selected =
+    list?.versions.find((v) => v.version === choice) ?? list?.versions[0];
+  const current = !!list && base === list.revision;
+  const working = !!edit && (!!original || current || dirty);
+  const visible =
+    !!list && !!status && !view && (!original || readable(status, original));
   useEffect(() => {
     title.current?.focus();
   }, []);
   useEffect(() => {
-    onDirty(dirty);
-    // 工作台切页由外壳处理，关页、刷新只用浏览器自己的离开提示。
-    if (!dirty) return;
-    function leave(e: BeforeUnloadEvent) {
-      e.preventDefault();
-      e.returnValue = true;
+    if (!status) return;
+    if (original && !readable(status, original)) {
+      setEdit(null);
+      markDirty(false);
+      setNotice("原版阅读许可已失效，已撤下相关草稿。重新授权后请重新打开。");
     }
-    window.addEventListener("beforeunload", leave);
-    return () => window.removeEventListener("beforeunload", leave);
-  }, [onDirty, dirty]);
+    if (view && !readable(status, view)) {
+      setView(null);
+      setNotice("此版阅读许可已失效，旧内容已撤下。");
+    }
+  }, [status, original, view, markDirty]);
+  const viewing = list && view?.read;
   useEffect(() => {
-    if (!result) return;
-    // 许可可能在两次轮询之间到期。手填框独立保留，过时结果不能重新显示。
-    const timer = window.setTimeout(
-      () => {
-        setResult(null);
-        setNotice("临时预览已到期，草稿仍在。请重新预览。");
-      },
-      Math.max(0, Date.parse(result.view.expires) - Date.now()),
-    );
-    return () => window.clearTimeout(timer);
-  }, [result]);
-  const focusProblem = useCallback(
-    (issue: Pick<Problem, "line" | "field">) => {
-      const type = rows[issue.line - 1]?.kind;
-      if (!type) return;
-      setKind(type);
-      setPanes((current) => ({
-        ...current,
-        [type]: { ...current[type], search: "", filter: "全部" },
-      }));
-      const id =
-        "ime-" +
-        issue.line +
-        "-" +
-        (issue.field === "row" ? "text" : issue.field);
-      requestAnimationFrame(() => document.getElementById(id)?.focus());
-    },
-    [rows],
-  );
-  useEffect(() => {
-    if (!preview) return;
-    const handle = requestAnimationFrame(() => {
-      const problem = preview.errors[0];
-      if (problem) focusProblem(problem);
-      else output.current?.focus();
-    });
-    return () => cancelAnimationFrame(handle);
-  }, [focusProblem, preview]);
-
-  const issues = new Map(preview?.errors.map((e) => [e.line, e]));
-  const active = rows.filter((r) => r.kind === kind);
-  const matching = rows
-    .map((entry, i) => ({ entry, line: i + 1 }))
-    .filter(({ entry, line }) => {
-      if (
-        entry.kind !== kind ||
-        (filter === "已选用" && !entry.selected) ||
-        (filter === "已排除" && entry.selected) ||
-        (filter === "有错误" && !issues.has(line))
-      )
-        return false;
-      return (entry.text + " " + entry.code)
-        .toLowerCase()
-        .includes(search.toLowerCase());
-    });
-  function resetPreview() {
-    action.stopWaiting();
-    setResult(null);
+    if (viewing) result.current?.focus();
+  }, [viewing]);
+  function open() {
+    if (!selected || !status || !list) return;
+    if (
+      selected.version === list.revision &&
+      dirty &&
+      !window.confirm("打开当前保存版将丢失本页未保存的编辑。仍要打开吗？")
+    )
+      return;
+    const valid = watch();
     setNotice("");
-  }
-  function edit(next: Entry[]) {
-    resetPreview();
-    setRows(next);
-    if (filter === "有错误") changePane({ filter: "全部" });
-  }
-  function add() {
-    if (!typing || rows.length >= 1000) return;
-    edit([...rows, { ...draft, id: requestKey(), kind, selected: true }]);
-    changePane(pane);
-    first.current?.focus();
-  }
-  function selectAll(selected: boolean) {
-    const indices = new Set(matching.map((m) => m.line));
-    edit(rows.map((r, i) => (indices.has(i + 1) ? { ...r, selected } : r)));
-  }
-  function inspect() {
-    if (!status || hasInput) return;
-    setNotice("");
-    setResult(null);
-    const current = watch();
     action.submit(
-      (signal) => previewBatch(token, status, rows, current, signal),
-      (value) => {
-        setResult(value);
-        changed();
+      (signal) =>
+        readVersion(token, status, selected, list.revision, valid, signal),
+      (v) => {
+        if (v.version === v.revision) {
+          markDirty(false);
+          // 用户即便重开同一版，也已明确丢弃当前草稿。重复使用读权不能复用编辑状态。
+          setGeneration((n) => n + 1);
+          setEdit(v);
+          setView(null);
+        } else setView(v);
+        if (!selected.read) changed();
       },
       (err) => {
         setNotice(feedback(err));
@@ -176,8 +142,15 @@ export function Workbench({ token, expire, onDirty }: Props) {
       },
     );
   }
-  const count = active.filter((r) => r.selected).length;
-
+  function saved(version: number) {
+    setEdit(null);
+    setView(null);
+    setChoice(version);
+    markDirty(false);
+    setNotice("已保存第 " + version + " 版。可在下方单独授权读取。");
+    changed();
+    title.current?.focus();
+  }
   return (
     <section
       className="ime"
@@ -191,7 +164,11 @@ export function Workbench({ token, expire, onDirty }: Props) {
       }}
       onClickCapture={(e) => {
         // 本机回执可能先于第二击返回，pending 无法单独挡住同一次双击。
-        if (e.detail > 1 && e.target instanceof HTMLButtonElement) {
+        if (
+          e.detail > 1 &&
+          e.target instanceof Element &&
+          e.target.closest("button")
+        ) {
           e.preventDefault();
           e.stopPropagation();
         }
@@ -208,220 +185,78 @@ export function Workbench({ token, expire, onDirty }: Props) {
           手填个人词和快捷短语，核对雾凇全拼。知年不读取输入记录和输入法目录。
         </p>
       </header>
-      <section className="panel ime-editor" data-kind={kind}>
-        <div className="row spread">
-          <div className="ime-switch" role="group" aria-label="编辑哪一表">
-            <button
-              type="button"
-              aria-pressed={kind === "word"}
-              onClick={() => setKind("word")}
-            >
-              个人词库
-            </button>
-            <button
-              type="button"
-              aria-pressed={kind === "phrase"}
-              onClick={() => setKind("phrase")}
-            >
-              快捷短语
-            </button>
+      {notice && (
+        <p role="status" className="ime-notice">
+          {notice}
+        </p>
+      )}
+      {(permissions.error || error) && (
+        <p role="alert">{permissions.error || error}</p>
+      )}
+      {list && selected && (
+        <section className="panel ime-versions">
+          <div className="row spread">
+            <h2>当前版本 · 第 {list.revision} 版</h2>
+            <small>上次导出 · 暂无</small>
           </div>
-          <small>
-            本表选用 {count} · 排除 {active.length - count}
-          </small>
-        </div>
-        <form
-          className="ime-add"
-          onSubmit={(e) => {
-            e.preventDefault();
-            add();
-          }}
-          onKeyDown={(e) => {
-            // 中文合成时回车用于选词，不能同时触发添加。
-            if (
-              e.key === "Enter" &&
-              !e.nativeEvent.isComposing &&
-              !e.shiftKey &&
-              e.target instanceof HTMLTextAreaElement
-            ) {
-              e.preventDefault();
-              if (!e.repeat) add();
-            }
-          }}
-        >
-          <div>
-            <label htmlFor="ime-text">{copy.text}</label>
-            <textarea
-              id="ime-text"
-              ref={first}
-              rows={1}
-              placeholder={copy.sample}
-              autoComplete="off"
-              spellCheck={false}
-              value={draft.text}
-              onChange={(e) => {
-                resetPreview();
-                changePane({ draft: { ...draft, text: e.target.value } });
-              }}
-            />
-          </div>
-          <div>
-            <label htmlFor="ime-code">{copy.code}</label>
-            <textarea
-              id="ime-code"
-              rows={1}
-              placeholder={copy.example}
-              autoCapitalize="off"
-              autoComplete="off"
-              spellCheck={false}
-              value={draft.code}
-              onChange={(e) => {
-                resetPreview();
-                changePane({ draft: { ...draft, code: e.target.value } });
-              }}
-            />
-          </div>
-          <button className="primary" disabled={!typing || rows.length >= 1000}>
-            添加{copy.item}
-          </button>
-        </form>
-        <small>{copy.rule}按 Enter 添加。</small>
-        {rows.length >= 1000 && (
-          <p role="alert">本批已满 1000 行，含排除项。请移除不用的行再添加。</p>
-        )}
-        {active.length > 0 ? (
-          <>
-            <div className="ime-tools row">
-              <input
-                type="search"
-                aria-label={"搜索" + copy.item}
-                placeholder={"搜索" + copy.text + "或" + copy.code}
-                value={search}
-                onChange={(e) => changePane({ search: e.target.value })}
-              />
+          <div className="row">
+            <label>
+              历史版本
               <select
-                aria-label={"筛选" + copy.item}
-                value={filter}
-                onChange={(e) => changePane({ filter: e.target.value })}
+                aria-label="历史版本"
+                value={selected.version}
+                disabled={action.pending || editingBusy}
+                onChange={(e) => setChoice(Number(e.currentTarget.value))}
               >
-                {filterNames.map((name) => (
-                  <option key={name}>{name}</option>
+                {list.versions.map((v) => (
+                  <option key={v.version} value={v.version}>
+                    第 {v.version} 版 ·{" "}
+                    {new Date(v.saved).toLocaleString("zh-CN", {
+                      hour12: false,
+                    })}
+                  </option>
                 ))}
               </select>
+            </label>
+            <button disabled={action.pending || editingBusy} onClick={open}>
+              {selected.read ? "打开" : "允许读取并打开"}第 {selected.version}{" "}
+              版
+            </button>
+            {view && (
               <button
-                disabled={!matching.some((m) => !m.entry.selected)}
-                onClick={() => selectAll(true)}
+                className="quiet"
+                onClick={() => setView(null)}
+                disabled={action.pending || editingBusy}
               >
-                选用筛选结果
+                {working ? "返回编辑" : "收起旧版"}
               </button>
-              <button
-                disabled={!matching.some((m) => m.entry.selected)}
-                onClick={() => selectAll(false)}
-              >
-                排除筛选结果
-              </button>
-            </div>
-            {matching.length === 0 && <p>没有匹配的词条，请调整筛选条件。</p>}
-            <div className="ime-lines">
-              {matching.map(({ entry, line }) => {
-                const label = "第 " + line + " 行";
-                const issue = issues.get(line);
-                const prefix = "ime-" + line + "-";
-                function update(values: Partial<Entry>) {
-                  edit(
-                    rows.map((r) => (r === entry ? { ...r, ...values } : r)),
-                  );
-                }
-                return (
-                  <div key={entry.id} className="ime-line">
-                    <label>
-                      <input
-                        type="checkbox"
-                        aria-label={"选用" + label}
-                        checked={entry.selected}
-                        onChange={(e) => update({ selected: e.target.checked })}
-                      />
-                      {line}
-                    </label>
-                    <textarea
-                      rows={1}
-                      aria-label={label + copy.text}
-                      id={prefix + "text"}
-                      autoComplete="off"
-                      spellCheck={false}
-                      value={entry.text}
-                      onChange={(e) => update({ text: e.target.value })}
-                      aria-invalid={issue?.field === "text"}
-                      aria-describedby={issue ? prefix + "issue" : undefined}
-                    />
-                    <textarea
-                      rows={1}
-                      aria-label={label + copy.code}
-                      id={prefix + "code"}
-                      autoComplete="off"
-                      autoCapitalize="off"
-                      spellCheck={false}
-                      value={entry.code}
-                      onChange={(e) => update({ code: e.target.value })}
-                      aria-invalid={issue?.field === "code"}
-                      aria-describedby={issue ? prefix + "issue" : undefined}
-                    />
-                    <button
-                      className="quiet"
-                      aria-label={"移除" + label}
-                      onClick={() => edit(rows.filter((r) => r !== entry))}
-                    >
-                      移除
-                    </button>
-                    {issue && (
-                      <p role="alert" id={prefix + "issue"}>
-                        {label} · {explain(issue)}
-                      </p>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          </>
-        ) : (
-          <p className="ime-empty">
-            还没有{copy.item}。添加后可直接编辑，取消勾选即可排除。
-          </p>
-        )}
-        <div className="stats">
-          <button
-            className="primary"
-            disabled={!status || !rows.length || hasInput || action.pending}
-            onClick={inspect}
-          >
-            {action.pending ? "正在核对…" : "允许临时接收并预览"}
-          </button>
-          <p>
-            {hasInput
-              ? "请先添加两表中正在填写的内容，或清空对应的输入框。"
-              : "本次将两表全部行交给本机后台校验，含排除项。词条不会保存到磁盘。"}
-          </p>
-        </div>
-        {(notice || error) && <p role="alert">{notice || error}</p>}
-        {preview?.errors[0] && (
-          <button
-            className="quiet"
-            onClick={() => {
-              if (preview.errors[0]) focusProblem(preview.errors[0]);
-            }}
-          >
-            定位首个错误（共 {preview.errors.length} 行）
-          </button>
-        )}
-      </section>
-      {preview && !preview.errors.length && (
-        <section className="panel ime-output" ref={output} tabIndex={-1}>
-          <Tables
-            value={preview}
-            excluded={rows.length - preview.words - preview.phrases}
-            locate={(line) => focusProblem({ line, field: "code" })}
-          />
+            )}
+          </div>
+          <small>每次只打开所选版本，含排除行。读权可在「设置」撤销。</small>
         </section>
+      )}
+      {view && list && status && readable(status, view) && (
+        <section ref={result} tabIndex={-1} className="panel ime-output">
+          <p className="ime-origin">
+            正在查看第 {view.version} 版 · 不改变当前编辑
+          </p>
+          <Tables value={view} rows={view.rows} />
+        </section>
+      )}
+      {edit && (
+        <Editor
+          key={generation}
+          opening={action.pending}
+          onBusy={setEditingBusy}
+          original={original}
+          permissions={permissions}
+          currentVersion={current}
+          visible={visible && working}
+          token={token}
+          expire={expire}
+          onDirty={markDirty}
+          onSaved={saved}
+        />
       )}
     </section>
   );

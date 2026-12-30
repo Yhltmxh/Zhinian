@@ -2,6 +2,16 @@ package ime
 
 import "strings"
 
+// NeedsKeep 表示保存或导出前需要用户明确保留短码冲突。同音或不同读音只作提示。
+func (p Result) NeedsKeep() bool {
+	for _, n := range p.Notices {
+		if n.Reason == "shortcut" || n.Reason == "cross" {
+			return true
+		}
+	}
+	return false
+}
+
 // 只比较通过格式校验的勾选项。以原始类型、原文和编码判重复，不去掉拼音空格。
 func duplicates(rows []Row) []Issue {
 	type entry struct{ kind, text, code string }

@@ -81,6 +81,8 @@ type LocalCommand struct {
 	Records []string `json:"records,omitzero"`
 	// Intake 是从预检发起永久保存时消费过的接收许可，重交不能更换清单。
 	Intake string `json:"intake,omitzero"`
+	// IMEVersion 为词表保存或阅读的具体版本。原文范围仍由 Records 绑定。
+	IMEVersion uint64 `json:"imeVersion,omitzero"`
 	// Backup 只在批准本次手动备份时给出，和普通材料清单互斥。
 	Backup *BackupScope `json:"backup,omitzero"`
 	// Assignment 只在手动归类时引用由归档模块保存的不可变记录。
@@ -105,7 +107,7 @@ type Receipt struct {
 
 // Access 由执行者在接收、读取或落盘前从实际对象构造。
 type Access struct {
-	// Grant 绑定本次冻结的许可。仅本地浏览按当前读权取用，可以为空。
+	// Grant 绑定本次冻结的许可。词表和目录必须带号，仅归档浏览可按当前读权省略。
 	Grant string
 	// Action 确定用途，不能用存储授权核对阅读。
 	Action Action
@@ -163,7 +165,7 @@ func KnownSource(source, collection string) bool {
 }
 
 func (c LocalCommand) valid() bool {
-	if !keyPattern.MatchString(c.RequestKey) {
+	if !keyPattern.MatchString(c.RequestKey) || c.IMEVersion != 0 && c.Source != "ime" {
 		return false
 	}
 	if c.Intake != "" && c.Action != Store {
@@ -181,9 +183,15 @@ func (c LocalCommand) valid() bool {
 	if c.Action.ends() {
 		return c.Source == "" && c.Collection == "" && len(c.Records) == 0 && c.Grant != ""
 	}
-	// 词表只接收本批手填项，不把该来源加入会话归档的 KnownSource。
+	// 词表不加入归档 KnownSource。保存限定到一次已消费的接收，读取另核对应版本。
 	if c.Source == "ime" {
-		return c.Collection == "personal" && c.Grant == "" && c.Action == Collect && len(c.Records) == 0
+		if c.Collection != "personal" || c.Grant != "" {
+			return false
+		}
+		if c.Action == Collect {
+			return len(c.Records) == 0 && c.IMEVersion == 0
+		}
+		return c.IMEVersion > 0 && len(c.Records) == 1 && versionPattern.MatchString(c.Records[0]) && (c.Action == Store && c.Intake != "" || c.Action == Read)
 	}
 	if c.Source == "markdown" {
 		return c.Action == Read && c.Grant == "" && (c.Collection == "vault" || c.Collection == "sources") &&
@@ -253,11 +261,22 @@ func (p *Policy) load() (decisions, error) {
 	}
 	active := make(map[string]Action, len(d.Entries))
 	intakes := make(map[string]LocalCommand)
+	imeRecords := make(map[string]uint64)
 	for i, e := range d.Entries {
 		c := e.Command
 		id := d.grantID(c.RequestKey)
 		if _, exists := active[id]; exists || c.ExpectedIdentity != d.Namespace || c.ExpectedRevision != uint64(i) || e.Time.IsZero() || !c.valid() || e.Hash == "" || e.Hash != c.hash() {
 			return decisions{}, ErrUnverified
+		}
+		if c.Source == "ime" && c.IMEVersion > 0 {
+			if c.Action == Store {
+				if imeRecords[c.Records[0]] != 0 {
+					return decisions{}, ErrUnverified
+				}
+				imeRecords[c.Records[0]] = c.IMEVersion
+			} else if imeRecords[c.Records[0]] != c.IMEVersion {
+				return decisions{}, ErrUnverified
+			}
 		}
 		if c.Intake != "" {
 			origin, ok := intakes[c.Intake]
@@ -391,6 +410,20 @@ func (p *Policy) Decide(ctx context.Context, c LocalCommand) (Receipt, bool, err
 	if hash == "" || !c.valid() || (c.Action.ends() && !d.canRevoke(c.Grant, c.Action)) {
 		return Receipt{}, false, ErrDenied
 	}
+	if c.Source == "ime" && c.IMEVersion > 0 {
+		// 核对保存依据，撤销保存不会擦除旧版本或自动撤回单独授予的读权。
+		var saved uint64
+		for _, e := range d.Entries {
+			past := e.Command
+			if past.Source == "ime" && past.Action == Store && past.Records[0] == c.Records[0] {
+				saved = past.IMEVersion
+				break
+			}
+		}
+		if c.Action == Read && saved != c.IMEVersion || c.Action == Store && saved != 0 {
+			return Receipt{}, false, ErrDenied
+		}
+	}
 	if c.Action == ArchiveOnly || c.Action == Classify {
 		status := p.status(d)
 		if status.ReadGrant(c.Source, c.Collection, c.Records[0]) == "" {
@@ -462,6 +495,10 @@ func (p *Policy) Acquire(ctx context.Context, want Access) (func(), error) {
 }
 
 func (p *Policy) authorize(ctx context.Context, want Access) error {
+	// 词表写入必须走 AcquireStore，核对原接收和整批选择。
+	if want.Source == "ime" && (want.Action == Store || want.Grant == "") {
+		return ErrDenied
+	}
 	if (want.Action != Collect && want.Action != Store && want.Action != Read) || want.Source == "markdown" && want.Grant == "" {
 		return ErrDenied
 	}

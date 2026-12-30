@@ -185,6 +185,9 @@ func (a *App) dropPreview(id string) {
 	if a.upload.grant == id && a.upload.cancel != nil {
 		a.upload.cancel()
 	}
+	if d := a.imeDraft; d != nil && (d.grant == id || d.prepare.Read == id) {
+		a.dropIME()
+	}
 	if p := a.previews[id]; p != nil {
 		p.timer.Stop()
 		delete(a.previews, id)

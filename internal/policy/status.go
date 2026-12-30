@@ -24,6 +24,8 @@ type Grant struct {
 	Collection string `json:"collection"`
 	// Count 是覆盖的原文版本数。整库阅读只允许一个库，接收单次输入为 0。
 	Count int `json:"count"`
+	// IMEVersion 供用户区分词表的逐版许可。其他来源和临时接收不设值。
+	IMEVersion uint64 `json:"imeVersion,omitzero"`
 	// Time 记录当时的决定时间，不用于选择最新版本。
 	Time time.Time `json:"time"`
 }
@@ -39,9 +41,21 @@ type Status struct {
 	// 只在进程内关联清单与阅读许可，不能把版本指纹序列化给页面。
 	reads      map[string]string
 	categories map[string]string
+	// 历史保存号和命令摘要只供词表目录核账，含后来撤销的保存。
+	imeStores map[string]string
+	// 包含已撤销的阅读决定，只校验曾获准的版本不能从清单消失。
+	imeLatestRead uint64
 	// 仅由本次选样已核实的历史派生，不能跨修订保留。
 	projectBlocks map[string]string
 }
+
+// RecordedIME 供核实历史保存依据，不能代替读取、保存或导出许可。
+func (s Status) RecordedIME(grant string, c LocalCommand) bool {
+	return c.Source == "ime" && c.Action == Store && s.imeStores[grant] != "" && s.imeStores[grant] == c.hash()
+}
+
+// HighestIMERead 返回曾获准阅读的最大词表版本号，仅用于检出清单回退，不表示当前可读。
+func (s Status) HighestIMERead() uint64 { return s.imeLatestRead }
 
 // ReadGrant 只为清单标注同次快照中生效的阅读许可。读取仍须通过 Acquire。
 func (s Status) ReadGrant(source, collection, record string) string {
@@ -61,7 +75,7 @@ func (p *Policy) Status() (Status, error) {
 
 // 当前修订内重建有效决定。单次备份由签收任务展示和撤销，不列作可继续使用的权限。
 func (p *Policy) status(d decisions) Status {
-	result := Status{Head: p.head(d), reads: make(map[string]string), categories: make(map[string]string)}
+	result := Status{Head: p.head(d), reads: make(map[string]string), categories: make(map[string]string), imeStores: make(map[string]string)}
 	revoked := map[string]bool{}
 	seen := map[string]bool{}
 	now := p.now()
@@ -89,8 +103,14 @@ func (p *Policy) status(d decisions) Status {
 			}
 			continue
 		}
+		if c.Source == "ime" && c.Action == Store {
+			result.imeStores[id] = e.Hash
+		}
 		count := len(c.Records)
 		if c.Action == Read {
+			if c.Source == "ime" {
+				result.imeLatestRead = max(result.imeLatestRead, c.IMEVersion)
+			}
 			// 即使新许可已撤销，也不能重新展示旧许可覆盖同一版本。
 			count = 0
 			for _, record := range c.Records {
@@ -107,7 +127,7 @@ func (p *Policy) status(d decisions) Status {
 		if revoked[id] || c.Action == Read && count == 0 || c.Action == Collect && !now.Before(p.collect[id].until) {
 			continue
 		}
-		result.Grants = append(result.Grants, Grant{ID: id, Action: c.Action, Source: c.Source, Collection: c.Collection, Count: count, Time: e.Time})
+		result.Grants = append(result.Grants, Grant{ID: id, Action: c.Action, Source: c.Source, Collection: c.Collection, Count: count, Time: e.Time, IMEVersion: c.IMEVersion})
 	}
 	return result
 }
@@ -164,6 +184,11 @@ func (p *Policy) AcquireStore(ctx context.Context, grant string, c LocalCommand)
 		p.mu.Unlock()
 		return nil, err
 	}
+	// 词表保存可能依赖已读版本。本次决定之后修订再变化，须重新核对来源与选择。
+	if c.Source == "ime" && uint64(len(d.Entries)) != c.ExpectedRevision+1 {
+		p.mu.Unlock()
+		return nil, ErrDenied
+	}
 	window := p.collect[c.Intake]
 	if c.Intake != "" && (!window.used || !p.now().Before(window.until) || d.revoked(c.Intake)) {
 		p.mu.Unlock()
@@ -176,13 +201,11 @@ func (p *Policy) AcquireStore(ctx context.Context, grant string, c LocalCommand)
 	return nil, ErrDenied
 }
 
-// EndSelection 释放已消费的接收窗口，重交原决定不能再次接收。永久保存和阅读仍由独立决定控制。
+// EndSelection 释放已消费或已放弃的接收窗口，重交原决定不能再次接收。永久保存和阅读仍由独立决定控制。
 func (p *Policy) EndSelection(id string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.collect[id].used {
-		delete(p.collect, id)
-	}
+	delete(p.collect, id)
 }
 
 // RecordedStore 仅供归档核对本次永久保存决定是否确实存在，包含后来已撤销的决定。

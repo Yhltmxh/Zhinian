@@ -21,6 +21,8 @@ export interface Grant {
   collection: string;
   /** 仍被许可覆盖的版本数。整库许可仅覆盖一个根目录。 */
   count: number;
+  /** 词表的保存和读取逐版授权。 */
+  imeVersion?: number;
   /** 当初确认的时刻。 */
   time: string;
 }
@@ -73,8 +75,14 @@ export function sourceScope(source: unknown, collection: unknown) {
 }
 
 /** 许可与原话使用同一集合号，方便撤销前对照。 */
-export function sourceLabel(value: Pick<Grant, "source" | "collection">) {
-  if (value.source === "ime") return "输入法词表";
+export function sourceLabel(
+  value: Pick<Grant, "source" | "collection" | "imeVersion">,
+) {
+  if (value.source === "ime")
+    return (
+      "输入法词表" +
+      (value.imeVersion ? " · 第 " + value.imeVersion + " 版" : "")
+    );
   if (value.source === "markdown")
     return value.collection === "vault"
       ? "主库全部 Markdown"
@@ -97,9 +105,24 @@ function grant(v: unknown): Grant {
   )
     return invalid();
   if (source === "ime") {
-    if (collection !== "personal" || action !== "collect") return invalid();
+    if (collection !== "personal") return invalid();
+    if (action !== "collect") {
+      if (!count(v.imeVersion) || v.imeVersion === 0 || v.count !== 1)
+        return invalid();
+      return {
+        id,
+        action,
+        source,
+        collection,
+        time,
+        count: v.count,
+        imeVersion: v.imeVersion,
+      };
+    }
+    if ("imeVersion" in v) return invalid();
     return { id, action, source, collection, time, count: v.count };
   }
+  if ("imeVersion" in v) return invalid();
   if (source === "markdown") {
     if (
       action !== "read" ||

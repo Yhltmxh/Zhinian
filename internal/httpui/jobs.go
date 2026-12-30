@@ -33,6 +33,12 @@ func (s *Server) command(w http.ResponseWriter, r *http.Request, dst any) bool {
 	}
 	var required []string
 	switch dst.(type) {
+	case *app.IMEPrepare:
+		required = []string{"base"}
+	case *app.IMESave:
+		required = []string{"keep"}
+	case *app.IMERef:
+		required = []string{"version", "read"}
 	case *app.ReminderCommand:
 		// 关闭提醒与首次修改也要明确给出 false 和 0。
 		required = []string{"requestKey", "expectedRevision", "enabled"}
@@ -52,7 +58,7 @@ func (s *Server) command(w http.ResponseWriter, r *http.Request, dst any) bool {
 		}
 	}
 	switch dst.(type) {
-	case *app.BackupCommand, *app.ReviewBackupCommand, *app.Decision, *app.ImportCommand, *app.ReadCommand, *app.RevokeCommand, *app.UploadCommand, *app.DirectoryCommand, *app.CategoryCommand, *app.RestrictCommand, *app.RemoveRuleCommand, *app.SampleQuery:
+	case *app.IMEPrepare, *app.IMESave, *app.IMERead, *app.BackupCommand, *app.ReviewBackupCommand, *app.Decision, *app.ImportCommand, *app.ReadCommand, *app.RevokeCommand, *app.UploadCommand, *app.DirectoryCommand, *app.CategoryCommand, *app.RestrictCommand, *app.RemoveRuleCommand, *app.SampleQuery:
 		// 修订 0 也必须明确提交，不能把漏传当成同意首次授权。
 		if fields["expectedRevision"] == nil || fields["expectedIdentity"] == nil {
 			fail(w, 400, "invalid")

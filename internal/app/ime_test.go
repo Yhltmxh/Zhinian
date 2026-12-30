@@ -17,7 +17,7 @@ const imeJSON = `{"rows":[{"id":"11111111111111111111111111111111","kind":"word"
 
 func prepareIME(t *testing.T, a *App, k string) string {
 	t.Helper()
-	cmd := decide(t, a, k)
+	cmd := IMEPrepare{Decision: decide(t, a, k)}
 	r, err := a.PrepareIME(t.Context(), cmd)
 	if err != nil || r.ID == "" || r.Revoked {
 		t.Fatal("未批准本次接收", err)

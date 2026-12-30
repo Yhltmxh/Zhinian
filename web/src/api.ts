@@ -220,6 +220,12 @@ export async function request(
           "暂时无法核实本次接收。草稿仍在，请检查后台和存储后重新预览。",
         );
     }
+    if (path.startsWith("/api/ime/")) {
+      if (res.status === 403 || res.status === 410)
+        throw new Rejected("词表许可已失效，请核对版本和读权。");
+      if (res.status === 503)
+        throw new RequestError("暂时无法核实词表版本，请检查本机存储。");
+    }
     if (res.status === 403)
       throw new Rejected("当前操作未获许可，请刷新并核对本机权限。");
     if (res.status === 410) throw new Rejected("临时选择已失效，请重新预检。");
@@ -278,6 +284,12 @@ export async function request(
         throw new Rejected(
           "本机授权记录已达容量上限，仍可查看和撤销原有许可。",
         );
+      if (
+        path.startsWith("/api/ime/") &&
+        record(detail) &&
+        detail.error === "conflict"
+      )
+        throw new Rejected("词表版本或权限已变化，请核对历史后再决定。");
       if (record(detail) && detail.error === "isolated")
         throw new Rejected("这项任务的进度无法核实，已隔离并停止处理。");
       throw new Rejected(

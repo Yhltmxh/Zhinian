@@ -41,6 +41,8 @@ type App struct {
 	policy   *policy.Policy
 	archive  *archive.Archive
 	previews map[string]*selection
+	// imeDraft 仅持有当前授权修订上的单次接收。任一新的接收决定会令旧版本失效。
+	imeDraft *imeSelection
 	upload   activeUpload
 	mu       sync.Mutex
 	worker   context.CancelFunc

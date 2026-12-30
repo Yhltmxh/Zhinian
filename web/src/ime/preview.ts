@@ -55,6 +55,7 @@ export interface Conflict {
 
 /** 有错误时只显示行号、字段和更正方法。 */
 export interface Preview {
+  /** 预览对应的预期新版本号。 */ version: number;
   /** 与当前许可清单匹配后才展示。 */ grant: string;
   /** 到期后重新决定是否临时接收。 */ expires: string;
   /** 有任一错误都不提供半份文件。 */ errors: Problem[];
@@ -228,11 +229,20 @@ export function parsePreview(
   grant: string,
   rows: Entry[],
 ): Preview {
+  if (!record(v) || !grantID(grant) || v.grant !== grant || !instant(v.expires))
+    return invalid();
+  return { grant, expires: v.expires, ...parseTables(v, rows) };
+}
+
+/** 保存前和读回时共用相同的版本、诊断与输出字节约束。 */
+export function parseTables(
+  v: unknown,
+  rows: Entry[],
+): Omit<Preview, "grant" | "expires"> {
   if (
     !record(v) ||
-    !grantID(grant) ||
-    v.grant !== grant ||
-    !instant(v.expires) ||
+    !count(v.version) ||
+    v.version < 1 ||
     !Array.isArray(v.errors) ||
     !Array.isArray(v.notices) ||
     !count(v.phrases) ||
@@ -247,7 +257,7 @@ export function parsePreview(
   }
   verifyDuplicates(rows, issues);
   const notices = v.notices.map((n: unknown) => conflict(n, rows));
-  const { words, dictionary, expires, phrases, table } = v;
+  const { words, dictionary, version, phrases, table } = v;
   if (
     issues.length
       ? words !== 0 ||
@@ -265,13 +275,13 @@ export function parsePreview(
         !/^# Rime dictionary\n# encoding: utf-8\n---\nname: zhinian\nversion: "[1-9][0-9]*"\nsort: by_weight\nuse_preset_vocabulary: false\n\.\.\.\n/.test(
           dictionary,
         ) ||
+        !dictionary.includes(`\nversion: "${version}"\n`) ||
         !dictionary.endsWith("\n")
   )
     return invalid();
   if (!issues.length) verifyOutput(rows, dictionary, table, notices);
   return {
-    grant,
-    expires,
+    version,
     words,
     dictionary,
     errors: issues,
@@ -288,8 +298,12 @@ export async function previewBatch(
   rows: Entry[],
   current: (checked: Permissions, grant: string) => boolean,
   signal: AbortSignal,
+  origin: {
+    /** 编辑起始修订。 */ base: number;
+    /** 编辑来源的读权。 */ read?: string;
+  } = { base: 0 },
 ) {
-  const cmd = decision(status.head);
+  const cmd = { ...decision(status.head), ...origin };
   const allowed = await receipt(
     await request("/api/ime/prepare", token, cmd, signal),
     cmd,
@@ -312,6 +326,14 @@ export async function previewBatch(
         g.action === "collect" &&
         Date.parse(g.time) + 15 * 60_000 > Date.now(),
     ) ||
+    (origin.read !== undefined &&
+      !checked.grants.some(
+        (g) =>
+          g.source === "ime" &&
+          g.action === "read" &&
+          g.imeVersion === origin.base &&
+          g.id === origin.read,
+      )) ||
     !current(checked, grant) ||
     signal.aborted
   )
@@ -324,6 +346,7 @@ export async function previewBatch(
   if (
     signal.aborted ||
     !current(checked, grant) ||
+    v.version !== origin.base + 1 ||
     Date.parse(v.expires) <= Date.now()
   )
     throw interrupted();

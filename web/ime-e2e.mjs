@@ -74,6 +74,16 @@ export async function checkIME(browser, executable) {
     await field(page, "拼音").fill("zhi");
     await field(page, "拼音").press("Enter");
     const preview = button(page, "允许临时接收并预览");
+    // 权限先到，历史核对晚到。撤下的节点重新挂载后焦点仍须回到错误行。
+    await page.route(
+      "**/api/ime/history",
+      async (route) => {
+        const response = await route.fetch();
+        await new Promise((resolve) => setTimeout(resolve, 220));
+        await route.fulfill({ response });
+      },
+      { times: 1 },
+    );
     await preview.click();
     await page
       .getByText(/每个汉字填写一个音节/)
@@ -250,6 +260,112 @@ export async function checkIME(browser, executable) {
     await page.getByRole("link", { name: "设置", exact: true }).click();
     await page.waitForURL("**/#ime");
     assert.equal(await field(page, "第 1 行词语").inputValue(), "攻略");
+    stage = "明确保存与独立读权";
+    await field(page, "选用第 1 行").check();
+    await phrases.click();
+    await field(page, "选用第 3 行").check();
+    await preview.click();
+    const save = button(page, "允许保存为第 1 版");
+    await save.waitFor();
+    assert.equal(await save.isDisabled(), true);
+    await field(page, "保留已核对的短码冲突").check();
+    await save.click();
+    await page.getByText(/已保存第 1 版/).waitFor();
+    assert.equal(await page.locator("pre").count(), 0);
+    assert.equal(await page.locator("textarea").count(), 0);
+    await button(page, "允许读取并打开第 1 版").click();
+    await field(page, "第 1 行词语").waitFor();
+    assert.equal(await field(page, "第 1 行词语").inputValue(), "攻略");
+    assert.equal(await field(page, "选用第 2 行").isChecked(), false);
+    await phrases.click();
+    assert.equal(await field(page, "第 3 行短码").inputValue(), "gonglve");
+    assert.equal(await field(page, "选用第 4 行").isChecked(), false);
+    await field(page, "第 3 行短码").fill("zncs");
+    await preview.click();
+    await button(page, "允许保存为第 2 版").click();
+    await page.getByText(/已保存第 2 版/).waitFor();
+    await button(page, "允许读取并打开第 2 版").click();
+    await field(page, "第 1 行词语").fill("维护");
+    await field(page, "第 1 行拼音").fill("wei hu");
+    stage = "查看旧版保留当前版编辑";
+    await field(page, "历史版本").selectOption("1");
+    await button(page, "打开第 1 版").click();
+    await page.locator("pre").filter({ hasText: "gonglve" }).waitFor();
+    const exclusions = page.locator(".ime-excluded");
+    const hasOldExclusions = (await exclusions.count()) === 1;
+    if (hasOldExclusions) {
+      await exclusions.locator("summary").click();
+      await exclusions
+        .getByText(/第 2 行.*知年青湖.*zhi nian qing hu/)
+        .waitFor();
+      await exclusions.getByText(/第 4 行.*example.invalid.*zncs/).waitFor();
+      assert.ok(
+        await page.evaluate(
+          () => document.documentElement.scrollWidth <= innerWidth,
+        ),
+      );
+    }
+    await button(page, "返回编辑").click();
+    assert.equal(await field(page, "第 1 行词语").inputValue(), "维护");
+    assert.equal(await field(page, "第 1 行拼音").inputValue(), "wei hu");
+    assert.deepEqual(
+      await page.evaluate(() => [
+        localStorage.length,
+        sessionStorage.length,
+        document.cookie,
+      ]),
+      [0, 0, ""],
+    );
+    stage = "同版重开先确认，再还原保存的整版";
+    await field(page, "历史版本").selectOption("2");
+    page.once("dialog", (d) => d.dismiss());
+    await button(page, "打开第 2 版").click();
+    assert.equal(await field(page, "第 1 行词语").inputValue(), "维护");
+    page.once("dialog", (d) => d.accept());
+    await button(page, "打开第 2 版").click();
+    await page.waitForFunction(
+      () => document.getElementById("ime-1-text")?.value === "攻略",
+    );
+    assert.equal(await page.getByText(/未保存 · 仅本页/).count(), 0);
+    stage = "配对另一页并发编辑";
+    const other = await context.newPage();
+    other.setDefaultTimeout(5500);
+    await other.goto(base);
+    await button(other, "获取新配对码").click();
+    await other.getByText(/新配对码已显示/).waitFor();
+    const second = /^配对码 ([A-Z2-7]{8})$/.exec(
+      (await lines.next()).value,
+    )?.[1];
+    assert.ok(second);
+    await field(other, "配对码").fill(second);
+    await button(other, "进入工作台").click();
+    await other.getByRole("link", { name: "词表", exact: true }).click();
+    await button(other, "打开第 2 版").click();
+    await field(other, "第 1 行词语").fill("周报");
+    await field(other, "第 1 行拼音").fill("zhou bao");
+    await field(page, "第 1 行词语").fill("维护");
+    await field(page, "第 1 行拼音").fill("wei hu");
+    await button(other, "允许临时接收并预览").click();
+    await button(other, "允许保存为第 3 版").click();
+    await other.getByText(/已保存第 3 版/).waitFor();
+    await page.getByText(/当前修订已变化/).waitFor();
+    assert.ok(await preview.isDisabled());
+    assert.equal(await field(page, "第 1 行词语").inputValue(), "维护");
+    stage = "设置页逐版撤权与丢弃失权草稿";
+    await other.getByRole("link", { name: "设置", exact: true }).click();
+    const read = other
+      .getByRole("listitem")
+      .filter({ hasText: "本机阅读 · 输入法词表 · 第 2 版" });
+    await read.getByRole("button", { name: /撤销本机阅读/ }).click();
+    const warnsBackup =
+      (await read.getByText(/未完成的备份可能因撤权而停止/).count()) === 1;
+    await button(other, "确认撤销").click();
+    await page.getByText(/原版阅读许可已失效/).waitFor();
+    assert.equal(await page.locator("textarea,pre").count(), 0);
+    await field(page, "历史版本").selectOption("2");
+    await button(page, "允许读取并打开第 2 版").waitFor();
+    stage = "历史排除行可核对，撤权提示含备份影响";
+    assert.deepEqual([hasOldExclusions, warnsBackup], [true, true]);
     assert.equal(bad, false);
     console.log(
       "词表临时接收、改音、短码、筛选、排除、重选、冲突定位、窄窗及离页保护通过",

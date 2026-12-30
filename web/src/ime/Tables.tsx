@@ -1,5 +1,5 @@
 /** 统一显示本机生成的两份文件。用户文本只进入纯文本节点。 */
-import type { Preview } from "./preview.ts";
+import type { Entry, Preview } from "./preview.ts";
 
 const reason = {
   shortcut: "短码相同。请换码，或核对后保留多句。",
@@ -14,12 +14,13 @@ interface TableProps {
     Preview,
     "words" | "phrases" | "dictionary" | "table" | "notices"
   >;
-  /** 当前版本未写入两表的条目数。 */ excluded: number;
+  /** 按保存时的完整行序核对已排除内容。 */ rows: Entry[];
   /** 跳回本批未筛选的行。 */ locate?: (line: number) => void;
 }
 
 /** 两表共用一版，空表也要明确说明换表的影响。 */
-export function Tables({ value, excluded, locate }: TableProps) {
+export function Tables({ value, rows, locate }: TableProps) {
+  const excluded = rows.filter((r) => !r.selected).length;
   const { words, phrases, notices, dictionary, table } = value;
   return (
     <>
@@ -40,6 +41,21 @@ export function Tables({ value, excluded, locate }: TableProps) {
             将为空表，仅保留表头。整表替换时旧内容不再保留。
           </p>
         )
+      )}
+      {excluded > 0 && (
+        <details className="ime-excluded">
+          <summary>核对排除项（{excluded} 条）</summary>
+          {rows.map(
+            (row, index) =>
+              !row.selected && (
+                <p key={row.id}>
+                  第 {index + 1} 行 ·{" "}
+                  {row.kind === "word" ? "个人词" : "快捷短语"} · {row.text} ·{" "}
+                  {row.code}
+                </p>
+              ),
+          )}
+        </details>
       )}
       {notices.map((n) => (
         <div
