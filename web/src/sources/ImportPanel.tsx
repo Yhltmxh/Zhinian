@@ -376,8 +376,9 @@ export function ImportPanel({
                   </p>
                 )}
                 <p>
-                  所选原话将永久保存到本机，阅读版放在资料库 sources
-                  中。网页查看原文需要另行授权。
+                  所选原话将永久保存到本机。阅读版写入本次资料库，默认位置是数据目录下的{" "}
+                  <code>sources</code>。若通过 <code>-sources</code>{" "}
+                  指定了目录，则写入该目录。网页查看原文需要另行授权。
                 </p>
               </div>
               <div className="row">

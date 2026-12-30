@@ -391,6 +391,16 @@ try {
   await observer.keyboard.press("Enter");
   await observer.getByText("3 条可选", { exact: true }).waitFor();
   const save = button(observer, "确认保存所选");
+  const destination = observer
+    .getByRole("region", { name: "会话归档" })
+    .getByText(/阅读版写入本次资料库/);
+  assert.match(await destination.innerText(), /默认.*sources.*-sources.*指定/);
+  assert.equal(
+    await destination
+      .getByText("-sources", { exact: true })
+      .evaluate((el) => el.getClientRects().length),
+    1,
+  );
   assert.ok(await save.isDisabled());
   await observer
     .getByRole("checkbox", { name: new RegExp(example.title) })
