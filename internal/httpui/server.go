@@ -279,6 +279,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.stop(w, r)
 		return
 	}
+	if r.URL.Path == "/api/settings/reminders" {
+		s.reminders(w, r)
+		return
+	}
 	if r.URL.Path == "/api/jobs" || strings.HasPrefix(r.URL.Path, "/api/jobs/") {
 		s.jobs(w, r)
 		return

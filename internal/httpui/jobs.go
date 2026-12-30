@@ -33,6 +33,9 @@ func (s *Server) command(w http.ResponseWriter, r *http.Request, dst any) bool {
 	}
 	var required []string
 	switch dst.(type) {
+	case *app.ReminderCommand:
+		// 关闭提醒与首次修改也要明确给出 false 和 0。
+		required = []string{"requestKey", "expectedRevision", "enabled"}
 	case *app.BackupCommand:
 		required = []string{"attachments", "history"}
 	case *app.CategoryCommand:
