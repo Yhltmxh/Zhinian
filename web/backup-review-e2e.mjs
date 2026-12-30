@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 
 /** 只在确认原记录后发送一次。改权、换回执和丢响应均不得重放。 */
-export async function checkBackupReview(page) {
+export async function checkBackupReview(page, watch) {
   const id = "B" + "a".repeat(64);
   let report = "1".repeat(64);
   const updated = "2026-12-30T01:02:03Z";
@@ -72,6 +72,7 @@ export async function checkBackupReview(page) {
     return route.abort();
   };
   await page.route("**/api/messages", messages);
+  await watch.route("**/api/messages", messages);
   await page.route("**/api/permissions", permissions);
   await page.route("**/api/backups", backups);
   await page.route("**/api/backups/review", decide);
@@ -127,6 +128,13 @@ export async function checkBackupReview(page) {
       .waitFor();
     await start.waitFor();
     assert.equal(sent, 1);
+    // 操作页尚未开启提醒，另一页已打开消息中心，不能等下次轮询才移除待办。
+    await watch.getByRole("link", { name: "消息中心", exact: true }).click();
+    const watched = (group) =>
+      watch
+        .getByRole("region", { name: group, exact: true })
+        .getByRole("button", { name: /#aaaaaaaa/ });
+    await watched("待办").waitFor();
     await start.click();
     await confirm.evaluate((el) => {
       el.click();
@@ -134,6 +142,8 @@ export async function checkBackupReview(page) {
     });
     await row.getByText(/已人工核对/).waitFor();
     await row.getByText("未完成", { exact: true }).waitFor();
+    await watched("普通消息").waitFor({ timeout: 2500 });
+    assert.equal(await watched("待办").count(), 0);
     assert.equal(await page.getByText(/未能确认人工核对结果/).count(), 0);
     assert.equal(await start.count(), 0);
     assert.equal(await row.getByText("已校验", { exact: true }).count(), 0);
@@ -162,6 +172,7 @@ export async function checkBackupReview(page) {
       ),
     );
   } finally {
+    await watch.unroute("**/api/messages", messages);
     await page.unroute("**/api/messages", messages);
     await page.unroute("**/api/permissions", permissions);
     await page.unroute("**/api/backups", backups);

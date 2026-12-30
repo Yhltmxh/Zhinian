@@ -9,6 +9,7 @@ import {
 } from "react";
 import { useDecision } from "../LocalDecisions.tsx";
 import { useAction } from "../action.ts";
+import { messagesChanged } from "../messages/useMessages.ts";
 import {
   feedback,
   invalid,
@@ -266,7 +267,7 @@ export function BackupPane({
           token,
           cmd,
           AbortSignal.any([signal, AbortSignal.timeout(8000)]),
-        );
+        ).finally(messagesChanged);
         if (!record(response) || response.reviewed !== true) return invalid();
       },
       // 成功也要重新查原记录，只有清单能证明此刻人工核对仍然有效。

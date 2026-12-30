@@ -9,6 +9,7 @@ import {
   Rejected,
 } from "../api.ts";
 import { useAction } from "../action.ts";
+import { messagesChanged } from "../messages/useMessages.ts";
 import {
   job,
   jobID,
@@ -294,7 +295,12 @@ export function Tasks(props: BackupProps) {
     action.submit(
       async (signal) =>
         cancellation(
-          await request("/api/jobs/" + j.id + "/cancel", token, cmd, signal),
+          await request(
+            "/api/jobs/" + j.id + "/cancel",
+            token,
+            cmd,
+            signal,
+          ).finally(j.state === "paused" ? messagesChanged : undefined),
           j,
           item,
         ),
@@ -323,7 +329,12 @@ export function Tasks(props: BackupProps) {
     action.submit(
       async (signal) =>
         resumption(
-          await request("/api/jobs/" + j.id + "/resume", token, cmd, signal),
+          await request(
+            "/api/jobs/" + j.id + "/resume",
+            token,
+            cmd,
+            signal,
+          ).finally(messagesChanged),
           j,
         ),
       (updated) => {

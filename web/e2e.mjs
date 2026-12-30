@@ -7,6 +7,7 @@ import {
 import { chromium } from "playwright";
 import { checkMessageFocus } from "./message-focus-e2e.mjs";
 import { checkBackupReview } from "./backup-review-e2e.mjs";
+import { checkTodoChanges } from "./todo-e2e.mjs";
 import {
   checkReminderSettings,
   checkReminderRestart,
@@ -1052,7 +1053,7 @@ try {
   stage = "交错查回签收、重查授权和收起备份均保留最近的选择";
   await checkMessageFocus(observer, backupId);
   stage = "人工核对只处理明确确认的失败回执，丢响应不重交";
-  await checkBackupReview(observer);
+  await checkBackupReview(observer, restart);
   stage = "重新打开备份记录不重发";
   await goTo(observer, "归档");
   await goTo(observer, "任务");
@@ -1753,6 +1754,8 @@ try {
   const control = await another();
   await control.setViewportSize({ width: 320, height: 720 });
   await checkReminderSettings(watching, control);
+  stage = "暂停任务继续或停止后两页立即重查待办";
+  await checkTodoChanges(control, watching);
   stage = "显式停服只中断后台，不取消任务";
   const submitsBefore = submitted;
   await start(control).click();
