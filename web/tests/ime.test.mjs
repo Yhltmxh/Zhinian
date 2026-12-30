@@ -1,0 +1,190 @@
+/** 工作台只显示当前接收许可对应的词表，拒绝无法核实的回执。 */
+import test from "node:test";
+import assert from "node:assert/strict";
+import { request } from "../src/api.ts";
+import { expectedID, permissions, sourceLabel } from "../src/permissions.ts";
+import { previewBatch, parsePreview } from "../src/ime/preview.ts";
+
+const time = "2026-12-30T08:00:00Z";
+const grant = "G" + "a".repeat(64);
+const head = { identity: "b".repeat(64), revision: 1 };
+const collect = {
+  id: grant,
+  source: "ime",
+  collection: "personal",
+  action: "collect",
+  time,
+  count: 0,
+};
+const rows = [
+  {
+    id: "1".repeat(32),
+    kind: "word",
+    text: "知年",
+    code: "zhi nian",
+    selected: true,
+  },
+];
+
+test("临时词表许可与上传、阅读互斥", () => {
+  const status = permissions({ head, grants: [collect] });
+  assert.equal(sourceLabel(status.grants[0]), "输入法词表");
+  for (const extra of [
+    { action: "store" },
+    { source: "example" },
+    { collection: "vault" },
+    { count: 1 },
+  ]) {
+    assert.throws(() =>
+      permissions({ head, grants: [{ ...collect, ...extra }] }),
+    );
+  }
+});
+
+test("传输前核对许可格式与字节数，许可只经专用头发送", async (t) => {
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (path, init) => {
+    calls.push({ path, init });
+    return Response.json({});
+  });
+  const preview = (grant, rows) =>
+    request(
+      "/api/ime/preview",
+      "test",
+      { grant, rows },
+      AbortSignal.timeout(2000),
+    );
+  await assert.rejects(preview("wrong", rows));
+  await assert.rejects(
+    preview(grant, [{ ...rows[0], text: "字".repeat(350000) }]),
+  );
+  assert.equal(calls.length, 0);
+  await preview(grant, rows);
+  assert.equal(calls[0].init.headers["X-Zhinian-Upload"], grant);
+  assert.deepEqual(JSON.parse(calls[0].init.body), { rows });
+});
+
+test("核对预览归属、行数及可定位的字段错误", () => {
+  const good = {
+    grant,
+    expires: time,
+    errors: [],
+    words: 1,
+    dictionary: "# Rime dictionary\n...\n知年\tzhi nian\t100\n",
+  };
+  assert.deepEqual(parsePreview(good, grant, rows), good);
+  const bad = {
+    ...good,
+    errors: [{ line: 1, field: "code", reason: "syllables" }],
+    dictionary: "",
+    words: 0,
+  };
+  assert.deepEqual(parsePreview(bad, grant, rows), bad);
+  for (const change of [
+    { grant: "G" + "f".repeat(64) },
+    { expires: "bad" },
+    { words: 0 },
+    { dictionary: "" },
+    { words: -1 },
+    { errors: null },
+    { errors: bad.errors },
+  ]) {
+    assert.throws(() => parsePreview({ ...good, ...change }, grant, rows));
+  }
+  for (const change of [
+    { line: 2 },
+    { line: 0 },
+    { field: "path" },
+    { reason: "other" },
+    { line: 1.5 },
+  ]) {
+    assert.throws(() =>
+      parsePreview(
+        { ...bad, errors: [{ ...bad.errors[0], ...change }] },
+        grant,
+        rows,
+      ),
+    );
+  }
+});
+
+test("跨页变化在传输前阻止发出正文，移交后不交付迟到预览", async (t) => {
+  let id = "",
+    sent = 0,
+    allowedAt = Date.now(),
+    expiresAt = Date.now() + 899_000;
+  t.mock.method(globalThis, "fetch", async (path, init) => {
+    if (path === "/api/ime/prepare") {
+      id = await expectedID(JSON.parse(init.body), "G");
+      return Response.json({ id, revision: 2, current: 2, revoked: false });
+    }
+    if (path === "/api/permissions")
+      return Response.json({
+        head: { ...head, revision: 2 },
+        grants: [{ ...collect, id, time: new Date(allowedAt).toISOString() }],
+      });
+    assert.equal(path, "/api/ime/preview");
+    sent++;
+    return Response.json({
+      grant: id,
+      expires: new Date(expiresAt).toISOString(),
+      errors: [],
+      words: 1,
+      dictionary: "# Rime dictionary\n...\n知年\tzhi nian\t100\n",
+    });
+  });
+  for (const calls of [0, 1]) {
+    let checks = 0;
+    await assert.rejects(
+      previewBatch(
+        "test",
+        { head, grants: [] },
+        rows,
+        () => checks++ < calls,
+        AbortSignal.timeout(2000),
+      ),
+      /许可已变化/,
+    );
+    assert.equal(sent, calls);
+  }
+  const submit = () =>
+    previewBatch(
+      "test",
+      { head, grants: [] },
+      rows,
+      () => true,
+      AbortSignal.timeout(2000),
+    );
+  allowedAt = Date.now() - 901_000;
+  await assert.rejects(submit(), /许可已变化/);
+  assert.equal(sent, 1);
+  allowedAt = Date.now();
+  expiresAt = Date.now() - 1;
+  await assert.rejects(submit(), /许可已变化/);
+  assert.equal(sent, 2);
+  expiresAt = allowedAt + 899_000;
+  await submit();
+  assert.equal(sent, 3);
+});
+
+test("词表被拒绝或回执不明时保留草稿，不引导刷新或查任务", async (t) => {
+  let status = 403;
+  t.mock.method(globalThis, "fetch", async () =>
+    Response.json({ error: "upload_busy", detail: "secret" }, { status }),
+  );
+  for (const path of ["/api/ime/prepare", "/api/ime/preview"]) {
+    for (status of [403, 409, 503]) {
+      await assert.rejects(
+        request(
+          path,
+          "test",
+          path.endsWith("preview") ? { grant, rows } : {},
+          AbortSignal.timeout(2000),
+        ),
+        (err) =>
+          /草稿/.test(err.message) &&
+          !/刷新|任务|查回|secret/.test(err.message),
+      );
+    }
+  }
+});

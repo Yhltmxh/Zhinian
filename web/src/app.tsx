@@ -13,6 +13,7 @@ import { Messages } from "./messages/Messages.tsx";
 import { useMessages } from "./messages/useMessages.ts";
 import { reminderBadge } from "./messages/references.ts";
 import { useReminders } from "./settings/useReminders.ts";
+import { Workbench } from "./ime/Workbench.tsx";
 import { Settings } from "./settings/Settings.tsx";
 import { useStop } from "./settings/Stop.tsx";
 
@@ -114,6 +115,7 @@ function Pair({ reason, onPair }: PairProps) {
 const pages = [
   ["sources", "数据源"],
   ["archive", "归档"],
+  ["ime", "词表"],
   ["tasks", "任务"],
   ["messages", "消息中心"],
   ["settings", "设置"],
@@ -168,8 +170,27 @@ interface WorkspaceProps {
 
 function Workspace({ token, expire, stop }: WorkspaceProps) {
   const [page, setPage] = useState(currentPage);
+  const imeDirty = useRef(false);
+  const markDirty = useCallback((dirty: boolean) => {
+    imeDirty.current = dirty;
+  }, []);
   useEffect(() => {
-    const show = () => setPage(currentPage());
+    const show = () => {
+      const next = currentPage();
+      if (next !== "ime" && imeDirty.current) {
+        // 站内导航不会触发 beforeunload，返回或前进也得在卸载草稿前询问。
+        if (
+          !window.confirm(
+            "词表有未保存的内容。离开将丢失本页改动，仍要离开吗？",
+          )
+        ) {
+          history.replaceState(null, "", "#ime");
+          return;
+        }
+        imeDirty.current = false;
+      }
+      setPage(next);
+    };
     window.addEventListener("hashchange", show);
     return () => window.removeEventListener("hashchange", show);
   }, []);
@@ -225,7 +246,9 @@ function Workspace({ token, expire, stop }: WorkspaceProps) {
       </header>
       <LocalDecisions>
         <main className="workspace">
-          {page === "settings" ? (
+          {page === "ime" ? (
+            <Workbench token={token} expire={expire} onDirty={markDirty} />
+          ) : page === "settings" ? (
             <Settings
               token={token}
               expire={expire}

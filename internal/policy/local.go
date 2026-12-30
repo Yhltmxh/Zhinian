@@ -181,6 +181,10 @@ func (c LocalCommand) valid() bool {
 	if c.Action.ends() {
 		return c.Source == "" && c.Collection == "" && len(c.Records) == 0 && c.Grant != ""
 	}
+	// 词表只接收本批手填项，不把该来源加入会话归档的 KnownSource。
+	if c.Source == "ime" {
+		return c.Collection == "personal" && c.Grant == "" && c.Action == Collect && len(c.Records) == 0
+	}
 	if c.Source == "markdown" {
 		return c.Action == Read && c.Grant == "" && (c.Collection == "vault" || c.Collection == "sources") &&
 			len(c.Records) == 1 && versionPattern.MatchString(c.Records[0])

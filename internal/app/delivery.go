@@ -23,6 +23,12 @@ func (a *App) ConfirmDelivery(ctx context.Context, result any) error {
 	// 长期读权只随策略身份或修订变化。临时清单还有到期、签收等独立失效条件。
 	var before policy.Head
 	switch v := result.(type) {
+	case IMEPreview:
+		// 接收后到编码完成之间仍可撤销，过期或已用作保存的预览也不能再次交付。
+		if _, err := a.policy.Selection(v.Grant); err != nil {
+			return permissionError(err)
+		}
+		return ctx.Err()
 	case Preview:
 		if _, err := a.selection(v.ID); err != nil {
 			return err

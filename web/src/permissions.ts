@@ -16,7 +16,7 @@ export interface Grant {
   /** 临时接收、永久保存或本机阅读。 */
   action: "collect" | "store" | "read";
   /** 已识别的数据源。 */
-  source: "example" | "chatgpt" | "markdown";
+  source: "example" | "chatgpt" | "markdown" | "ime";
   /** 限定同源内的集合。 */
   collection: string;
   /** 仍被许可覆盖的版本数。整库许可仅覆盖一个根目录。 */
@@ -74,6 +74,7 @@ export function sourceScope(source: unknown, collection: unknown) {
 
 /** 许可与原话使用同一集合号，方便撤销前对照。 */
 export function sourceLabel(value: Pick<Grant, "source" | "collection">) {
+  if (value.source === "ime") return "输入法词表";
   if (value.source === "markdown")
     return value.collection === "vault"
       ? "主库全部 Markdown"
@@ -95,6 +96,10 @@ function grant(v: unknown): Grant {
     (action === "collect") !== (v.count === 0)
   )
     return invalid();
+  if (source === "ime") {
+    if (collection !== "personal" || action !== "collect") return invalid();
+    return { id, action, source, collection, time, count: v.count };
+  }
   if (source === "markdown") {
     if (
       action !== "read" ||

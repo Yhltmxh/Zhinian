@@ -109,7 +109,9 @@ export function Grants({ token, status, expire, refresh }: GrantsProps) {
                     <p tabIndex={-1} ref={panel}>
                       {g.source === "markdown"
                         ? "依赖此许可的扫描将停止，相关清单与原文会隐藏。磁盘文件和单独授权的归档阅读不受影响。"
-                        : impact[g.action]}
+                        : g.source === "ime"
+                          ? "本批接收和预览将失效。页面上手填的草稿仍保留。"
+                          : impact[g.action]}
                       未完成的备份可能因撤权而停止。
                     </p>
                     <div className="row">

@@ -262,6 +262,7 @@ HTTP 路径统一以 `/api` 开头，下表省略此前缀和会话认证信息�
 | `GET /settings/reminders`、`POST /settings/reminders` | 只返回显示开关 `enabled` 和修订 `revision`。未设置时默认关闭，修订为 0。切换时明确提交 `requestKey, expectedRevision, enabled`，只接受原修订上的改变。最近一次同键同参可查回，冲突后须重查，未知版本或损坏时保留原件并暂停提醒 |
 | `GET /messages` | `app.Messages` 按签收号从当前任务和备份回执汇总。待办 `todos` 包括已暂停归档和需核对现场的备份，其余已结束记录进入普通消息 `updates`。每项只给 `id, kind, event, updated`。分来源标记隔离数和清单不可用，避免把暂时无法核实误报为空 |
 | `GET /permissions` | 设置与归档共用当前策略身份、修订和仍可撤销的接收、保存与阅读许可。单次备份在原任务核对。可选的 `previews` 只列可查回的导出编号，最多两份。作决定须明确提交 `requestKey, expectedIdentity, expectedRevision`，首次修订为 0 |
+| `POST /ime/prepare`、`POST /ime/preview` | 先发接收决定，再用单值头 `X-Zhinian-Upload` 交付一次 `rows` 数组（JSON 对象内，最多 1 MiB、1000 行）。返回行号、错误字段和有效词表预览。词条不随接收决定落盘。此来源和撤销引用不进入手动备份 |
 | `POST /imports/prepare` | 提交临时接收决定与集合号 `collection`，取得一次接收许可。浏览器发文件前复核有效期和修订，跨页通知或失联使在途的旧核对失效。接收端仍独立验权 |
 | `POST /imports/inspect` | 只接收 `application/octet-stream`。用两个单值头 `X-Zhinian-Upload`、`X-Zhinian-Collection` 传许可编号和同一集合号，不传文件名、路径、压缩编码或表单。结构或传输不完整返回 `422`，超限返回 `413` |
 | `POST /imports/preview` | 以 `grant, collection` 核对尚有效的导出清单，不重传。条目只含选择信息，已知版本、同批副本、未知结构、缺少关系、不支持、损坏、跳过文件分别统计 |
@@ -279,7 +280,7 @@ HTTP 路径统一以 `/api` 开头，下表省略此前缀和会话认证信息�
 | `POST /directories/scan` | 以 `kind, id, grant` 手动检查。可选 `selected` 只接受文件版本选择号。按链接选择另交 `via`，含来源选择号 `from` 和原文导航列表中从 1 开始的 `number`。返回相对位置、属性、保护原因和统计。选中文件后才有正文，可带同库链接 `links`。`note` 给选择号，`attachment` 给位置，`missing`、`ambiguous` 均不给目标。阅读版原本对应的归档也可读时才提供 `originalId`。主库笔记可附 `citations`。阅读原话另传 `cite`，只含引用序号 `number` 和该版的阅读许可 `grant`。与 `via` 互斥。重新核对主库文件、资料库挂载和原话许可后，只给选定项附上 `quote` 和 `originalId`，其余项不附正文。来源不可用时只保留笔记自己的标识。一次只进行一轮检查。并发、旧选择返回 `409`，超限 `413`，无法核实目录或保护记录 `503` |
 | `POST /permissions/read`、`POST /permissions/revoke` | 阅读决定另含 `selected` 清单编号，撤销另含 `grant`。返回原决定回执及当前修订 |
 
-上表中带请求体的命令除文件流外只接受 JSON 对象，单条上限 4 KiB，提交归档或阅读清单为 96 KiB，最多 1000 项。选样查询为 192 KiB，入选版本和临时排除的会话各不超过 1000 项。无权返回 `403`，选择失效返回 `410`，决定冲突返回 `409`。错误响应只有原因码。独立的内存预检 `/api/demo` 接受合成数组，见第 5.2 节。
+上表中带请求体的命令除文件流外只接受 JSON 对象，单条上限 4 KiB，词表预览按上表，提交归档或阅读清单为 96 KiB，最多 1000 项。选样查询为 192 KiB，入选版本和临时排除的会话各不超过 1000 项。无权返回 `403`，选择失效返回 `410`，决定冲突返回 `409`。错误响应只有原因码。独立的内存预检 `/api/demo` 接受合成数组，见第 5.2 节。
 
 下表是试提炼路径所需的最小边界。字段由后台解析或重建。前端不能提交一个任意路径、整份新正文或“已获准”布尔值来触发写入。
 

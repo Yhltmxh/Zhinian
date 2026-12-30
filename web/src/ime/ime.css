@@ -1,0 +1,118 @@
+/* 与工作台共享颜色和焦点。长拼音在自己的编辑格换行。 */
+.ime-add,
+.ime-line {
+  display: grid;
+  align-items: end;
+  gap: 12px;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) auto;
+}
+.ime-add {
+  margin: 20px 0 8px;
+}
+.ime-add label {
+  font-weight: 550;
+}
+.ime textarea {
+  display: block;
+  resize: vertical;
+  min-width: 0;
+  width: 100%;
+  padding: 7px 11px;
+  border: 1px solid #c9d6d0;
+  border-radius: 8px;
+  background: #fff;
+  line-height: 1.6;
+  font-weight: 400;
+  field-sizing: content;
+  min-height: 40px;
+  max-height: 12em;
+}
+.ime-add textarea {
+  margin-top: 5px;
+}
+.ime textarea[aria-invalid="true"] {
+  border-color: var(--warn);
+}
+.ime-tools,
+.ime-empty {
+  border-top: 1px solid var(--line);
+  margin-top: 20px;
+  padding-top: 18px;
+}
+.ime-tools input {
+  flex: 1 1 180px;
+}
+.ime-tools button {
+  padding-inline: 10px;
+  font-size: 0.9rem;
+}
+.ime-lines {
+  margin-top: 10px;
+  max-height: 55vh;
+  overflow: auto;
+  padding: 5px;
+  margin-inline: -5px;
+}
+.ime-line {
+  grid-template-columns: 65px minmax(0, 1fr) minmax(0, 1.4fr) auto;
+  align-items: center;
+  padding-block: 8px;
+}
+.ime-line label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+.ime-line input {
+  margin: 0;
+  min-height: 20px;
+  width: 18px;
+  accent-color: var(--accent);
+}
+.ime-line [role="alert"] {
+  grid-column: 2 / -1;
+  margin-top: 0;
+}
+.ime .stats p {
+  font-size: 0.9rem;
+}
+.ime-output pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  tab-size: 4;
+  background: #f5f8f6;
+  padding: 16px;
+  border-radius: 8px;
+  font:
+    0.92rem/1.85 Consolas,
+    monospace;
+}
+@media (max-width: 640px) {
+  .ime-add {
+    grid-template-columns: 1fr;
+  }
+  .ime-line {
+    grid-template-columns: 1fr auto;
+    gap: 8px;
+    border-top: 1px solid var(--line);
+  }
+  .ime-line button {
+    grid-column: 2;
+    grid-row: 1;
+  }
+  .ime-line textarea,
+  .ime-line [role="alert"] {
+    grid-column: 1/-1;
+  }
+  .ime-tools {
+    gap: 7px;
+  }
+  .ime-tools input {
+    width: 100%;
+  }
+  .ime-tools button {
+    flex: 1 1 auto;
+  }
+}
