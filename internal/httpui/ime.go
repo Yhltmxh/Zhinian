@@ -30,6 +30,34 @@ func (s *Server) ime(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch r.URL.Path {
+	case "/api/ime/exports/list":
+		// 核查成品可能为原任务补记暂停，须像提交一样验证同源和严格空命令。
+		if !s.command(w, r, &struct{}{}) {
+			return
+		}
+		p, err := s.App.ListIMEExports(ctx)
+		s.sendReading(w, r, p, err)
+	case "/api/ime/exports/preview":
+		var q app.IMEExportQuery
+		if !s.command(w, r, &q) {
+			return
+		}
+		v, err := s.App.PreviewIMEExport(ctx, q)
+		s.sendReading(w, r, v, err)
+	case "/api/ime/exports":
+		var cmd app.IMEExportCommand
+		if !s.command(w, r, &cmd) {
+			return
+		}
+		j, err := s.App.SubmitIMEExport(ctx, cmd)
+		businessReply(w, 202, j, err)
+	case "/api/ime/exports/cancel":
+		var cmd app.IMEExportCancel
+		if !s.command(w, r, &cmd) {
+			return
+		}
+		j, err := s.App.CancelIMEExport(ctx, cmd)
+		businessReply(w, 200, j, err)
 	case "/api/ime/save":
 		var cmd app.IMESave
 		if !s.command(w, r, &cmd) {

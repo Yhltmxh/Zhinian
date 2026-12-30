@@ -37,6 +37,12 @@ func (s *Server) command(w http.ResponseWriter, r *http.Request, dst any) bool {
 		required = []string{"base"}
 	case *app.IMESave:
 		required = []string{"keep"}
+	case *app.IMEExportQuery, *app.IMEExportCommand:
+		// 空的上次回执和部署基准也要明示，不能因漏传退回首次导出。
+		required = []string{"revision", "output", "target", "last", "mode", "baseline"}
+		if _, ok := dst.(*app.IMEExportCommand); ok {
+			required = append(required, "ticket", "keep")
+		}
 	case *app.IMECompare:
 		required = []string{"revision", "from", "to"}
 	case *app.IMERef:
@@ -60,7 +66,7 @@ func (s *Server) command(w http.ResponseWriter, r *http.Request, dst any) bool {
 		}
 	}
 	switch dst.(type) {
-	case *app.IMEPrepare, *app.IMESave, *app.IMERead, *app.BackupCommand, *app.ReviewBackupCommand, *app.Decision, *app.ImportCommand, *app.ReadCommand, *app.RevokeCommand, *app.UploadCommand, *app.DirectoryCommand, *app.CategoryCommand, *app.RestrictCommand, *app.RemoveRuleCommand, *app.SampleQuery:
+	case *app.IMEPrepare, *app.IMESave, *app.IMERead, *app.IMEExportQuery, *app.IMEExportCommand, *app.BackupCommand, *app.ReviewBackupCommand, *app.Decision, *app.ImportCommand, *app.ReadCommand, *app.RevokeCommand, *app.UploadCommand, *app.DirectoryCommand, *app.CategoryCommand, *app.RestrictCommand, *app.RemoveRuleCommand, *app.SampleQuery:
 		// 修订 0 也必须明确提交，不能把漏传当成同意首次授权。
 		if fields["expectedRevision"] == nil || fields["expectedIdentity"] == nil {
 			fail(w, 400, "invalid")
@@ -157,6 +163,10 @@ func businessReply(w http.ResponseWriter, status int, value any, err error) {
 		fail(w, 409, "backup_busy")
 	case errors.Is(err, app.ErrScanning):
 		fail(w, 409, "scanning")
+	case errors.Is(err, app.ErrIMETarget):
+		fail(w, 409, "ime_target")
+	case errors.Is(err, app.ErrIMEFresh):
+		fail(w, 409, "ime_fresh")
 	case errors.Is(err, app.ErrDirectory):
 		fail(w, 503, "directory_unavailable")
 	case errors.Is(err, app.ErrDirectoryLimit):
