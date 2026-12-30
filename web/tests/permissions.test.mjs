@@ -11,6 +11,24 @@ import { request } from "../src/api.ts";
 
 const id = "G" + "a".repeat(64);
 const head = { identity: "b".repeat(64), revision: 4 };
+
+test("权限状态无法核实时引导用户重查权限，不能误导去刷新任务列表", async (t) => {
+  t.mock.method(globalThis, "fetch", async () =>
+    Response.json({ error: "private-marker" }, { status: 503 }),
+  );
+  for (const path of ["/api/permissions", "/api/permissions/revoke"]) {
+    await assert.rejects(
+      request(
+        path,
+        "test",
+        path.endsWith("/revoke") ? {} : undefined,
+        AbortSignal.timeout(1000),
+      ),
+      { message: "暂时无法核实本机权限。" },
+    );
+  }
+});
+
 const grant = {
   id,
   source: "example",

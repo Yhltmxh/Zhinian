@@ -207,6 +207,11 @@ export async function request(
       throw new RequestError(
         "暂时无法核实备份记录。请检查存储，必要时重启知年核对。",
       );
+    if (
+      res.status === 503 &&
+      (path === "/api/permissions" || path === "/api/permissions/revoke")
+    )
+      throw new RequestError("暂时无法核实本机权限。");
     if (res.status === 409) {
       const detail: unknown = await res.json();
       if (record(detail) && detail.error === "backup_busy")
