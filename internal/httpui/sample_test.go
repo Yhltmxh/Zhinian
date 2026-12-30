@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/Yhltmxh/Zhinian/internal/app"
 )
@@ -82,6 +83,73 @@ func TestPairedSampleAndRestrictions(t *testing.T) {
 		revokeOnCheck(t, s, token, read.ID, 3)
 		if raw := archiveAPI(t, s, token, "archive/samples", query, 403, nil); raw != `{"error":"denied"}` {
 			t.Fatal("撤权后交付本地选样")
+		}
+	})
+}
+
+func TestSampleDeliveryAfterEncoding(t *testing.T) {
+	t.Setenv("LOCALAPPDATA", t.TempDir())
+	dir := t.TempDir()
+	synctest.Test(t, func(t *testing.T) {
+		s, token := taskServer(t, dir)
+		var p app.Preview
+		archiveAPI(t, s, token, "imports/examples", basis(t, s, token, "1"), 200, &p)
+		save := app.ImportCommand{Decision: basis(t, s, token, "2"), PreviewID: p.ID, Selected: []string{p.Options[0].ID}}
+		archiveAPI(t, s, token, "imports", save, 202, nil)
+		worker := make(chan error, 1)
+		go func() { worker <- s.App.Run(t.Context()) }()
+		synctest.Wait()
+		s.App.Stop()
+		if err := <-worker; err != nil {
+			t.Fatal(err)
+		}
+	})
+	synctest.Test(t, func(t *testing.T) {
+		s, token := taskServer(t, dir)
+		var cat app.Catalog
+		archiveAPI(t, s, token, "archive", nil, 200, &cat)
+		if len(cat.Rows) != 1 {
+			t.Fatal("初始记录缺失")
+		}
+		archiveAPI(t, s, token, "permissions/read", app.ReadCommand{Decision: basis(t, s, token, "3"), Selected: []string{cat.Rows[0].ID}}, 200, nil)
+		var p app.Preview
+		archiveAPI(t, s, token, "imports/examples", basis(t, s, token, "4"), 200, &p)
+		save := app.ImportCommand{Decision: basis(t, s, token, "5"), PreviewID: p.ID, Selected: []string{p.Options[1].ID}}
+		archiveAPI(t, s, token, "imports", save, 202, nil)
+		query := sampleBody(t, s, token)
+		var old app.SampleView
+		archiveAPI(t, s, token, "archive/samples", query, 200, &old)
+		if len(old.Items) != 1 || old.Locked != 0 {
+			t.Fatal("签收后基线不符")
+		}
+		// 第三次会话检查位于编码之后。等新任务提交完毕，再允许发送响应。
+		worker := make(chan error, 1)
+		checks := 0
+		s.now = func() time.Time {
+			checks++
+			if checks == 3 {
+				go func() { worker <- s.App.Run(t.Context()) }()
+				synctest.Wait()
+			}
+			return time.Now()
+		}
+		defer func() {
+			s.App.Stop()
+			if checks >= 3 {
+				if err := <-worker; err != nil {
+					t.Fatal(err)
+				}
+			}
+		}()
+		raw := archiveAPI(t, s, token, "archive/samples", query, 409, nil)
+		s.now = time.Now
+		if checks != 3 || raw != `{"error":"conflict"}` {
+			t.Fatal("未在移交时拒绝整份旧清单")
+		}
+		var fresh app.SampleView
+		archiveAPI(t, s, token, "archive/samples", query, 200, &fresh)
+		if fresh.Head != old.Head || fresh.Locked != 1 || len(fresh.Items) != 1 {
+			t.Fatal("新清单未反映归档变化")
 		}
 	})
 }

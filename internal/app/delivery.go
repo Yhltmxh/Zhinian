@@ -31,6 +31,10 @@ func (a *App) ConfirmDelivery(ctx context.Context, result any) error {
 	case ArchiveDetail:
 		before = v.head
 	case SampleView:
+		// 同一会话新增受限项目版本时，权限修订可能没变，整份旧清单仍须重新筛选。
+		if v.source != a.archive || v.importVersion != a.importVersion {
+			return ErrConflict
+		}
 		before = v.Head
 	case Catalog:
 		before = v.head

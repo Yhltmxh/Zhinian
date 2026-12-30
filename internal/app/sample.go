@@ -51,6 +51,9 @@ type SampleView struct {
 	Isolated int `json:"isolated"`
 	// Checked 仅表示用户给出的本地范围摘要与实际版本及步骤一致。
 	Checked bool `json:"checked"`
+	// 只供原实例核对读取期间的归档变化，不随响应交给页面，也不并入可重查的摘要。
+	source        *archive.Archive
+	importVersion uint64
 }
 
 // CategoryCommand 只修改选定会话的本地归属，两个名称均需明确提供。
@@ -96,6 +99,10 @@ func (a *App) Samples(ctx context.Context, q SampleQuery) (SampleView, error) {
 	if status.Head.Identity != q.ExpectedIdentity || status.Head.Revision != q.ExpectedRevision {
 		return SampleView{}, ErrConflict
 	}
+	// 先记下版本再查签收进度。读取期间不占用应用锁，变化由两次交付复核拦截。
+	a.mu.Lock()
+	v := SampleView{source: a.archive, importVersion: a.importVersion}
+	a.mu.Unlock()
 	index, isolated, err := a.archiveIndex(ctx)
 	if err != nil {
 		return SampleView{}, err
@@ -117,7 +124,7 @@ func (a *App) Samples(ctx context.Context, q SampleQuery) (SampleView, error) {
 	if err != nil {
 		return SampleView{}, ErrInvalid
 	}
-	v := SampleView{Isolated: isolated}
+	v.Isolated = isolated
 	for _, r := range status.Restrictions {
 		v.Rules = append(v.Rules, RuleView{ID: r.ID, By: r.Rule.By, Source: r.Rule.Source, Collection: r.Rule.Collection})
 	}

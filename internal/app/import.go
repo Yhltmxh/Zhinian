@@ -234,6 +234,13 @@ func (r jobRecord) saveRequest(b importBatch, index int) archive.SaveRequest {
 	return archive.SaveRequest{Input: *r.Material[index], Grant: b.Grant, Root: b.Root}
 }
 
+// 调用方从核对回执到保存进度一直持有应用锁。核对本身可能补齐映射，后续发布也可能
+// 已留下新版本却未能保存任务进度。必须在第一步就让此前的选样失效。
+func (a *App) confirmImport(ctx context.Context, request archive.SaveRequest) (bool, error) {
+	a.importVersion++
+	return a.archive.Confirmed(ctx, request)
+}
+
 // 取消前只修正已在下游完成的首个待办项，不能顺带执行尚未开始的写入。
 // 单执行循环必须先提交本项进度才会启动下一项，因此最多有一条未回写的成功记录。
 func (a *App) recoverImport(ctx context.Context, r jobRecord, j Job) error {
@@ -245,7 +252,7 @@ func (a *App) recoverImport(ctx context.Context, r jobRecord, j Job) error {
 	if err != nil || i < 0 || r.Material[i] == nil {
 		return ErrIsolated
 	}
-	confirmed, err := a.archive.Confirmed(ctx, r.saveRequest(b, i))
+	confirmed, err := a.confirmImport(ctx, r.saveRequest(b, i))
 	if err != nil {
 		return ErrStorage
 	}
@@ -274,7 +281,7 @@ func (a *App) archiveItem(ctx context.Context, r jobRecord, index int) (Item, er
 		return Item{}, ErrIsolated
 	}
 	request := r.saveRequest(b, index)
-	done, err := a.archive.Confirmed(ctx, request)
+	done, err := a.confirmImport(ctx, request)
 	// 暂存已移走但没有回执时，只能通过有权的 Save 复查目标身份与字节。
 	uncertain := errors.Is(err, archive.ErrPending)
 	if err != nil && !uncertain {

@@ -18,6 +18,54 @@ func sampleQuery(t *testing.T, a *App) SampleQuery {
 	return SampleQuery{ExpectedIdentity: d.ExpectedIdentity, ExpectedRevision: d.ExpectedRevision, Options: distill.Options{Mode: "recommend", Count: 5}}
 }
 
+func TestSampleDeliveryAfterProjectImport(t *testing.T) {
+	t.Setenv("LOCALAPPDATA", t.TempDir())
+	a := openApp(t, t.TempDir())
+	defer closeApp(t, a)
+	defer a.Stop()
+	ctx := t.Context()
+	limited := sampleImport(t, a, strings.Replace(exported, "e1", "e2", 1), "123", 1)
+	allowed := sampleImport(t, a, strings.Replace(exported, `"project_id":"p"`, `"project_id":"q"`, 1), "456", 1)
+	if _, err := a.Restrict(ctx, RestrictCommand{Decision: decide(t, a, "7"), ID: limited, By: "project"}); err != nil {
+		t.Fatal(err)
+	}
+	// 先签收新版本，再选样。后台随后完成同一会话的受限项目版，不会再改权限修订。
+	p, err := a.InspectUpload(ctx, uploadTicket(t, a, "8", 1), strings.NewReader("["+exported+"]"))
+	if err != nil || len(p.Options) != 1 {
+		t.Fatal("重导预检失败", err)
+	}
+	j := admit(t, a, selectionCommand(t, a, p, "9", 0))
+	q := sampleQuery(t, a)
+	v, err := a.Samples(ctx, q)
+	if err != nil || len(v.Items) != 1 || v.Items[0].ID != allowed {
+		t.Fatal("只应选中原先的可读版本", err)
+	}
+	manual := q
+	manual.Mode, manual.Selected, manual.Check = "manual", []distill.Pick{v.Items[0].Pick}, v.Digest
+	checked, err := a.Samples(ctx, manual)
+	if err != nil || !checked.Checked || a.ConfirmDelivery(ctx, checked) != nil {
+		t.Fatal("签收后未运行时应可复核", err)
+	}
+	encoded, err := json.Marshal(checked)
+	var copied SampleView
+	if err != nil || json.Unmarshal(encoded, &copied) != nil || a.ConfirmDelivery(ctx, copied) == nil {
+		t.Fatal("页面副本不能代替后台原始结果")
+	}
+	runOneJob(t, a, j)
+	for _, old := range []SampleView{v, checked} {
+		if err := a.ConfirmDelivery(ctx, old); !errors.Is(err, ErrConflict) {
+			t.Error("仍交付已过时的选样", err)
+		}
+	}
+	fresh, err := a.Samples(ctx, q)
+	if err != nil || fresh.Head != v.Head || len(fresh.Items) != 0 || fresh.Locked != 1 || a.ConfirmDelivery(ctx, fresh) != nil {
+		t.Fatal("同一权限下未按新版本重新筛选", err)
+	}
+	if _, err := a.Samples(ctx, manual); !errors.Is(err, ErrInvalid) {
+		t.Fatal("仍可按原摘要选中受限会话", err)
+	}
+}
+
 func TestLocalSampleNeedsCurrentReadAndExactDigest(t *testing.T) {
 	t.Setenv("LOCALAPPDATA", t.TempDir())
 	a := openApp(t, t.TempDir())

@@ -45,6 +45,8 @@ type App struct {
 	mu       sync.Mutex
 	worker   context.CancelFunc
 	scan     context.CancelFunc
+	// importVersion 只在本实例内比较。持有 mu 时登记可能改变归档历史的交接。
+	importVersion uint64
 	// 只调度本进程签收的一次备份。重启按原回执核对，不自动重新复制。
 	backup string
 	// 备份区无法盘点或进度不明时停用该入口，其他已签收任务仍可执行。
