@@ -76,3 +76,26 @@ export function messages(input: unknown) {
 
 /** 仅含通过核对的待办、普通消息和两类来源各自的异常提示。 */
 export type MessageList = ReturnType<typeof messages>;
+
+/** 任何一种来源有缺失，清单和工作台计数都只能说明已核实的部分。 */
+export function partialMessages(data: MessageList) {
+  return (
+    data.jobsUnavailable ||
+    data.backupsUnavailable ||
+    data.isolatedJobs > 0 ||
+    data.isolatedBackups > 0
+  );
+}
+
+/** 汇总仍需用户处理的记录。缺失来源时只说明已核实的数量，普通消息不触发提醒。 */
+export function reminderBadge(data: MessageList | null) {
+  if (!data?.todos.length) return null;
+  const total = data.todos.length;
+  const partial = partialMessages(data);
+  return {
+    text: total > 99 ? "99+" : String(total) + (partial ? "+" : ""),
+    label: partial
+      ? "已核实 " + total + " 条待办，部分记录暂时不可用"
+      : total + " 条待办",
+  };
+}

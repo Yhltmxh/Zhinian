@@ -307,6 +307,9 @@ small {
 }
 .topbar a {
   display: grid;
+  grid-auto-flow: column;
+  align-items: center;
+  gap: 5px;
   place-content: center;
   color: var(--muted);
   text-decoration: none;
@@ -321,6 +324,19 @@ small {
 .topbar a[aria-current] {
   border-color: var(--accent);
   color: var(--accent);
+}
+.todo-count {
+  display: inline-grid;
+  place-items: center;
+  min-width: 20px;
+  height: 20px;
+  border-radius: 10px;
+  padding: 0 5px;
+  color: #fff;
+  background: var(--accent);
+  font-size: 0.78rem;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
 }
 .trial label {
   display: flex;
@@ -749,18 +765,67 @@ small {
 }
 .settings-grid {
   display: grid;
-  grid-template-columns: minmax(238px, 1fr) minmax(0, 2fr);
+  grid-template-columns: minmax(0, 1fr);
   gap: 16px;
   align-items: start;
 }
 .settings-grid .panel {
   margin: 0;
 }
+.settings-local {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+.reminder-settings > small {
+  display: flex;
+  align-items: center;
+  min-height: 55px;
+}
+.reminder-settings p {
+  margin-top: 10px;
+}
+.reminder-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 12px 5px 7px;
+  margin-top: 12px;
+}
+.reminder-switch span {
+  position: relative;
+  display: block;
+  height: 22px;
+  width: 40px;
+  border-radius: 20px;
+  background: var(--muted);
+}
+.reminder-switch span::after {
+  content: "";
+  position: absolute;
+  inset: 3px auto auto 3px;
+  height: 16px;
+  width: 16px;
+  border-radius: 50%;
+  background: white;
+}
+.reminder-switch[aria-checked="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--soft);
+}
+.reminder-switch[aria-checked="true"] span {
+  background: var(--accent);
+}
+.reminder-switch[aria-checked="true"] span::after {
+  left: 21px;
+}
 .local-status .tag {
   display: inline-block;
-  margin-block: 16px 10px;
+  margin-block: 18px 16px;
 }
-.local-status a {
+.settings-local a {
   display: inline-block;
   margin-top: 14px;
   color: var(--accent);
@@ -770,7 +835,8 @@ small {
   margin-top: 16px;
   font-size: 0.93rem;
 }
-.runtime-stop {
+.runtime-stop,
+.reminder-settings > small {
   border-top: 1px solid var(--line);
   margin-top: 20px;
   padding-top: 16px;
@@ -779,7 +845,7 @@ small {
   margin: 0;
 }
 @media (max-width: 760px) {
-  .settings-grid {
+  .settings-local {
     grid-template-columns: minmax(0, 1fr);
   }
 }

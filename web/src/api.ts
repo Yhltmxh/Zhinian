@@ -205,6 +205,8 @@ export async function request(
       );
     if (path === "/api/messages" && res.status === 503)
       throw new RequestError("暂时无法核实消息。");
+    if (path === "/api/settings/reminders" && res.status === 503)
+      throw new RequestError("暂时无法核实提醒设置。");
     if (path === "/api/backups" && res.status === 503)
       throw new RequestError(
         "暂时无法核实备份记录。请检查存储，必要时重启知年核对。",
@@ -215,6 +217,8 @@ export async function request(
     )
       throw new RequestError("暂时无法核实本机权限。");
     if (res.status === 409) {
+      if (path === "/api/settings/reminders")
+        throw new Rejected("提醒设置已变化，请核对最新状态后再决定。");
       const detail: unknown = await res.json();
       if (record(detail) && detail.error === "backup_busy")
         throw new Rejected("正在备份，请稍后再试。可在任务页查看进度。");

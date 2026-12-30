@@ -1,7 +1,7 @@
 /** 按原进度区分需要用户处理的待办和普通结果，任何入口都只定位原记录。 */
 import { useEffect, useRef } from "react";
-import type { MessageRef } from "./references.ts";
-import { useMessages } from "./useMessages.ts";
+import { partialMessages, type MessageRef } from "./references.ts";
+import type { useMessages } from "./useMessages.ts";
 
 const kinds = { demo: "合成预检", import: "会话归档", backup: "本地备份" };
 const results = {
@@ -20,10 +20,8 @@ const date = new Intl.DateTimeFormat("zh-CN", {
 
 /** 只使用本次配对取得的任务和备份引用。 */
 interface MessagesProps {
-  /** 当前工作台短会话，不写入导航记录。 */
-  token: string;
-  /** 会话过期后移除当前工作台。 */
-  expire: () => void;
+  /** 与工作台待办数共用同一份查询结果。关闭提醒不影响本页查询。 */
+  inbox: ReturnType<typeof useMessages>;
   /** 只请求定位，原任务页负责读取现有进度与判断后续操作。 */
   open: (item: MessageRef) => void;
 }
@@ -46,18 +44,13 @@ function hint(item: MessageRef) {
 }
 
 /** 消息正文由固定结果码生成。清单不完整时明确说明已核实的范围。 */
-export function Messages({ token, expire, open }: MessagesProps) {
-  const { data, error, refresh } = useMessages(token, expire);
+export function Messages({ inbox, open }: MessagesProps) {
+  const { data, error, refresh } = inbox;
   const title = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
     title.current?.focus();
   }, []);
-  const partial =
-    data &&
-    (data.jobsUnavailable ||
-      data.backupsUnavailable ||
-      data.isolatedJobs > 0 ||
-      data.isolatedBackups > 0);
+  const partial = data && partialMessages(data);
 
   function group(label: string, items: MessageRef[]) {
     return (

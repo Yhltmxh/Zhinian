@@ -10,6 +10,9 @@ import { Archive } from "./archive/Archive.tsx";
 import type { BackupCommand } from "./tasks/backups.ts";
 import { Tasks } from "./tasks/Tasks.tsx";
 import { Messages } from "./messages/Messages.tsx";
+import { useMessages } from "./messages/useMessages.ts";
+import { reminderBadge } from "./messages/references.ts";
+import { useReminders } from "./settings/useReminders.ts";
 import { Settings } from "./settings/Settings.tsx";
 import { useStop } from "./settings/Stop.tsx";
 
@@ -123,40 +126,22 @@ function currentPage() {
 }
 
 function App() {
-  const [page, setPage] = useState(currentPage);
-  useEffect(() => {
-    const show = () => setPage(currentPage());
-    window.addEventListener("hashchange", show);
-    return () => window.removeEventListener("hashchange", show);
-  }, []);
   const [token, setToken] = useState("");
-  // 只在本次配对内保留待核对的签收决定。切页丢弃临时标题和原文，不自动重放。
-  const [backup, setBackup] = useState<BackupCommand | null>(null);
-  const [saving, setSaving] = useState<SaveCommand | null>(null);
   const [reason, setReason] = useState("");
   const expire = useCallback(() => {
     setReason("本次配对已过期，请获取新配对码。");
-    setBackup(null);
-    setSaving(null);
     setToken("");
   }, []);
   const { stop, notice } = useStop(token, expire);
   // 从浏览器返回缓存还原时也不能展示曾经配对的内容。
   useEffect(() => {
     const clear = () => {
-      setBackup(null);
-      setSaving(null);
       setToken("");
       setReason("请重新配对后查看。");
     };
     window.addEventListener("pagehide", clear);
     return () => window.removeEventListener("pagehide", clear);
   }, []);
-  // 只把不透明的任务号放入当前导航记录。刷新或返回均须等配对后再读。
-  function openTask(id: string) {
-    history.pushState({ task: id }, "", "#tasks");
-    setPage("tasks");
-  }
   if (notice)
     return (
       <main className="welcome">
@@ -168,6 +153,42 @@ function App() {
       </main>
     );
   if (!token) return <Pair reason={reason} onPair={setToken} />;
+  return <Workspace token={token} expire={expire} stop={stop} />;
+}
+
+/** 只有当前配对有效时才挂载工作台。退出时一起销毁在途查询、签收选择和提醒。 */
+interface WorkspaceProps {
+  /** 配对取得的本机会话，不进入导航记录。 */
+  token: string;
+  /** 收到过期响应时卸载整个工作台。 */
+  expire: () => void;
+  /** 外壳在停服等待期间也能接收最终回执。 */
+  stop: () => void;
+}
+
+function Workspace({ token, expire, stop }: WorkspaceProps) {
+  const [page, setPage] = useState(currentPage);
+  useEffect(() => {
+    const show = () => setPage(currentPage());
+    window.addEventListener("hashchange", show);
+    return () => window.removeEventListener("hashchange", show);
+  }, []);
+  // 本次配对内保留待核对的签收决定。切页丢弃临时标题和原文，不自动重放。
+  const [backup, setBackup] = useState<BackupCommand | null>(null);
+  const [saving, setSaving] = useState<SaveCommand | null>(null);
+  const reminders = useReminders(token, expire);
+  const enabled = reminders.data?.enabled === true;
+  const inbox = useMessages(
+    token,
+    expire,
+    page === "messages" ? "center" : enabled ? "badge" : "off",
+  );
+  const badge = enabled ? reminderBadge(inbox.data) : null;
+  // 只把不透明的任务号放入当前导航记录。刷新或返回均须等配对后再读。
+  function openTask(id: string) {
+    history.pushState({ task: id }, "", "#tasks");
+    setPage("tasks");
+  }
   return (
     <>
       <header className="topbar">
@@ -179,8 +200,23 @@ function App() {
                 key={id}
                 href={"#" + id}
                 aria-current={page === id ? "page" : undefined}
+                aria-label={id === "messages" ? label : undefined}
+                aria-describedby={
+                  id === "messages" && badge ? "todo-count" : undefined
+                }
               >
                 {label}
+                {id === "messages" && badge && (
+                  <span
+                    className="todo-count"
+                    id="todo-count"
+                    role="status"
+                    title={badge.label}
+                    aria-label={badge.label}
+                  >
+                    {badge.text}
+                  </span>
+                )}
               </a>
             ))}
           </nav>
@@ -190,11 +226,15 @@ function App() {
       <LocalDecisions>
         <main className="workspace">
           {page === "settings" ? (
-            <Settings token={token} expire={expire} stop={stop} />
-          ) : page === "messages" ? (
-            <Messages
+            <Settings
               token={token}
               expire={expire}
+              stop={stop}
+              reminders={reminders}
+            />
+          ) : page === "messages" ? (
+            <Messages
+              inbox={inbox}
               open={(item) => {
                 if (item.kind !== "backup") return openTask(item.id);
                 history.pushState({ backup: item.id }, "", "#tasks");

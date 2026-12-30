@@ -8,6 +8,10 @@ import { chromium } from "playwright";
 import { checkMessageFocus } from "./message-focus-e2e.mjs";
 import { checkBackupReview } from "./backup-review-e2e.mjs";
 import {
+  checkReminderSettings,
+  checkReminderRestart,
+} from "./reminders-e2e.mjs";
+import {
   checkEmptyMessages,
   checkMessageTargets,
   checkBackupMessage,
@@ -1744,10 +1748,12 @@ try {
   const uncertain = await another();
   await checkStop(uncertain, "before");
   await uncertain.close();
-  stage = "显式停服只中断后台，不取消任务";
+  stage = "两页提醒开关、丢回执和旧修订保护";
   const watching = await another();
   const control = await another();
   await control.setViewportSize({ width: 320, height: 720 });
+  await checkReminderSettings(watching, control);
+  stage = "显式停服只中断后台，不取消任务";
   const submitsBefore = submitted;
   await start(control).click();
   await stateOf(control, "进行中").waitFor();
@@ -1783,6 +1789,9 @@ try {
   assert.equal(submitted, submitsBefore + 1);
   stage = "重启后从普通消息定位原备份成品";
   await checkBackupMessage(resumed, backupId);
+  stage = "重启后保留提醒，关闭提醒仍能查看待办";
+  await checkReminderRestart(resumed);
+  console.log("提醒开关、跨页旧决定拒绝、丢回执、重启沿用和关闭后查看通过");
   console.log("消息中心空清单、部分不可用、断线、定位、过期和重启核对通过");
   stage = "已接受停服但回执丢失，页面不重发也不宣称成功";
   await checkStop(resumed, "after");

@@ -3,6 +3,8 @@ import { useEffect, useRef, useState } from "react";
 import { Grants } from "../Grants.tsx";
 import { usePermissions } from "../usePermissions.ts";
 import { StopControl } from "./Stop.tsx";
+import { ReminderControl } from "./ReminderControl.tsx";
+import type { Reminders } from "./useReminders.ts";
 
 /** 工作台持有配对状态，设置页只在该会话内查询或撤销许可。 */
 interface SettingsProps {
@@ -12,10 +14,12 @@ interface SettingsProps {
   expire: () => void;
   /** 用户二次确认后由工作台等待停服回执。 */
   stop: () => void;
+  /** 只控制工作台内待办计数，不影响授权清单。 */
+  reminders: Reminders;
 }
 
 /** 仅在权限查询成功时显示运行状态。断线、刷新或改权时一并撤下清单和待确认的撤权操作。 */
-export function Settings({ token, expire, stop }: SettingsProps) {
+export function Settings({ token, expire, stop, reminders }: SettingsProps) {
   const { status, error, refresh, changed } = usePermissions(token, expire);
   const [notice, setNotice] = useState("");
   const title = useRef<HTMLHeadingElement>(null);
@@ -36,12 +40,13 @@ export function Settings({ token, expire, stop }: SettingsProps) {
           <h1 ref={title} tabIndex={-1}>
             设置与权限
           </h1>
-          <p>查看本机后台，管理已授予的许可。</p>
+          <p>查看后台状态，管理提醒和权限。</p>
         </div>
         <button
           onClick={() => {
             setNotice("");
             refresh();
+            reminders.refresh();
           }}
         >
           刷新设置
@@ -53,21 +58,24 @@ export function Settings({ token, expire, stop }: SettingsProps) {
         </p>
       )}
       <div className="settings-grid">
-        <section className="panel local-status" aria-label="本机后台">
-          <h2>本机后台</h2>
-          {status ? (
-            <>
-              <span className="tag">后台运行中</span>
-              <p>关闭网页后，已签收的任务会继续。重新打开时需要配对。</p>
-              <a href="#tasks">查看后台任务</a>
-            </>
-          ) : error ? (
-            <p role="alert">{error} 请检查启动窗口，再刷新设置。</p>
-          ) : (
-            <p role="status">正在核对后台状态…</p>
-          )}
-          <StopControl stop={stop} />
-        </section>
+        <div className="settings-local">
+          <section className="panel local-status" aria-label="本机后台">
+            <h2>本机后台</h2>
+            {status ? (
+              <>
+                <span className="tag">后台运行中</span>
+                <p>关闭网页后，已签收的任务会继续。重新打开时需要配对。</p>
+                <a href="#tasks">查看后台任务</a>
+              </>
+            ) : error ? (
+              <p role="alert">{error} 请检查启动窗口，再刷新设置。</p>
+            ) : (
+              <p role="status">正在核对后台状态…</p>
+            )}
+            <StopControl stop={stop} />
+          </section>
+          <ReminderControl state={reminders} />
+        </div>
         {status && (
           <Grants
             key={status.head.identity + "-" + status.head.revision}
