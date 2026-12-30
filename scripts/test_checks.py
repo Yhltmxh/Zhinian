@@ -8,7 +8,7 @@ from contextlib import redirect_stderr
 from pathlib import Path
 from unittest.mock import patch
 
-from check import check_product_scope, lint_source, read_source, run_tests
+from check import check_product_scope, check_sources, lint_source, read_source, run_tests
 from lint_docs import ARCHITECTURE, COMMENTS, ENTRY, GUIDE, PLAN, RULES, validate
 
 
@@ -28,6 +28,26 @@ class EntryTests(unittest.TestCase):
                     lint_source(Path("test.md"), f"示例\n{marker}\n")
                 self.assertIn("test.md:2", str(error.exception))
                 self.assertNotIn(marker, str(error.exception))
+
+    def test_fixture_checks_do_not_treat_notes_as_repository_docs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            guide = root / "README.md"
+            guide.write_text("工程指南\n", encoding="utf-8")
+            folder = root / "internal/app/testdata/vault/合成"
+            folder.mkdir(parents=True)
+            for suffix in (".md", ".txt", ".json"):
+                with self.subTest(suffix=suffix):
+                    path = folder / ("样本" + suffix)
+                    path.write_text("sk-" + "x" * 32 + "\n", encoding="utf-8")
+                    with self.assertRaisesRegex(ValueError, "凭据"):
+                        check_sources(root)
+                    path.write_bytes(b"bad \n")
+                    with self.assertRaisesRegex(ValueError, "行尾"):
+                        check_sources(root)
+                    path.write_text("合成样本\n", encoding="utf-8")
+                    self.assertEqual(check_sources(root), {Path("README.md"): "工程指南\n"})
+                    path.unlink()
 
     def test_invalid_text(self):
         with tempfile.TemporaryDirectory() as directory:

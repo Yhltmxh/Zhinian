@@ -15,8 +15,10 @@ TOKEN = re.compile(
     r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----|\b(?:sk-|gh[pousr]_|github_pat_)[\w-]{24,}",
     re.ASCII,
 )
-FILES = ("*.md", "docs/**/*.md", "scripts/**/*.py", ".github/workflows/*.yml", ".github/workflows/*.yaml",
-         "go.mod", "*.go", "cmd/**/*.go", "internal/**/*.go", "scripts/**/*.go", "internal/**/testdata/*.json",
+FILES = ("*.md", "docs/**/*.md", ".gitattributes", ".gitignore", "scripts/**/*.py",
+         ".github/workflows/*.yml", ".github/workflows/*.yaml",
+         "go.mod", "go.sum", "*.go", "cmd/**/*.go", "internal/**/*.go", "scripts/**/*.go",
+         "internal/**/testdata/**/*.json", "internal/**/testdata/**/*.md", "internal/**/testdata/**/*.txt",
          ".node-version", "web/*.json", "web/*.mjs", "web/*.html", "web/src/**/*.tsx", "web/src/**/*.ts",
          "web/src/**/*.css", "web/tests/**/*.mjs")
 
@@ -74,18 +76,25 @@ def run_tests(suite):
         raise ValueError("自测失败")
 
 
+def check_sources(root):
+    """检查仓库文本，只将工程文档交给结构和链接检查。"""
+    documents = {}
+    for pattern in FILES:
+        for path in sorted(root.glob(pattern)):
+            name = path.relative_to(root)
+            text = read_source(path)
+            lint_source(name, text)
+            if name.suffix == ".md" and (name.parent == Path(".") or name.parts[0] == "docs"):
+                documents[name] = text
+    return documents
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("quick", "ci", "full"))
     mode = parser.parse_args().mode
     os.chdir(Path(__file__).resolve().parents[1])
-    documents = {}
-    for pattern in FILES:
-        for path in sorted(Path(".").glob(pattern)):
-            text = read_source(path)
-            lint_source(path, text)
-            if path.suffix == ".md":
-                documents[path] = text
+    documents = check_sources(Path("."))
     print(validate(documents), flush=True)
     for path, (target, _) in LIMITS.items():
         if len(documents[path]) > target:
@@ -102,7 +111,7 @@ def main():
         result = subprocess.run([sys.executable, "-B", "-O", __file__, "ci"])
         if result.returncode:
             sys.exit(result.returncode)
-    print(f"{mode} 通过。覆盖范围见 checks.md，未验证 Windows 实机。")
+    print(f"{mode} 通过。覆盖范围见 checks.md。干净 Windows 环境和阶段验收另验。")
 
 
 if __name__ == "__main__":

@@ -18,7 +18,7 @@
 
 `full` 需要与锁文件配套的无头 Chromium。首次或升级 Playwright 后在 `web/` 执行 `npm exec -- playwright install --only-shell chromium`。测试启动独立临时目录中的本机进程，不借用用户浏览器配置，拒绝页面外连。
 
-格式和凭据检查覆盖根目录和 `docs/` 的 Markdown、`scripts/` 的 Python、Go 源码与合成样本、Web 源码与清单及 `.github/workflows/` 的 YAML。检查对象须是普通文件，避免经符号链接读入个人资料。核对 UTF-8、末尾换行、行尾空白，保留 Markdown 双空格换行。凭据仅查私钥头和部分长令牌前缀，命中只报位置。提交前仍要核新增文件、个人资料、本地配置和凭据。YAML 文本检查不验证 Actions 语法。
+格式和凭据检查覆盖根目录和 `docs/` 的 Markdown、`.gitattributes`、`.gitignore`、`scripts/` 的 Python、Go 源码与模块文件、Web 源码与清单及 `.github/workflows/` 的 YAML。`internal` 的 `testdata` 中也递归检查 JSON、Markdown 和 TXT，示例笔记不按工程文档检查链接。检查对象须是普通文件，避免经符号链接读入个人资料。核对 UTF-8、末尾换行、行尾空白，保留 Markdown 双空格换行。凭据仅查私钥头和部分长令牌前缀，命中只报位置。提交前仍要核新增文件、个人资料、本地配置和凭据。YAML 文本检查不验证 Actions 语法。
 
 检查失败返回非零。先查首个诊断，修正后用同一命令复跑。零用例、跳过和预期失败均不算自测通过。既有问题单列，新警告说明原因和影响。禁止删除或弱化用例、降阈值、隐藏退出码，或用 `continue-on-error`、改触发条件绕过失败。例外按[工程规范](standards.md)处理。
 
