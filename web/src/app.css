@@ -726,6 +726,14 @@ small {
   margin-top: 16px;
   font-size: 0.93rem;
 }
+.runtime-stop {
+  border-top: 1px solid var(--line);
+  margin-top: 20px;
+  padding-top: 16px;
+}
+.runtime-stop .confirm-revoke {
+  margin: 0;
+}
 @media (max-width: 760px) {
   .settings-grid {
     grid-template-columns: minmax(0, 1fr);
@@ -749,7 +757,8 @@ small {
   min-height: 34px;
   font-size: 0.9rem;
 }
-.grants .stop {
+.grants .stop,
+.runtime-stop .stop {
   color: var(--warn);
 }
 .confirm-revoke {

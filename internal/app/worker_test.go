@@ -35,6 +35,29 @@ func jobNow(t *testing.T, a *App, id, state string) Job {
 	return j
 }
 
+// 复用备份边界测试的检查点。只在实际取得提交锁后让会话到期，锁外预查不能替代它。
+func TestStopDeadlineAtCommit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := openApp(t, t.TempDir())
+		defer closeApp(t, a)
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		request := backupStopPoint{ctx, func() {
+			if a.mu.TryLock() {
+				a.mu.Unlock()
+				return
+			}
+			<-ctx.Done()
+		}}
+		if err := a.RequestStop(request); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatal("提交锁内未复核请求期限")
+		}
+		if _, err := a.Submit(t.Context(), DemoCommand{RequestKey: demoKey}); err != nil {
+			t.Fatal("请求失效却停服")
+		}
+	})
+}
+
 func TestRequestLifetimeAndOneWorker(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		a := openApp(t, t.TempDir())

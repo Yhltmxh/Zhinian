@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Grants } from "../Grants.tsx";
 import { usePermissions } from "../usePermissions.ts";
+import { StopControl } from "./Stop.tsx";
 
 /** 工作台持有配对状态，设置页只在该会话内查询或撤销许可。 */
 interface SettingsProps {
@@ -9,10 +10,12 @@ interface SettingsProps {
   token: string;
   /** 会话过期时交还工作台清除私有展示。 */
   expire: () => void;
+  /** 用户二次确认后由工作台等待停服回执。 */
+  stop: () => void;
 }
 
-/** 仅在权限查询成功时显示运行状态。断线、刷新或改权时一并撤下清单和待确认操作。 */
-export function Settings({ token, expire }: SettingsProps) {
+/** 仅在权限查询成功时显示运行状态。断线、刷新或改权时一并撤下清单和待确认的撤权操作。 */
+export function Settings({ token, expire, stop }: SettingsProps) {
   const { status, error, refresh, changed } = usePermissions(token, expire);
   const [notice, setNotice] = useState("");
   const title = useRef<HTMLHeadingElement>(null);
@@ -63,6 +66,7 @@ export function Settings({ token, expire }: SettingsProps) {
           ) : (
             <p role="status">正在核对后台状态…</p>
           )}
+          <StopControl stop={stop} />
         </section>
         {status && (
           <Grants

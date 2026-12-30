@@ -151,3 +151,60 @@ export async function expireSettings(page) {
   await page.getByLabel("配对码", { exact: true }).waitFor();
   assert.equal(await permissions(page).count(), 0);
 }
+
+/** 停服须二次确认。验证键盘返回、重复点击和丢失回执，实际退出交给启动者核对。 */
+export async function checkStop(page, lost = "") {
+  await settings(page).click();
+  const panel = page.getByRole("region", { name: "本机后台" });
+  const stop = panel.getByRole("button", { name: "停止本机后台", exact: true });
+  const confirm = panel.getByRole("button", {
+    name: "确认停止后台",
+    exact: true,
+  });
+  const sent = [];
+  const record = (r) => {
+    if (r.url().endsWith("/api/runtime/stop")) sent.push(r.method());
+  };
+  page.on("request", record);
+  await stop.click();
+  await confirm.waitFor();
+  assert.match(await panel.innerText(), /所有页面.*重启.*备份/s);
+  assert.ok(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  );
+  await page.keyboard.press("Escape");
+  await stop.and(page.locator(":focus")).waitFor();
+  assert.equal(await confirm.count(), 0);
+  assert.deepEqual(sent, []);
+  let accepted = false;
+  if (lost) {
+    await page.route("**/api/runtime/stop", async (route) => {
+      if (lost === "after") {
+        // 后台已经接单，只有页面收不到回执。
+        const response = await route.fetch();
+        accepted =
+          response.status() === 202 &&
+          (await response.json()).stopping === true;
+      }
+      await route.abort();
+    });
+  }
+  await stop.click();
+  await confirm.evaluate((b) => {
+    b.click();
+    b.click();
+  });
+  await page
+    .getByRole("heading", {
+      name: lost ? "未能确认停止结果" : "后台正在停止",
+    })
+    .waitFor();
+  assert.equal(await page.getByRole("navigation").count(), 0);
+  assert.equal(await permissions(page).count(), 0);
+  assert.equal(await page.getByLabel("配对码", { exact: true }).count(), 0);
+  assert.deepEqual(sent, ["POST"]);
+  assert.equal(accepted, lost === "after");
+  page.off("request", record);
+}

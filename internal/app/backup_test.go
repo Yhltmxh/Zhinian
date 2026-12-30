@@ -38,6 +38,46 @@ func checkBackupNow(t *testing.T, a *App, id, state string) BackupJob {
 	return BackupJob{}
 }
 
+func TestStopResumesTrialButNotQueuedBackup(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		data, vault, target := t.TempDir(), t.TempDir(), t.TempDir()
+		slow, backup := func() (Job, BackupJob) {
+			a := openBackupApp(t, data, vault, target)
+			defer closeApp(t, a)
+			finish := runWorker(t, a)
+			defer finish()
+			slow := submitDemo(t, a, demoKey, true)
+			jobNow(t, a, slow.ID, "running")
+			queued := backupOnce(t, a, chooseBackup(t, a, "1", "2"))
+			checkBackupNow(t, a, queued.ID, "queued")
+			if err := a.RequestStop(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			return slow, queued
+		}()
+		var revision uint64
+		for range 2 {
+			func() {
+				a := openBackupApp(t, data, vault, target)
+				defer closeApp(t, a)
+				finish := runWorker(t, a)
+				defer finish()
+				// 虚拟时间越过三个慢速项和下一轮后台扫描。
+				time.Sleep(25 * time.Second)
+				jobNow(t, a, slow.ID, "completed")
+				j := checkBackupNow(t, a, backup.ID, "failed")
+				if j.Reason != "interrupted" || j.Grant != "" || (revision != 0 && revision != j.Revision) {
+					t.Fatal("中断后的备份回执或单次许可有误")
+				}
+				revision = j.Revision
+				if files, err := os.ReadDir(target); err != nil || len(files) != 0 {
+					t.Fatal("重启后重新复制了手动备份")
+				}
+			}()
+		}
+	})
+}
+
 func TestManualBackupWorkerRunsBetweenItems(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		data, vault, target := t.TempDir(), t.TempDir(), t.TempDir()

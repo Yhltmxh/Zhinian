@@ -10,6 +10,7 @@ import { Archive } from "./archive/Archive.tsx";
 import type { BackupCommand } from "./tasks/backups.ts";
 import { Tasks } from "./tasks/Tasks.tsx";
 import { Settings } from "./settings/Settings.tsx";
+import { useStop } from "./settings/Stop.tsx";
 
 function Brand() {
   return (
@@ -137,6 +138,7 @@ function App() {
     setSaving(null);
     setToken("");
   }, []);
+  const { stop, notice } = useStop(token, expire);
   // 从浏览器返回缓存还原时也不能展示曾经配对的内容。
   useEffect(() => {
     const clear = () => {
@@ -153,6 +155,16 @@ function App() {
     history.pushState({ task: id }, "", "#tasks");
     setPage("tasks");
   }
+  if (notice)
+    return (
+      <main className="welcome">
+        <section className="pairing" role="status">
+          <Brand />
+          <h1>{notice[0]}</h1>
+          <p>{notice[1]}</p>
+        </section>
+      </main>
+    );
   if (!token) return <Pair reason={reason} onPair={setToken} />;
   return (
     <>
@@ -176,7 +188,7 @@ function App() {
       <LocalDecisions>
         <main className="workspace">
           {page === "settings" ? (
-            <Settings token={token} expire={expire} />
+            <Settings token={token} expire={expire} stop={stop} />
           ) : page === "tasks" ? (
             <Tasks
               token={token}

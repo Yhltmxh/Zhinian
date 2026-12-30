@@ -2,6 +2,7 @@
 package httpui
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/json/v2"
 	"errors"
@@ -274,6 +275,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fail(w, 401, "session_expired")
 		return
 	}
+	if r.Method == "POST" && r.URL.Path == "/api/runtime/stop" {
+		s.stop(w, r)
+		return
+	}
 	if r.URL.Path == "/api/jobs" || strings.HasPrefix(r.URL.Path, "/api/jobs/") {
 		s.jobs(w, r)
 		return
@@ -299,4 +304,39 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	fail(w, 404, "missing")
+}
+
+// 停止对象由本机配对绑定，命令不能指定其他进程。重复请求仍只停止同一实例。
+func (s *Server) stop(w http.ResponseWriter, r *http.Request) {
+	var decision struct {
+		// Confirm 只有明确传 true 才停止本次配对的实例，省略或传 false 均拒绝。
+		Confirm bool `json:"confirm"`
+	}
+	if !s.command(w, r, &decision) {
+		return
+	}
+	if !decision.Confirm {
+		fail(w, 400, "invalid")
+		return
+	}
+	if s.App == nil {
+		fail(w, 503, "unavailable")
+		return
+	}
+	end, ok := s.session(r)
+	if !ok {
+		fail(w, 401, "session_expired")
+		return
+	}
+	ctx, cancel := context.WithDeadline(r.Context(), end)
+	defer cancel()
+	if err := s.App.RequestStop(ctx); err != nil {
+		if !s.authenticated(r) {
+			fail(w, 401, "session_expired")
+		} else {
+			fail(w, 400, "incomplete")
+		}
+		return
+	}
+	reply(w, 202, map[string]bool{"stopping": true})
 }

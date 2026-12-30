@@ -71,6 +71,22 @@ func (a *App) Run(ctx context.Context) error {
 func (a *App) Stop() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.stopLocked()
+}
+
+// RequestStop 接受对本实例的停服请求。调用者须把授权期限传入 ctx。
+// 在途提交让出锁时若请求已失效就不再停服。成功只表示停止接单，退出仍由启动者等待。
+func (a *App) RequestStop(ctx context.Context) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	a.stopLocked()
+	return nil
+}
+
+func (a *App) stopLocked() {
 	a.stopped = true
 	if a.scan != nil {
 		a.scan()

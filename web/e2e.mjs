@@ -8,6 +8,7 @@ import { chromium } from "playwright";
 import {
   checkSettings,
   checkSettingsRevoke,
+  checkStop,
   expireSettings,
 } from "./foundation-e2e.mjs";
 import { createHash } from "node:crypto";
@@ -1695,6 +1696,60 @@ try {
     ]),
     [0, 0, ""],
   );
+
+  stage = "停服回执不明只提示核对，不重发";
+  const another = async () => {
+    await promisify(execFile)(executable, args, {
+      cwd: root,
+      env,
+      timeout: 8000,
+    });
+    return login();
+  };
+  const uncertain = await another();
+  await checkStop(uncertain, "before");
+  await uncertain.close();
+  stage = "显式停服只中断后台，不取消任务";
+  const watching = await another();
+  const control = await another();
+  await control.setViewportSize({ width: 320, height: 720 });
+  const submitsBefore = submitted;
+  await start(control).click();
+  await stateOf(control, "进行中").waitFor();
+  const pausedByStop = await idOf(control);
+  await control.getByRole("button", { name: "取消第 2 项" }).click();
+  await stateOf(control, "已取消").waitFor();
+  await checkStop(control);
+  const confirmExit = async () => {
+    const stopTimeout = setTimeout(() => server.kill("SIGKILL"), 8000);
+    try {
+      assert.deepEqual(await exited, [0, null]);
+    } finally {
+      clearTimeout(stopTimeout);
+    }
+  };
+  await confirmExit();
+  await watching.bringToFront();
+  await watching.getByRole("heading", { name: "本次工作台已断开" }).waitFor();
+  assert.equal(await watching.locator("code").count(), 0);
+  await watching.close();
+  await control.close();
+  stage = "显式停服后重启核对原进度和取消结果";
+  ({ server, exited, output } = launch());
+  base = await next(/^知年 (http:\/\/127\.0\.0\.1:\d+)\/$/);
+  const resumed = await login();
+  assert.equal(await idOf(resumed), pausedByStop);
+  await stateOf(resumed, "已结束").waitFor({ timeout: 15000 });
+  await stateOf(resumed, "已取消").waitFor();
+  await stateOf(resumed, "可归档").waitFor();
+  await stateOf(resumed, "格式异常").waitFor();
+  await pick(resumed, stopped).click();
+  await stateOf(resumed, "已停止").waitFor();
+  assert.equal(submitted, submitsBefore + 1);
+  stage = "已接受停服但回执丢失，页面不重发也不宣称成功";
+  await checkStop(resumed, "after");
+  await confirmExit();
+  console.log("设置页停服确认、回执不明、跨页断开与重启续办通过");
 
   assert.equal(external, 0);
   assert.equal(diagnostic, false);
