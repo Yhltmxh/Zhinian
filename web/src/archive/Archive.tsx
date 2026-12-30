@@ -13,7 +13,7 @@ import {
 } from "./records.ts";
 import { Reader } from "./Reader.tsx";
 import { SamplePane } from "./SamplePane.tsx";
-import { Grants } from "./Grants.tsx";
+import { Grants } from "../Grants.tsx";
 import { DirectoryPane } from "./Directory.tsx";
 import type { Citation } from "./citations.ts";
 import type { Kind } from "./directories.ts";

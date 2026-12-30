@@ -5,6 +5,11 @@ import {
   extendedExport,
 } from "./export-fixture.mjs";
 import { chromium } from "playwright";
+import {
+  checkSettings,
+  checkSettingsRevoke,
+  expireSettings,
+} from "./foundation-e2e.mjs";
 import { createHash } from "node:crypto";
 import { spawn, execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -216,6 +221,8 @@ try {
   );
   console.log("双进程唤醒、Chromium 配对、预检、刷新、窄窗与纯文本隔离通过");
 
+  stage = "空实例从设置核对本机状态、失联与重连";
+  await checkSettings(page);
   stage = "后台试跑和单项取消";
   await page.getByRole("link", { name: "任务", exact: true }).click();
   await page.getByText("还没有任务", { exact: true }).waitFor();
@@ -1168,6 +1175,9 @@ try {
   await button(observer, "允许读取主库").waitFor();
   assert.equal((await diskList.count()) + (await diskPage.count()), 0);
   assert.equal(await readFile(pathAfter, "utf8"), edited);
+  stage = "设置页旧确认作废、键盘返回和跨页撤销单个许可";
+  await checkSettingsRevoke(restart, observer);
+  assert.equal(await readFile(pathAfter, "utf8"), edited);
   await button(observer, "会话版本").click();
   await original.getByText(example.title, { exact: true }).waitFor();
   console.log(
@@ -1666,6 +1676,8 @@ try {
   assert.equal(uploadCount.length, 11);
   observer.off("request", captureUpload);
   console.log("合成 ZIP 一次上传、查回预检、选择、阅读和 JSON 重导通过");
+  stage = "配对失效时清空设置和许可";
+  await expireSettings(observer);
   await observer.close();
   stage = "会话过期移除任务与凭据";
   await restart.route("**/api/jobs", (route) =>

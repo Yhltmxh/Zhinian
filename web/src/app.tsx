@@ -9,6 +9,7 @@ import { Sources } from "./sources/Sources.tsx";
 import { Archive } from "./archive/Archive.tsx";
 import type { BackupCommand } from "./tasks/backups.ts";
 import { Tasks } from "./tasks/Tasks.tsx";
+import { Settings } from "./settings/Settings.tsx";
 
 function Brand() {
   return (
@@ -105,9 +106,17 @@ function Pair({ reason, onPair }: PairProps) {
   );
 }
 
+const pages = [
+  ["sources", "数据源"],
+  ["archive", "归档"],
+  ["tasks", "任务"],
+  ["settings", "设置"],
+] as const;
+
 function currentPage() {
-  if (window.location.hash === "#archive") return "archive";
-  return window.location.hash === "#tasks" ? "tasks" : "sources";
+  return (
+    pages.find(([id]) => window.location.hash === "#" + id)?.[0] ?? "sources"
+  );
 }
 
 function App() {
@@ -151,31 +160,24 @@ function App() {
         <div>
           <Brand />
           <nav aria-label="工作台">
-            <a
-              href="#sources"
-              aria-current={page === "sources" ? "page" : undefined}
-            >
-              数据源
-            </a>
-            <a
-              href="#archive"
-              aria-current={page === "archive" ? "page" : undefined}
-            >
-              归档
-            </a>
-            <a
-              href="#tasks"
-              aria-current={page === "tasks" ? "page" : undefined}
-            >
-              任务
-            </a>
+            {pages.map(([id, label]) => (
+              <a
+                key={id}
+                href={"#" + id}
+                aria-current={page === id ? "page" : undefined}
+              >
+                {label}
+              </a>
+            ))}
           </nav>
-          <span className="online">已连接本机</span>
+          <span className="online">仅限本机</span>
         </div>
       </header>
       <LocalDecisions>
         <main className="workspace">
-          {page === "tasks" ? (
+          {page === "settings" ? (
+            <Settings token={token} expire={expire} />
+          ) : page === "tasks" ? (
             <Tasks
               token={token}
               expire={expire}

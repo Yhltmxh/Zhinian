@@ -1,11 +1,11 @@
 /** 查看和撤销本机决定。只说明生效范围，不在许可面板中展示受限原话。 */
 import { useRef, useState } from "react";
-import { useDecision } from "../LocalDecisions.tsx";
-import { useAction } from "../action.ts";
-import { request, feedback } from "../api.ts";
-import { receipt, sourceLabel, type Permissions } from "../permissions.ts";
+import { useDecision } from "./LocalDecisions.tsx";
+import { useAction } from "./action.ts";
+import { request, feedback } from "./api.ts";
+import { receipt, sourceLabel, type Permissions } from "./permissions.ts";
 
-/** 清单由归档页同步，撤销后旧阅读视图失效。 */
+/** 设置与归档按同一策略修订同步清单。切换修订时父组件卸载旧的确认表单。 */
 interface GrantsProps {
   /** 本次页面的短会话。 */
   token: string;
@@ -19,7 +19,7 @@ interface GrantsProps {
 
 const purpose = { collect: "临时接收", store: "永久保存", read: "本机阅读" };
 const impact = {
-  collect: "本次预检和选择会立即失效。已签收的任务不受影响。",
+  collect: "本次预检和选择会立即失效。已签收的归档任务不受影响。",
   store: "依赖此许可的待办不能再保存。已保存的原文和单独获准的阅读不受影响。",
   read: "该许可覆盖的原文会在工作台锁定。已保存的文件仍保留在本机。",
 };
@@ -77,11 +77,16 @@ export function Grants({ token, status, expire, refresh }: GrantsProps) {
                         ? " · " + g.count + " 条"
                         : ""}
                     </strong>
+                    {g.source === "markdown" && (
+                      <small>
+                        还包括附件名称和以后新增的文件。请对照归档页的许可编号。
+                      </small>
+                    )}
                     <small>
                       {new Date(g.time).toLocaleString("zh-CN", {
                         hour12: false,
                       })}{" "}
-                      · #{g.id.slice(-8)}
+                      · 许可 #{g.id.slice(-8)}
                     </small>
                   </div>
                   <button
@@ -103,8 +108,9 @@ export function Grants({ token, status, expire, refresh }: GrantsProps) {
                   <div className="confirm-revoke">
                     <p tabIndex={-1} ref={panel}>
                       {g.source === "markdown"
-                        ? "本库的扫描将停止，文件清单与原文会隐藏。磁盘文件和单独授权的归档阅读不受影响。"
+                        ? "依赖此许可的扫描将停止，相关清单与原文会隐藏。磁盘文件和单独授权的归档阅读不受影响。"
                         : impact[g.action]}
+                      未完成的备份可能因撤权而停止。
                     </p>
                     <div className="row">
                       <button disabled={action.pending} onClick={clear}>
