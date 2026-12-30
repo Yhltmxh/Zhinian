@@ -10,6 +10,7 @@ import {
 } from "../api.ts";
 import {
   decision,
+  expectedID,
   permissions,
   receipt,
   type Permissions,
@@ -301,9 +302,18 @@ export async function previewBatch(
   origin: {
     /** 编辑起始修订。 */ base: number;
     /** 编辑来源的读权。 */ read?: string;
+    /** 只读取明确选择的旧版，base 仍核对最新修订。 */ rebuildFrom?: number;
+    /** 主动选择不读取任何旧行。 */ rebuildEmpty?: true;
   } = { base: 0 },
+  remember?: (id: string) => void,
 ) {
   const cmd = { ...decision(status.head), ...origin };
+  if (remember) {
+    // 即使接收决定或随后的预览响应丢失，取消仍能核对本页的命令归属。
+    const id = await expectedID(cmd, "G");
+    signal.throwIfAborted();
+    remember(id);
+  }
   const allowed = await receipt(
     await request("/api/ime/prepare", token, cmd, signal),
     cmd,
@@ -331,7 +341,7 @@ export async function previewBatch(
         (g) =>
           g.source === "ime" &&
           g.action === "read" &&
-          g.imeVersion === origin.base &&
+          g.imeVersion === (origin.rebuildFrom ?? origin.base) &&
           g.id === origin.read,
       )) ||
     !current(checked, grant) ||

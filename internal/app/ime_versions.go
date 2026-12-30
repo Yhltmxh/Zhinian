@@ -15,7 +15,11 @@ type IMEPrepare struct {
 	Decision
 	// Base 是开始编辑时看到的当前修订，首次为 0。
 	Base uint64 `json:"base"`
-	// Read 是读取原版时核实的许可，首次新建不带。
+	// RebuildFrom 只在明确从早于 Base 的可读版本另起草稿时给出。
+	RebuildFrom uint64 `json:"rebuildFrom,omitzero"`
+	// RebuildEmpty 必须主动选空表，不能由缺失的版本号或读权推断。
+	RebuildEmpty bool `json:"rebuildEmpty,omitzero"`
+	// Read 是实际编辑来源的读权，首次新建或明确选空表时不带。
 	Read string `json:"read,omitzero"`
 }
 
@@ -25,6 +29,8 @@ type IMESave struct {
 	Decision
 	// Grant 为原单次接收许可。
 	Grant string `json:"grant"`
+	// Rebuild 重新确认以所选旧版或空表另存，后续导出须另选空目标。
+	Rebuild bool `json:"rebuild,omitzero"`
 	// Keep 仅在核对后保留短码冲突时为真。
 	Keep bool `json:"keep"`
 }
@@ -53,10 +59,12 @@ type IMERef struct {
 	Read string `json:"read"`
 }
 
-// IMEVersion 只为清单标注保存时间和可用读权。
+// IMEVersion 为清单标注保存时间、重建状态和可用读权。
 type IMEVersion struct {
 	// IMERef 的 Read 为空时仍可展示本版编号。
 	IMERef
+	// Rebuilt 标明本次保存从旧版或空表重建，没有继承后续修订。
+	Rebuilt bool `json:"rebuilt,omitzero"`
 	// Saved 为本机保存时刻，UTC。
 	Saved time.Time `json:"saved"`
 }
@@ -120,7 +128,7 @@ func (a *App) SaveIME(ctx context.Context, cmd IMESave) (IMESaved, error) {
 	}
 	n := b.revision() + 1
 	result := ime.Preview(n, draft.rows)
-	if len(result.Errors) != 0 || cmd.Keep != result.NeedsKeep() {
+	if len(result.Errors) != 0 || cmd.Keep != result.NeedsKeep() || cmd.Rebuild != (draft.prepare.RebuildEmpty || draft.prepare.RebuildFrom != 0) {
 		return IMESaved{}, ErrInvalid
 	}
 	raw, err := json.Marshal(imeFile{Schema: 1, Version: n, Command: cmd, Rows: draft.rows})
@@ -157,7 +165,7 @@ func (a *App) ListIME(ctx context.Context) (IMEHistory, error) {
 	}
 	h := IMEHistory{Head: b.status.Head, Revision: b.revision()}
 	for i := b.revision(); i > 0; i-- {
-		h.Versions = append(h.Versions, IMEVersion{IMERef: b.ref(i), Saved: b.index.Entries[i-1].Saved})
+		h.Versions = append(h.Versions, IMEVersion{IMERef: b.ref(i), Saved: b.index.Entries[i-1].Saved, Rebuilt: b.index.Entries[i-1].Command.Rebuild})
 	}
 	return h, nil
 }
@@ -198,16 +206,39 @@ func (a *App) OpenIME(ctx context.Context, q IMERef) (IMEOpened, error) {
 	return a.openIME(ctx, b, q)
 }
 
-func (a *App) editSource(ctx context.Context, b imeBook, cmd IMEPrepare) ([]ime.Row, error) {
+// 当前修订只作并发检查，不能从它推断实际要读取的内容。选定来源后失权就停止。
+func (b imeBook) editRef(cmd IMEPrepare) (IMERef, error) {
 	if cmd.Base != b.revision() {
-		return nil, ErrConflict
+		return IMERef{}, ErrConflict
 	}
-	if cmd.Base == 0 {
-		if cmd.Read != "" {
-			return nil, ErrInvalid
+	if cmd.RebuildEmpty {
+		if cmd.Base == 0 || cmd.RebuildFrom != 0 || cmd.Read != "" {
+			return IMERef{}, ErrInvalid
 		}
-		return nil, nil
+		return IMERef{}, nil
 	}
-	v, err := a.openIME(ctx, b, IMERef{Version: cmd.Base, Read: cmd.Read})
+	n := cmd.Base
+	if cmd.RebuildFrom > 0 {
+		if cmd.RebuildFrom >= n {
+			return IMERef{}, ErrInvalid
+		}
+		n = cmd.RebuildFrom
+	}
+	if n == 0 && cmd.Read == "" {
+		return IMERef{}, nil
+	}
+	ref := IMERef{Version: n, Read: cmd.Read}
+	if !b.readable(ref) {
+		return IMERef{}, ErrDenied
+	}
+	return ref, nil
+}
+
+func (a *App) editSource(ctx context.Context, b imeBook, cmd IMEPrepare) ([]ime.Row, error) {
+	ref, err := b.editRef(cmd)
+	if err != nil || ref.Version == 0 {
+		return nil, err
+	}
+	v, err := a.openIME(ctx, b, ref)
 	return v.Rows, err
 }

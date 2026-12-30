@@ -14,7 +14,11 @@ interface Props {
   /** 当前权限和跨页失效检查。 */ permissions: ReturnType<
     typeof usePermissions
   >;
-  /** 已获准的原版，首次手填为空。 */ original: Opened | null;
+  /** 编辑开始时的当前版，与读取的来源分开核对。 */ base: number;
+  /** 明确选择从可读旧版或空表另存。 */ rebuild: boolean;
+  /** 发出决定前由上层记住本页接收号。 */ remember: (id: string) => void;
+  /** 明确放弃本页的重建和临时预览。 */ onAbandon: () => void;
+  /** 已获准的原版，首次手填或明确选空表时为空。 */ original: Opened | null;
   /** 只在未被新版超越时允许继续保存。 */ currentVersion: boolean;
   /** 查看旧版或临时失联时保留内存，移除正文节点。 */ visible: boolean;
   /** 保存回执到达后清空本次编辑。 */ onSaved: (version: number) => void;
@@ -52,6 +56,10 @@ export function Editor({
   onDirty,
   permissions,
   original,
+  base,
+  rebuild,
+  remember,
+  onAbandon,
   currentVersion,
   opening,
   onBusy,
@@ -86,7 +94,9 @@ export function Editor({
     ({ draft }) => draft.text || draft.code,
   );
   const dirty =
-    hasInput || (original ? rows !== original.rows : rows.length > 0);
+    rebuild ||
+    hasInput ||
+    (original ? rows !== original.rows : rows.length > 0);
   const preview =
     result &&
     status?.head.identity === result.head.identity &&
@@ -199,8 +209,15 @@ export function Editor({
           current,
           signal,
           original
-            ? { base: original.version, read: original.read }
-            : { base: 0 },
+            ? {
+                base,
+                read: original.read,
+                ...(rebuild ? { rebuildFrom: original.version } : {}),
+              }
+            : rebuild
+              ? { base, rebuildEmpty: true }
+              : { base },
+          rebuild ? remember : undefined,
         ),
       (value) => {
         setResult(value);
@@ -228,7 +245,7 @@ export function Editor({
       return;
     setSaving(true);
     action.submit(
-      (signal) => saveVersion(token, status, preview, keep, signal),
+      (signal) => saveVersion(token, status, preview, keep, rebuild, signal),
       (version) => {
         setSaving(false);
         onSaved(version);
@@ -250,10 +267,26 @@ export function Editor({
         data-kind={kind}
         disabled={saving || opening}
       >
-        {original && (
-          <p className="ime-origin">
-            正在编辑第 {original.version} 版 · 保存会另建版本
-          </p>
+        {rebuild ? (
+          <div className="row spread">
+            <p className="ime-origin">
+              正在从{original ? "第 " + original.version + " 版" : "空表"}重建 ·
+              后续修订不会带入
+            </p>
+            <button
+              className="quiet"
+              onClick={onAbandon}
+              disabled={action.pending}
+            >
+              取消重建
+            </button>
+          </div>
+        ) : (
+          original && (
+            <p className="ime-origin">
+              正在编辑第 {original.version} 版 · 保存会另建版本
+            </p>
+          )
         )}
         {!currentVersion && status && (
           <p role="alert">
@@ -445,7 +478,7 @@ export function Editor({
             disabled={
               !status ||
               !currentVersion ||
-              (!rows.length && !original) ||
+              (!rows.length && !original && !rebuild) ||
               hasInput ||
               action.pending
             }
@@ -498,10 +531,13 @@ export function Editor({
               >
                 {saving
                   ? "正在保存…"
-                  : "允许保存为第 " + preview.version + " 版"}
+                  : (rebuild ? "允许重建并保存为第 " : "允许保存为第 ") +
+                    preview.version +
+                    " 版"}
               </button>
               <p>
                 两表连同排除行保存在本机。重开时另行授权读取。不会导出或部署。
+                {rebuild && "重建版需要新的独立空目录。"}
               </p>
             </div>
           </div>

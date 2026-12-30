@@ -49,11 +49,8 @@ func (a *App) PrepareIME(ctx context.Context, cmd IMEPrepare) (policy.Receipt, e
 	if a.upload.cancel != nil {
 		return policy.Receipt{}, ErrUploadBusy
 	}
-	if cmd.Base != b.revision() {
-		return policy.Receipt{}, ErrConflict
-	}
-	if cmd.Base == 0 && cmd.Read != "" || cmd.Base > 0 && !b.readable(IMERef{Version: cmd.Base, Read: cmd.Read}) {
-		return policy.Receipt{}, ErrDenied
+	if _, err := b.editRef(cmd); err != nil {
+		return policy.Receipt{}, err
 	}
 	r, fresh, err := a.prepareIntake(ctx, cmd.Decision, "ime", "personal")
 	if err != nil {

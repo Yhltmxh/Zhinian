@@ -544,3 +544,114 @@ test("比较只在两端和当前修订均可核实时返回选用行", async ()
     comparison(good, { ...status, grants: [status.grants[0]] }, 2, from, to),
   );
 });
+
+test("重建以清单修订防抢改，只核对实际读取的第一版", async (t) => {
+  const ref = {
+    ...collect,
+    id: "G" + "e".repeat(64),
+    action: "read",
+    imeVersion: 1,
+    count: 1,
+  };
+  let current = ref,
+    id = "",
+    sent = 0;
+  t.mock.method(globalThis, "fetch", async (path, init) => {
+    if (path === "/api/ime/prepare") {
+      const cmd = JSON.parse(init.body);
+      assert.equal(cmd.base, 2);
+      assert.equal(cmd.rebuildFrom, 1);
+      assert.equal(cmd.read, ref.id);
+      id = await expectedID(cmd, "G");
+      return Response.json({ id, revision: 3, current: 3, revoked: false });
+    }
+    if (path === "/api/permissions")
+      return Response.json({
+        head: { ...head, revision: 3 },
+        grants: [current, { ...collect, id, time: new Date().toISOString() }],
+      });
+    assert.equal(path, "/api/ime/preview");
+    sent++;
+    return Response.json({
+      grant: id,
+      version: 3,
+      expires: new Date(Date.now() + 890000).toISOString(),
+      errors: [],
+      notices: [],
+      phrases: 0,
+      words: 1,
+      table: emptyTable,
+      dictionary:
+        '# Rime dictionary\n# encoding: utf-8\n---\nname: zhinian\nversion: "3"\nsort: by_weight\nuse_preset_vocabulary: false\n...\n知年\tzhi nian\t100\n',
+    });
+  });
+  const run = () =>
+    previewBatch(
+      "test",
+      { head: { ...head, revision: 2 }, grants: [ref] },
+      rows,
+      () => true,
+      AbortSignal.timeout(2000),
+      { base: 2, rebuildFrom: 1, read: ref.id },
+    );
+  assert.equal((await run()).view.version, 3);
+  current = { ...ref, imeVersion: 2 };
+  await assert.rejects(run());
+  current = { ...ref, id: "G" + "f".repeat(64) };
+  await assert.rejects(run());
+  assert.equal(sent, 1);
+  const entry = { version: 1, saved: time, read: "" };
+  const list = {
+    revision: 2,
+    head,
+    versions: [{ ...entry, version: 2, rebuilt: true }, entry],
+  };
+  assert.deepEqual(history(list, { head, grants: [] }), list);
+  for (const rebuilt of [null, "true", false])
+    assert.throws(() =>
+      history(
+        { ...list, versions: [{ ...entry, version: 2, rebuilt }, entry] },
+        { head, grants: [] },
+      ),
+    );
+  assert.throws(() =>
+    history(
+      { ...list, versions: [list.versions[0], { ...entry, rebuilt: true }] },
+      { head, grants: [] },
+    ),
+  );
+});
+
+test("取消重建只撤回本页发起的接收，查询失败不能当成已取消", async (t) => {
+  const { abandonRebuild } = await import("../src/ime/versions.ts");
+  const owned = new Set([grant]);
+  let active = { ...collect, id: "G" + "d".repeat(64) },
+    revoked = 0;
+  const status = { head, grants: [collect] };
+  const cancel = () =>
+    abandonRebuild("test", status, owned, AbortSignal.timeout(2000));
+  t.mock.method(globalThis, "fetch", async (path, init) => {
+    if (path === "/api/permissions")
+      return active
+        ? Response.json({ head, grants: [active] })
+        : Response.json({});
+    assert.equal(path, "/api/permissions/revoke");
+    const cmd = JSON.parse(init.body);
+    assert.equal(cmd.grant, grant);
+    revoked++;
+    return Response.json({
+      id: await expectedID(cmd, "G"),
+      revision: 2,
+      current: 2,
+      revoked: false,
+    });
+  });
+  await cancel();
+  assert.equal(revoked, 0);
+  active = null;
+  await assert.rejects(cancel);
+  assert.equal(revoked, 0);
+  active = collect;
+  await cancel();
+  assert.equal(revoked, 1);
+});

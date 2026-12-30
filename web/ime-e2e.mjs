@@ -438,8 +438,175 @@ export async function checkIME(browser, executable) {
     assert.equal(await page.locator("textarea,pre,.ime-diff").count(), 0);
     await field(page, "历史版本").selectOption("2");
     await button(page, "允许读取并打开第 2 版").waitFor();
+    stage = "单独选空表，取消重建释放预览";
+    await field(page, "历史版本").selectOption("1");
+    const rebuild = page.getByText("重建词表", { exact: true });
+    await rebuild.click();
+    page.once("dialog", (dialog) => dialog.accept());
+    await button(page, "从空表重建").click();
+    await page.getByText(/正在从空表重建/).waitFor();
+    assert.equal(await field(page, "第 1 行词语").count(), 0);
+    await preview.click();
+    await page.getByText(/两表都为空/).waitFor();
+    let warnsImpact = false;
+    page.once("dialog", (dialog) => {
+      warnsImpact = /撤回.*接收.*备份/.test(dialog.message());
+      return dialog.accept();
+    });
+    await button(page, "取消重建").click();
+    await page.getByText(/已取消重建/).waitFor();
+    await page.getByText(/当前版本 · 第 3 版/).waitFor();
+    assert.equal(await page.locator("textarea,pre").count(), 0);
+    for (const path of ["preview", "prepare", "switch", "edit", "open"]) {
+      stage = "重建响应丢失仍撤销本批接收 · " + path;
+      await rebuild.click();
+      page.once("dialog", (dialog) => dialog.accept());
+      await button(page, "从空表重建").click();
+      let owned = "",
+        revoked = "";
+      const held = Promise.withResolvers();
+      // 后台已经处理，页面收到的只有损坏回执，仍需由原命令认领本批。
+      await page.route(
+        "**/api/ime/" +
+          (["switch", "open"].includes(path)
+            ? "preview"
+            : path === "edit"
+              ? "prepare"
+              : path),
+        async (route) => {
+          const response = await route.fetch();
+          const value = await response.json();
+          owned =
+            path === "prepare" || path === "edit" ? value.id : value.grant;
+          if (path === "edit") {
+            await held.promise;
+          }
+          if (path === "switch" || path === "open")
+            await route.fulfill({ response });
+          else await route.fulfill({ response, json: {} });
+        },
+        { times: 1 },
+      );
+      await page.route(
+        "**/api/permissions/revoke",
+        async (route) => {
+          const response = await route.fetch();
+          if (response.ok()) revoked = route.request().postDataJSON().grant;
+          await route.fulfill({ response });
+        },
+        { times: 1 },
+      );
+      await preview.click();
+      if (path === "edit") {
+        // 接收已经获准，用户编辑先打断回执，不能仅凭缓存里的权限判断已取消。
+        const end = Date.now() + 4000;
+        while (!owned && Date.now() < end)
+          await new Promise((resolve) => setTimeout(resolve, 20));
+        assert.ok(owned);
+        await field(page, "词语").fill("手填");
+        held.resolve();
+      } else if (path === "open") {
+        await page.getByText(/两表都为空/).waitFor();
+        await field(page, "历史版本").selectOption("3");
+        page.once("dialog", (dialog) => dialog.accept());
+        await button(page, "打开第 3 版").click();
+        await field(page, "第 1 行词语").waitFor();
+        assert.ok(owned && revoked === owned);
+        continue;
+      } else if (path === "switch") {
+        await page.getByText(/两表都为空/).waitFor();
+        await rebuild.click();
+        page.once("dialog", (dialog) => dialog.accept());
+        await button(page, "从空表重建").click();
+      } else await page.locator(".ime-editor [role=alert]").waitFor();
+      page.once("dialog", (dialog) => dialog.accept());
+      await button(page, "取消重建").click();
+      await page.getByText(/已取消重建/).waitFor();
+      await page.getByText(/当前版本 · 第 3 版/).waitFor();
+      assert.ok(owned && revoked === owned);
+    }
+    stage = "重建先确认丢弃草稿，保留旧版行和独立读权";
+    await field(page, "历史版本").selectOption("3");
+    await button(page, "打开第 3 版").click();
+    await field(page, "第 1 行词语").fill("未保存");
+    await field(page, "历史版本").selectOption("1");
+    await rebuild.click();
+    page.once("dialog", (dialog) => dialog.dismiss());
+    await button(page, "从第 1 版重建").click();
+    assert.equal(await field(page, "第 1 行词语").inputValue(), "未保存");
+    page.once("dialog", (dialog) => dialog.accept());
+    await button(page, "从第 1 版重建").click();
+    await page.getByText(/正在从第 1 版重建/).waitFor();
+    assert.equal(await field(page, "第 1 行词语").inputValue(), "攻略");
+    assert.equal(await field(page, "选用第 2 行").isChecked(), false);
+    await preview.click();
+    await field(page, "保留已核对的短码冲突").check();
+    await button(page, "允许重建并保存为第 4 版").click();
+    await page.getByText(/已保存第 4 版/).waitFor();
+    assert.match(
+      await field(page, "历史版本").locator("option:checked").textContent(),
+      /重建/,
+    );
+    await field(page, "历史版本").selectOption("2");
+    await button(page, "允许读取并打开第 2 版").waitFor();
+    stage = "换稿等待时新来源失权，保留手填内容";
+    await field(page, "历史版本").selectOption("3");
+    await rebuild.click();
+    page.once("dialog", (dialog) => dialog.accept());
+    await button(page, "从空表重建").click();
+    await field(page, "词语").fill("青湖");
+    await field(page, "拼音").fill("qing hu");
+    await button(page, "添加词条").click();
+    await preview.click();
+    await page.locator("pre").filter({ hasText: "青湖" }).waitFor();
+    await rebuild.click();
+    // 在第一页等撤回旧接收的回执时，第二页撤销即将打开的来源，强制重新核权。
+    const accepted = Promise.withResolvers(),
+      resume = Promise.withResolvers();
+    await page.route(
+      "**/api/permissions/revoke",
+      async (route) => {
+        const response = await route.fetch();
+        accepted.resolve(response.ok());
+        await resume.promise;
+        await route.fulfill({ response });
+      },
+      { times: 1 },
+    );
+    page.once("dialog", (dialog) => dialog.accept());
+    await button(page, "从第 3 版重建").click();
+    const limit = setTimeout(
+      () => accepted.reject(new Error("没有撤回重建接收")),
+      4500,
+    );
+    try {
+      assert.ok(await accepted.promise);
+      // 第一页尚未广播新的权限修订，第二页要先重新进入设置以获取最新授权。
+      await other.getByRole("link", { name: "词表", exact: true }).click();
+      await other.getByRole("link", { name: "设置", exact: true }).click();
+      const current = other
+        .getByRole("listitem")
+        .filter({ hasText: "本机阅读 · 输入法词表 · 第 3 版" });
+      await current.getByRole("button", { name: /撤销本机阅读/ }).click();
+      await button(other, "确认撤销").click();
+      await button(page, "允许读取并打开第 3 版").waitFor();
+    } finally {
+      clearTimeout(limit);
+      resume.resolve();
+    }
+    await page.waitForFunction(
+      () => document.querySelector(".ime-versions select")?.disabled === false,
+    );
+    assert.equal(await field(page, "第 1 行词语").inputValue(), "青湖");
+    await page.getByText(/正在从空表重建/).waitFor();
+    page.once("dialog", (dialog) => dialog.accept());
+    await button(page, "取消重建").click();
+    await page.getByText(/已取消重建/).waitFor();
     stage = "历史排除行可核对，撤权提示含备份影响";
-    assert.deepEqual([hasOldExclusions, warnsBackup], [true, true]);
+    assert.deepEqual(
+      [hasOldExclusions, warnsBackup, warnsImpact],
+      [true, true, true],
+    );
     assert.equal(bad, false);
     console.log(
       "词表临时接收、改音、短码、筛选、排除、重选、冲突定位、窄窗及离页保护通过",

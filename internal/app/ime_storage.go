@@ -120,7 +120,7 @@ func (a *App) imeBook(ctx context.Context) (imeBook, error) {
 			return imeBook{}, err
 		}
 		c := e.Command
-		if !c.valid() || c.ExpectedIdentity != status.Head.Identity || c.ExpectedRevision <= prior || e.Saved.IsZero() ||
+		if !c.valid() || i == 0 && c.Rebuild || c.ExpectedIdentity != status.Head.Identity || c.ExpectedRevision <= prior || e.Saved.IsZero() ||
 			!status.RecordedIME(e.Store, c.approval(uint64(i+1), e.Record)) {
 			return imeBook{}, ErrStorage
 		}

@@ -192,3 +192,44 @@ func TestIMECompare(t *testing.T) {
 		t.Fatal("交付前起点撤权，仍返回差异")
 	}
 }
+
+func TestIMERebuild(t *testing.T) {
+	s, token := taskServer(t, t.TempDir())
+	one := imeSaveRead(t, s, token, app.IMERef{}, "123", imeForm)
+	two := imeSaveRead(t, s, token, one, "456", `{"rows":[]}`)
+	archiveAPI(t, s, token, "permissions/revoke", app.RevokeCommand{Decision: basis(t, s, token, "7"), Grant: two.Read}, 200, nil)
+	cmd := app.IMEPrepare{Decision: basis(t, s, token, "8"), Base: 2, Read: one.Read}
+	archiveAPI(t, s, token, "ime/prepare", cmd, 403, nil)
+	for _, pair := range []map[string]any{
+		{"rebuildEmpty": true, "rebuildFrom": 0},
+		{"rebuildEmpty": false, "rebuildFrom": 1, "read": one.Read},
+		{"rebuildFrom": 0, "read": one.Read},
+		{"rebuildEmpty": false},
+	} {
+		pair["expectedRevision"] = cmd.ExpectedRevision
+		pair["expectedIdentity"] = cmd.ExpectedIdentity
+		pair["requestKey"] = cmd.RequestKey
+		pair["base"] = 2
+		archiveAPI(t, s, token, "ime/prepare", pair, 400, nil)
+	}
+	cmd.RebuildFrom = 1
+	cmd.RebuildEmpty = true
+	archiveAPI(t, s, token, "ime/prepare", cmd, 400, nil)
+	cmd.RebuildEmpty = false
+	var r struct {
+		ID string `json:"id"`
+	}
+	archiveAPI(t, s, token, "ime/prepare", cmd, 200, &r)
+	if w := serve(s, imeRequest(token, r.ID, imeForm)); w.Code != 200 {
+		t.Fatal("未接收重建")
+	}
+	save := app.IMESave{Decision: basis(t, s, token, "9"), Grant: r.ID}
+	archiveAPI(t, s, token, "ime/save", save, 400, nil)
+	save.Rebuild = true
+	archiveAPI(t, s, token, "ime/save", save, 200, nil)
+	var h app.IMEHistory
+	archiveAPI(t, s, token, "ime/history", nil, 200, &h)
+	if h.Revision != 3 || !h.Versions[0].Rebuilt || h.Versions[1].Read != "" {
+		t.Fatal("重建未按原修订推进")
+	}
+}

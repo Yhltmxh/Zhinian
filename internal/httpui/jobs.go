@@ -77,6 +77,14 @@ func (s *Server) command(w http.ResponseWriter, r *http.Request, dst any) bool {
 		fail(w, 400, "invalid")
 		return false
 	}
+	// 两个重建入口按字段出现与否互斥，零值不能把缺失的来源变成主动选空表。
+	if cmd, ok := dst.(*app.IMEPrepare); ok {
+		from, empty := fields["rebuildFrom"] != nil, fields["rebuildEmpty"] != nil
+		if from && empty || from && cmd.RebuildFrom == 0 || empty && !cmd.RebuildEmpty {
+			fail(w, 400, "invalid")
+			return false
+		}
+	}
 	if !s.authenticated(r) {
 		fail(w, 401, "session_expired")
 		return false

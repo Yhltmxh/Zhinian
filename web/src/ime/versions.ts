@@ -27,6 +27,7 @@ export interface VersionRef {
 /** 当前数据根下已经提交成功的版本。 */
 export interface Version extends VersionRef {
   /** 本机保存时刻，排序只按版本号。 */ saved: string;
+  /** 重建另存时单独提示，输出需要独立空目录。 */ rebuilt?: true;
 }
 
 /** 版本清单与权限列表必须能在同一时点核实。 */
@@ -84,12 +85,18 @@ export function history(value: unknown, status: Permissions): History {
     if (
       !record(v) ||
       v.version !== version ||
+      ("rebuilt" in v && (v.rebuilt !== true || version === 1)) ||
       !instant(v.saved) ||
       typeof v.read !== "string" ||
       v.read !== (grants.get(version) ?? "")
     )
       return invalid();
-    return { version, read: v.read, saved: v.saved };
+    return {
+      version,
+      read: v.read,
+      saved: v.saved,
+      ...(v.rebuilt === true ? { rebuilt: true } : {}),
+    };
   });
   return { head: status.head, revision, versions };
 }
@@ -189,6 +196,7 @@ export async function readVersion(
   revision: number,
   current: (s: Permissions, id: string) => boolean,
   signal: AbortSignal,
+  replacing?: ReadonlySet<string>,
 ) {
   const { checked, ref } = await ensureReadable(
     token,
@@ -197,10 +205,27 @@ export async function readVersion(
     current,
     signal,
   );
+  let latest = checked;
+  if (replacing?.size) {
+    // 撤回上次接收也会改变权限修订。此时另一页仍能撤销新来源。
+    // 等待结束后再以原读权打开目标，核对失败则保留用户当前输入。
+    await abandonRebuild(token, checked, replacing, signal);
+    latest = permissions(
+      await request("/api/permissions", token, undefined, signal),
+    );
+    if (
+      latest.head.identity !== checked.head.identity ||
+      latest.head.revision < checked.head.revision ||
+      !readable(latest, ref) ||
+      !current(latest, ref.read) ||
+      signal.aborted
+    )
+      throw new Rejected("新来源的许可已变化，请重新选择并打开。");
+  }
   const data = await request("/api/ime/open", token, ref, signal);
-  if (!current(checked, ref.read) || signal.aborted)
+  if (!current(latest, ref.read) || signal.aborted)
     throw new Rejected("本版权限已变化，请重新选择并打开。");
-  return opened(data, checked, ref, revision);
+  return opened(data, latest, ref, revision);
 }
 
 /** 保存只引用已核对的预览。结果不明时按历史核对，不自动发送第二次。 */
@@ -209,9 +234,15 @@ export async function saveVersion(
   status: Permissions,
   preview: Preview,
   keep: boolean,
+  rebuild: boolean,
   signal: AbortSignal,
 ) {
-  const cmd = { ...decision(status.head), grant: preview.grant, keep };
+  const cmd = {
+    ...decision(status.head),
+    grant: preview.grant,
+    keep,
+    ...(rebuild ? { rebuild: true } : {}),
+  };
   if (Date.parse(preview.expires) <= Date.now())
     throw new Rejected("临时预览已到期，请重新预览。");
   const v = await request("/api/ime/save", token, cmd, signal);
@@ -223,4 +254,33 @@ export async function saveVersion(
   )
     return invalid();
   return preview.version;
+}
+
+/** 后台可能已接收而回执丢失。取消时查询仍有效的许可，不能从页面有无预览推定是否已经释放。 */
+export async function abandonRebuild(
+  token: string,
+  status: Permissions,
+  owned: ReadonlySet<string>,
+  signal: AbortSignal,
+) {
+  if (!owned.size) return;
+  const fresh = permissions(
+    await request("/api/permissions", token, undefined, signal),
+  );
+  if (
+    fresh.head.identity !== status.head.identity ||
+    fresh.head.revision < status.head.revision
+  )
+    return invalid();
+  // 后台同一时刻只保留一批词表输入。其他页已另起草稿时不撤它的接收。
+  const matches = fresh.grants.filter(
+    (g) => g.source === "ime" && g.action === "collect" && owned.has(g.id),
+  );
+  if (matches.length > 1) return invalid();
+  if (!matches[0]) return;
+  const cmd = { ...decision(fresh.head), grant: matches[0].id };
+  await receipt(
+    await request("/api/permissions/revoke", token, cmd, signal),
+    cmd,
+  );
 }

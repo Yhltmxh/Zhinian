@@ -198,11 +198,13 @@
   }
 }
 
+.ime-rebuild,
 .ime-compare {
   border-top: 1px solid var(--line);
   margin-top: 16px;
   padding-top: 12px;
 }
+.ime-rebuild summary,
 .ime-compare summary,
 .ime-diff summary {
   color: var(--accent);
