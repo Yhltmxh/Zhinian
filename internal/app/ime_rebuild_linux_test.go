@@ -2,6 +2,7 @@ package app
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
 	"syscall"
 	"testing"
@@ -36,4 +37,25 @@ func TestIMERebuildNoOpen(t *testing.T) {
 	if n, err := syscall.Read(fd, events[:]); err != nil || n <= 0 {
 		t.Fatal("未检测到测试对照打开", err)
 	}
+}
+
+// Linux 允许移动仍打开的目标。挂载失联期间发现的旧确认不能在原目录移回后复用。
+func TestIMEExportDetachedTargetInvalidates(t *testing.T) {
+	a, _, root := exportFixture(t)
+	one, _ := saveIMESamples(t, a)
+	_, c := exportOffer(t, a, exportQuery(t, a, one, "first", ""))
+	away := filepath.Join(t.TempDir(), "away")
+	if err := os.Rename(root, away); err != nil {
+		t.Fatal(err)
+	}
+	if p := exportPanel(t, a); p.Blocked != "unavailable" {
+		t.Fatal("挂载失联未停用")
+	}
+	if err := os.Rename(away, root); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.SubmitIMEExport(t.Context(), c); err == nil {
+		t.Fatal("恢复同一目标后仍沿用失效确认")
+	}
+	expectEmptyIME(t, root)
 }

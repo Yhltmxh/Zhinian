@@ -65,7 +65,12 @@ func (s IMESave) valid() bool {
 }
 
 // 与权限记录交叉核账，不从可读版本中猜测当前修订。独立标记使整个词表目录丢失也会停写。
-func (a *App) imeBook(ctx context.Context) (imeBook, error) {
+func (a *App) imeBook(ctx context.Context) (book imeBook, resultErr error) {
+	defer func() {
+		if errors.Is(resultErr, ErrStorage) {
+			a.imeSecret = ""
+		}
+	}()
 	if a.stopped {
 		return imeBook{}, ErrStopped
 	}
@@ -152,7 +157,13 @@ func (b imeBook) readable(q IMERef) bool {
 }
 
 // 必须先取得本版读权，才打开对应的正文快照。失权时不读取、不做摘要也不尝试较早一代。
-func (a *App) openIME(ctx context.Context, b imeBook, q IMERef) (IMEOpened, error) {
+func (a *App) openIME(ctx context.Context, b imeBook, q IMERef) (opened IMEOpened, resultErr error) {
+	// 核验曾失败时，即使同版原件重新出现也须重新确认。
+	defer func() {
+		if errors.Is(resultErr, ErrStorage) {
+			a.imeSecret = ""
+		}
+	}()
 	if !b.readable(q) {
 		return IMEOpened{}, ErrDenied
 	}

@@ -9,7 +9,8 @@ import (
 
 // ConfirmDelivery 在慢读取或编码结束后，核对本次由业务入口产生的原始返回值。
 // 仅用于这些内容的最后移交，不能授权另一次读取。停服、修订变化或清单失效时
-// 调用方必须丢弃整份结果。成功即视为传输已接管，不持锁等待连接。
+// 调用方必须丢弃整份结果。核对词表发现成品外改时给原任务补记暂停。
+// 成功即视为传输已接管，不持锁等待连接。
 func (a *App) ConfirmDelivery(ctx context.Context, result any) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -23,6 +24,25 @@ func (a *App) ConfirmDelivery(ctx context.Context, result any) error {
 	// 长期读权只随策略身份或修订变化。临时清单还有到期、签收等独立失效条件。
 	var before policy.Head
 	switch v := result.(type) {
+	case IMEExportPreview:
+		plan, err := a.imePlan(ctx, v.Query)
+		if err != nil {
+			return err
+		}
+		if plan.order.Command.Ticket != v.Ticket || v.ID != v.Query.id() {
+			return ErrConflict
+		}
+		before = policy.Head{Identity: v.Query.ExpectedIdentity, Revision: v.Query.ExpectedRevision}
+	case IMEExports:
+		current, err := a.listIMEExports(ctx)
+		if err != nil {
+			return err
+		}
+		if v.Head != current.Head || v.Revision != current.Revision || v.Target != current.Target || v.Latest != current.Latest ||
+			v.Blocked != current.Blocked || v.Needed != current.Needed || !slices.Equal(v.Jobs, current.Jobs) {
+			return ErrConflict
+		}
+		before = v.Head
 	case IMEComparison:
 		current, err := a.compareIME(ctx, v.IMECompare)
 		if err != nil {

@@ -362,11 +362,13 @@ func TestIMEExcludedFromBackup(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "vault", "合成.md"), []byte("核对副本"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	a := openApp(t, root)
+	a := openExportApp(t, root, t.TempDir())
 	defer closeApp(t, a)
 	defer a.Stop()
 	saved := saveRows(t, a, IMERef{}, syntheticRows())
 	q := allowVersion(t, a, 1)
+	_, order := exportOffer(t, a, exportQuery(t, a, q, "first", ""))
+	job := finishExport(t, a, order)
 	revokeIME(t, a, q.Read)
 	ctx := t.Context()
 	v, vid := a.location("vault", imeDecision(t, a).ExpectedIdentity)
@@ -394,7 +396,7 @@ func TestIMEExcludedFromBackup(t *testing.T) {
 			t.Fatal("对照材料或历史范围不符")
 		}
 		for name, body := range files {
-			for _, secret := range []string{"知年测试短语", "排除也保留", "zhi nian", e.Record, saved.Grant, q.Read, e.Command.Grant, e.Command.RequestKey, `"ime"`, "ime/"} {
+			for _, secret := range []string{"知年测试短语", "排除也保留", "zhi nian", e.Record, saved.Grant, q.Read, e.Command.Grant, e.Command.RequestKey, order.RequestKey, order.Ticket, order.Target, job.ID, imeTasks, imeIntents, imeProofs, imeHolds, `"ime"`, "ime/"} {
 				if strings.Contains(name, secret) || bytes.Contains(body, []byte(secret)) {
 					t.Fatal("已有手动备份混入词表内容或许可")
 				}
