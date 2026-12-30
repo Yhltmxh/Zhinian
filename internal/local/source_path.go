@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path"
+	"path/filepath"
 	"strings"
 )
 
@@ -44,6 +45,13 @@ func (s *Sources) descend(parent *os.Root, name string, create bool) (*os.Root, 
 		return nil, "", err
 	}
 	if create {
+		// 枚举同名项期间，已打开的上层目录可能离开授权根。只准在原位置建下一级。
+		if err := s.verify(); err != nil {
+			return nil, "", err
+		}
+		if parent != s.root && !stillChild(s.root, filepath.Base(parent.Name()), parent) {
+			return nil, "", ErrSourceConflict
+		}
 		err := parent.Mkdir(name, 0700)
 		if err == nil {
 			err = syncDirectory(parent)
@@ -89,45 +97,109 @@ func (s *libraryRoot) openFolder(parent *os.Root, name string) (*os.Root, string
 	return dir, key.id(), nil
 }
 
+// 受限根只保证相对访问。Windows 另持每一级不共享删除的目录句柄，直到发布与复读都结束。
+type sourceFolder struct {
+	// Root 是原会话目录的受限根，不能单凭它认定此刻仍在资料库内。
+	*os.Root
+	outer *os.Root
+	held  []*os.File
+}
+
+// Close 一并释放两级目录和本次发布临时固定的私有目录，也用于打开到一半时收尾。
+func (d *sourceFolder) Close() (err error) {
+	if d.Root != nil {
+		err = d.Root.Close()
+	}
+	if d.outer != nil {
+		err = errors.Join(err, d.outer.Close())
+	}
+	for i := len(d.held) - 1; i >= 0; i-- {
+		err = errors.Join(err, d.held[i].Close())
+	}
+	return err
+}
+
+func (d *sourceFolder) hold(dir *os.Root) error {
+	f, err := openDirectory(dir, ".")
+	if err != nil {
+		return err
+	}
+	d.held = append(d.held, f)
+	info, err := f.Stat()
+	if err != nil || !sameDirectory(dir, info) {
+		return errors.Join(ErrSourceConflict, err)
+	}
+	return nil
+}
+
+// 逐级从原根核对名称，不能只核对仍能访问的目录句柄。
+func stillChild(parent *os.Root, name string, dir *os.Root) bool {
+	info, err := parent.Lstat(name)
+	return err == nil && sameDirectory(dir, info)
+}
+
+// 首份回执只证明原来核准的位置，不读取可能已被人工批注的正文。
+func (s *Sources) originalFolder(w SourceWrite) (string, error) {
+	if w.Alongside == "" {
+		return "", nil
+	}
+	prior, err := s.data.savedCreation(w.Alongside)
+	if err != nil || !prior.Done || !prior.Create.valid(s) || prior.Create.Alongside != "" ||
+		path.Dir(prior.Create.Path) != path.Dir(w.Path) || prior.Create.Path == w.Path {
+		return "", ErrSourceConflict
+	}
+	return prior.Folder, nil
+}
+
 // 返回最后一级句柄和两级父目录的组合身份。每次临近提交都从已锁定的库根重新进入。
-func (s *Sources) folder(w SourceWrite, create bool) (dir *os.Root, id string, err error) {
+func (s *Sources) folder(w SourceWrite, create bool) (dir *sourceFolder, id string, err error) {
 	if !w.valid(s) {
 		return nil, "", errUnsafe
 	}
 	if err := s.verify(); err != nil {
 		return nil, "", err
 	}
-	var expected string
-	if w.Alongside != "" {
-		// 目录可以被移走、同名重建，也可能只有外层目录被替换。首次核对、暂存、发布、
-		// 复读必须同属原回执中的两级目录。允许原文件有人工批注，不读取它的正文。
-		prior, err := s.data.savedCreation(w.Alongside)
-		if err != nil || !prior.Done || !prior.Create.valid(s) || prior.Create.Alongside != "" ||
-			path.Dir(prior.Create.Path) != path.Dir(w.Path) || prior.Create.Path == w.Path {
-			return nil, "", ErrSourceConflict
-		}
-		expected, create = prior.Folder, false
+	expected, err := s.originalFolder(w)
+	if err != nil {
+		return nil, "", err
 	}
+	// 增量只能落在原先的两级目录中。目录不见时不补建。
+	create = create && w.Alongside == ""
 	parts := strings.Split(w.Path, "/")
 	parent, outer, err := s.descend(s.root, parts[0], create)
 	if err != nil {
 		return nil, "", err
 	}
-	dir, inner, err := s.descend(parent, parts[1], create)
-	if err = errors.Join(err, parent.Close()); err != nil {
-		if dir != nil {
-			err = errors.Join(err, dir.Close())
+	d := &sourceFolder{outer: parent}
+	defer func() {
+		if dir == nil {
+			err = errors.Join(err, d.Close())
 		}
+	}()
+	if err := d.hold(parent); err != nil || !stillChild(s.root, parts[0], parent) {
+		return nil, "", errors.Join(ErrSourceConflict, err)
+	}
+	var inner string
+	d.Root, inner, err = s.descend(parent, parts[1], create)
+	if err != nil {
 		return nil, "", err
 	}
-	if err = exactName(dir, path.Base(w.Path)); err != nil {
-		return nil, "", errors.Join(err, dir.Close())
+	if err := d.hold(d.Root); err != nil {
+		return nil, "", err
+	}
+	if err := exactName(d.Root, parts[2]); err != nil {
+		return nil, "", err
 	}
 	id = digest([]byte(outer + inner))
-	if expected != "" && expected != id {
-		return nil, "", errors.Join(ErrSourceConflict, dir.Close())
+	if expected != "" && expected != id || !d.inPlace(s, w) {
+		return nil, "", ErrSourceConflict
 	}
-	return dir, id, nil
+	return d, id, nil
+}
+
+func (d *sourceFolder) inPlace(s *Sources, w SourceWrite) bool {
+	parts := strings.Split(w.Path, "/")
+	return stillChild(s.root, parts[0], d.outer) && stillChild(d.outer, parts[1], d.Root)
 }
 
 // proofOf 比较实际文件身份和完整摘要。限制读取尺寸，不能因文件被替换而读取任意大内容。

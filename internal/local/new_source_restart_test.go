@@ -49,7 +49,7 @@ func pausePublication(t *testing.T, dir, at string) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := moveNew(area, c.Temp, target, path.Base(w.Path)); err != nil {
+			if err := moveNew(area, c.Temp, target.Root, path.Base(w.Path)); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -126,7 +126,7 @@ func TestNewSourceExclusiveMove(t *testing.T) {
 	if err := target.WriteFile(path.Base(w.Path), manual, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := moveNew(area, c.Temp, target, path.Base(w.Path)); err == nil {
+	if err := moveNew(area, c.Temp, target.Root, path.Base(w.Path)); err == nil {
 		t.Fatal("发生覆盖")
 	}
 	if err := errors.Join(area.Close(), target.Close()); err != nil {

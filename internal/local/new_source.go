@@ -106,7 +106,7 @@ func (d *Data) Publication(w SourceWrite, body []byte) (Baseline, string, error)
 	return c.baseline(), c.Decision, nil
 }
 
-// 取消只需要知道已登记的暂存是否仍在。拒绝被替换的同名文件和不再私有的区域。
+// 进度核对和改名前均须确认暂存身份。拒绝被替换的同名文件和不再私有的区域。
 func (d *Data) stagingPresent(c creation) (present bool) {
 	area, err := d.area("staging", false)
 	if err != nil {
@@ -194,7 +194,7 @@ func missing(dir *os.Root, name string) error {
 func (s *Sources) plan(c *creation) error {
 	dir, id, err := s.folder(c.Create, false)
 	if err == nil {
-		err = errors.Join(missing(dir, path.Base(c.Create.Path)), dir.Close())
+		err = errors.Join(missing(dir.Root, path.Base(c.Create.Path)), dir.Close())
 		if err != nil {
 			return err
 		}
@@ -228,7 +228,7 @@ func (s *Sources) StageNew(w SourceWrite, body []byte) (err error) {
 	if c.Folder != "" && c.Folder != id {
 		return errors.Join(ErrSourceConflict, dir.Close())
 	}
-	if err = errors.Join(missing(dir, path.Base(w.Path)), dir.Close()); err != nil {
+	if err = errors.Join(missing(dir.Root, path.Base(w.Path)), dir.Close()); err != nil {
 		return err
 	}
 	c.Folder = id
@@ -289,7 +289,7 @@ func (s *Sources) finish(c creation, decision string) (b Baseline, err error) {
 	}
 	name := path.Base(c.Create.Path)
 	if c.Done {
-		return s.confirm(c, dir, name, "")
+		return s.confirm(c, dir.Root, name, "")
 	}
 	area, err := s.data.area("staging", false)
 	if err != nil {
@@ -301,7 +301,7 @@ func (s *Sources) finish(c creation, decision string) (b Baseline, err error) {
 		if missing(area, c.Temp) != nil {
 			return b, ErrSourceConflict
 		}
-		return s.confirm(c, dir, name, decision)
+		return s.confirm(c, dir.Root, name, decision)
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return b, err
 	}
@@ -313,19 +313,44 @@ func (s *Sources) finish(c creation, decision string) (b Baseline, err error) {
 	if decision == "" {
 		return b, nil
 	}
-	if err := s.verify(); err != nil {
+	return s.publishReady(c, dir, area, decision)
+}
+
+// 暂存内容已核实。只有实际发布路径会从这里进入排他改名和回执提交。
+func (s *Sources) publishReady(c creation, dir *sourceFolder, area *os.Root, decision string) (b Baseline, err error) {
+	name := path.Base(c.Create.Path)
+	// 暂存复读可能很慢。交接时再核对实际私有区、原始意图和增量所依赖的首份回执。
+	if err := dir.hold(s.data.private); err != nil {
+		return b, errors.Join(ErrSourceConflict, err)
+	}
+	if err := dir.hold(area); err != nil {
+		return b, errors.Join(ErrSourceConflict, err)
+	}
+	if saved, err := s.data.savedCreation(c.Create.Operation); err != nil || saved != c {
+		return b, errors.Join(ErrSourceConflict, err)
+	}
+	if expected, err := s.originalFolder(c.Create); err != nil || expected != "" && expected != c.Folder {
+		return b, ErrSourceConflict
+	}
+	if err := exactName(dir.Root, name); err != nil {
 		return b, err
 	}
-	if err := moveNew(area, c.Temp, dir, name); err != nil {
+	if !s.data.stagingPresent(c) {
+		return b, ErrSourceConflict
+	}
+	if err := s.verify(); err != nil || !stillChild(s.data.private, "staging", area) || !dir.inPlace(s, c.Create) {
+		return b, errors.Join(ErrSourceConflict, err)
+	}
+	if err := moveNew(area, c.Temp, dir.Root, name); err != nil {
 		if errors.Is(err, os.ErrExist) {
 			return b, ErrSourceConflict
 		}
 		return b, err
 	}
-	if err := errors.Join(syncDirectory(dir), syncDirectory(area), missing(area, c.Temp)); err != nil {
+	if err := errors.Join(syncDirectory(dir.Root), syncDirectory(area), missing(area, c.Temp)); err != nil {
 		return b, err
 	}
-	return s.confirm(c, dir, name, decision)
+	return s.confirm(c, dir.Root, name, decision)
 }
 
 // 写回执前再次从库根进入，确保同名目录没有被交换，且目标就是当时核准的暂存文件。
