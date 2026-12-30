@@ -1,12 +1,26 @@
 /** 手动备份共用配对会话和授权更新。页面只自动读取清单，找回签收也不会重发决定。 */
-import { useEffect, useEffectEvent, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { useDecision } from "../LocalDecisions.tsx";
 import { useAction } from "../action.ts";
-import { feedback, Rejected, request, SessionExpired } from "../api.ts";
-import { expectedID, receipt } from "../permissions.ts";
+import {
+  feedback,
+  invalid,
+  record,
+  Rejected,
+  request,
+  SessionExpired,
+} from "../api.ts";
+import { decision, expectedID, receipt } from "../permissions.ts";
 import { usePermissions } from "../usePermissions.ts";
 import { BackupChoice } from "./BackupChoice.tsx";
-import { BackupRecords } from "./BackupRecords.tsx";
+import { BackupRecords, type ReviewIssue } from "./BackupRecords.tsx";
 import {
   backupPanel,
   backupReceipt,
@@ -44,11 +58,14 @@ export function BackupPane({
   backup,
   setBackup,
   selected,
+  select,
   locate,
   focus,
 }: BackupProps & {
   /** 任务页当前定位的备份编号，须先重新查询才能展示。 */
   selected: string;
+  /** 确认时固定本条签收，重查后仍应显示原失败结果。 */
+  select: (id: string) => void;
   /** 提交时用空编号登记决定键。收到签收后只定位仍在等待的决定。 */
   locate: (requestKey: string, id: string) => void;
   /** 记录首次可见时按任务页的最新选择聚焦。 */
@@ -58,11 +75,14 @@ export function BackupPane({
   const decide = useDecision();
   const action = useAction(expire);
   const [view, setView] = useState<BackupPanel | null>(null);
-  const [revoking, setRevoking] = useState(false);
+  const [operation, setOperation] = useState<"submit" | "revoke" | "review">(
+    "submit",
+  );
   const [ready, setReady] = useState(false);
   const [problem, setProblem] = useState("");
   const [message, setMessage] = useState("");
   const [warning, setWarning] = useState("");
+  const [issue, setIssue] = useState<ReviewIssue | null>(null);
   // 同一修订的正常轮询不能反复中断耗时清单。身份变动或撤权仍须立即废弃在途结果。
   const identity = status?.head.identity;
   const revision = status?.head.revision;
@@ -105,6 +125,18 @@ export function BackupPane({
           }
         }
         if (signal.aborted) return;
+        setIssue((old) =>
+          old &&
+          data.jobs.some(
+            (j) =>
+              j.state === "failed" &&
+              !j.reviewed &&
+              j.id === old.id &&
+              j.report === old.report,
+          )
+            ? old
+            : null,
+        );
         setView((last) => newerBackups(last, data));
         setReady(true);
         setProblem("");
@@ -148,6 +180,22 @@ export function BackupPane({
       ? view
       : null;
   const active = panel?.jobs.some((j) => "grant" in j);
+  const interrupted = useRef("");
+  const reload = useRef<HTMLButtonElement>(null);
+  const remember = useCallback((id: string) => {
+    interrupted.current = id;
+  }, []);
+  // 轮询换回执或改权时，旧确认组会移除。新清单到达前用户可能已移到其他位置。
+  useLayoutEffect(() => {
+    if (action.pending || document.hidden) interrupted.current = "";
+    if (!panel || !interrupted.current) return;
+    const id = interrupted.current;
+    interrupted.current = "";
+    if (document.activeElement !== document.body) return;
+    const row = document.getElementById("backup-" + id);
+    if (row?.getClientRects().length) row.focus();
+    else reload.current?.focus();
+  }, [panel, action.pending]);
   const mayRepeat =
     panel &&
     backup &&
@@ -157,7 +205,7 @@ export function BackupPane({
   function submit(c: BackupCommand) {
     action.submit(
       async (signal) => {
-        setRevoking(false);
+        setOperation("submit");
         locate(c.requestKey, "");
         setBackup(c);
         setWarning("");
@@ -183,7 +231,7 @@ export function BackupPane({
   function revoke(grant: string, id: string) {
     if (!panel) return;
     const cmd = { ...decide(panel.head, "revoke", grant), grant, backup: id };
-    setRevoking(true);
+    setOperation("revoke");
     setMessage("");
     setWarning("");
     action.submit(
@@ -202,11 +250,50 @@ export function BackupPane({
       },
     );
   }
+  function review(id: string, report: string) {
+    if (!panel || backup || active) return;
+    const cmd = { ...decision(panel.head), id, report, confirm: true };
+    action.submit(
+      async (signal) => {
+        setOperation("review");
+        setIssue(null);
+        select(id);
+        setWarning("");
+        setMessage("");
+        setReady(false);
+        const response = await request(
+          "/api/backups/review",
+          token,
+          cmd,
+          AbortSignal.any([signal, AbortSignal.timeout(8000)]),
+        );
+        if (!record(response) || response.reviewed !== true) return invalid();
+      },
+      // 成功也要重新查原记录，只有清单能证明此刻人工核对仍然有效。
+      refresh,
+      (err) => {
+        setIssue({
+          id,
+          report,
+          text:
+            err instanceof Rejected
+              ? feedback(err)
+              : "未能确认人工核对结果，请以重新查询的备份记录为准。",
+        });
+        refresh();
+      },
+    );
+  }
   return (
     <section className="panel backups" aria-label="手动备份">
       <div className="row spread">
         <h2>手动备份</h2>
-        <button type="button" disabled={action.pending} onClick={refresh}>
+        <button
+          ref={reload}
+          type="button"
+          disabled={action.pending}
+          onClick={refresh}
+        >
           刷新备份
         </button>
       </div>
@@ -225,15 +312,22 @@ export function BackupPane({
       {action.pending ? (
         <div className="row spread">
           <p role="status">
-            {revoking ? "正在撤销本次备份…" : "正在提交本次选择…"}
+            {operation === "review"
+              ? "正在记录人工核对…"
+              : operation === "revoke"
+                ? "正在撤销本次备份…"
+                : "正在提交本次选择…"}
           </p>
           <button
             onClick={() => {
               action.stopWaiting();
-              changed();
+              if (operation === "review") refresh();
+              else changed();
             }}
           >
-            {revoking ? "停止等待并核对进度" : "停止等待并查询签收"}
+            {operation === "submit"
+              ? "停止等待并查询签收"
+              : "停止等待并核对进度"}
           </button>
           <small>停止网页等待不会取消已签收的任务。</small>
         </div>
@@ -299,6 +393,9 @@ export function BackupPane({
           selected={selected}
           panel={panel}
           revoke={revoke}
+          review={active || backup ? null : review}
+          issue={issue}
+          remember={remember}
           focus={focus}
         />
       )}

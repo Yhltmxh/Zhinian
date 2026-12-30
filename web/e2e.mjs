@@ -6,6 +6,7 @@ import {
 } from "./export-fixture.mjs";
 import { chromium } from "playwright";
 import { checkMessageFocus } from "./message-focus-e2e.mjs";
+import { checkBackupReview } from "./backup-review-e2e.mjs";
 import {
   checkEmptyMessages,
   checkMessageTargets,
@@ -1046,6 +1047,8 @@ try {
   );
   stage = "交错查回签收、重查授权和收起备份均保留最近的选择";
   await checkMessageFocus(observer, backupId);
+  stage = "人工核对只处理明确确认的失败回执，丢响应不重交";
+  await checkBackupReview(observer);
   stage = "重新打开备份记录不重发";
   await goTo(observer, "归档");
   await goTo(observer, "任务");

@@ -1,5 +1,6 @@
 /** 根据后台可核实的进度展示备份回执。没有成品证据时不提供成功提示或下载。 */
 import type { BackupJob, BackupPanel } from "./backups.ts";
+import { ReviewBackup } from "./ReviewBackup.tsx";
 
 const date = new Intl.DateTimeFormat("zh-CN", {
   dateStyle: "medium",
@@ -24,6 +25,16 @@ const reasons = {
   verification: "未能核实副本，请保留现场。",
 };
 
+/** 只有对应失败回执仍待核对时才显示上一次提交的反馈。 */
+export interface ReviewIssue {
+  /** 用户核对的原备份。 */
+  id: string;
+  /** 提交时看到的失败回执指纹。 */
+  report: string;
+  /** 只显示本地生成的提示。 */
+  text: string;
+}
+
 /** 终态不再提供停止入口。正在签收或撤销时不接受重复操作。 */
 interface RecordProps {
   /** 仅包含同一轮核实的可见结果。 */
@@ -34,11 +45,17 @@ interface RecordProps {
   focus: (element: HTMLElement | null) => void;
   /** 只撤销这一份的决定，不移除已有成品。 */
   revoke: (grant: string, id: string) => void;
+  /** 只确认一份待核对回执。备份进行中或签收结果不明时不可用。 */
+  review: ((id: string, report: string) => void) | null;
+  /** 其他记录和已核实的结果不能沿用旧提示。 */
+  issue: ReviewIssue | null;
+  /** 待确认内容失效后，按签收号找回原行。 */
+  remember: (id: string) => void;
 }
 
 function result(
   j: BackupJob,
-  { panel, revoke }: RecordProps,
+  { panel, revoke, review, issue, remember }: RecordProps,
   focus?: RecordProps["focus"],
 ) {
   const scope = [
@@ -51,6 +68,7 @@ function result(
     .join("、");
   return (
     <article
+      id={"backup-" + j.id}
       className="backup-result"
       key={j.id}
       ref={focus}
@@ -60,7 +78,9 @@ function result(
       <div className="row spread">
         <h3>{scope}</h3>
         <span className={j.state === "failed" ? "backup-warning" : "tag"}>
-          {j.review ? "待核对" : states[j.state]}
+          {j.state === "failed" && j.review && !j.reviewed
+            ? "待核对"
+            : states[j.state]}
         </span>
       </div>
       <p>
@@ -108,13 +128,40 @@ function result(
       ) : j.state === "failed" ? (
         <>
           <p>{reasons[j.reason]}</p>
-          {j.review && (
-            <p role="alert">
-              需人工核对。请保留原目标中的 .part 和 .zip
-              文件，不要覆盖或再次提交。
-            </p>
+          {j.reviewed ? (
+            <p>已人工核对。备份未完成，请保留原文件。</p>
+          ) : (
+            j.review && (
+              <p role="alert">
+                需人工核对。请保留原目标中的 .part 和 .zip
+                文件，不要覆盖或再次提交。
+              </p>
+            )
           )}
           <code>{j.id}</code>
+          {!j.reviewed && issue?.id === j.id && issue.report === j.report && (
+            <p role="alert">{issue.text}</p>
+          )}
+          {j.review &&
+            !j.reviewed &&
+            (!j.report ? (
+              <p role="alert">
+                无法核实人工核对记录，请保留本机数据，检查存储后再刷新备份。
+              </p>
+            ) : review ? (
+              <ReviewBackup
+                key={[panel.head.identity, panel.head.revision, j.report].join(
+                  "-",
+                )}
+                id={j.id}
+                target={j.target}
+                report={j.report}
+                remember={remember}
+                confirm={review}
+              />
+            ) : (
+              <small>请等当前备份和签收核对结束后再确认。</small>
+            ))}
         </>
       ) : j.stopping ? (
         <p>本次许可已失效，正在核对最终结果。</p>
@@ -137,7 +184,10 @@ export function BackupRecords(props: RecordProps) {
   const { jobs, isolated } = props.panel;
   const selected = jobs.find((j) => j.id === props.selected)?.id;
   const visible = (j: BackupJob, i: number) =>
-    i === 0 || j.id === selected || "grant" in j || j.review;
+    i === 0 ||
+    j.id === selected ||
+    "grant" in j ||
+    (j.state === "failed" && j.review && !j.reviewed);
   const current = jobs.filter(visible);
   const past = jobs.filter((j, i) => !visible(j, i));
   return (

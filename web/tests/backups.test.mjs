@@ -116,8 +116,11 @@ test("本次目标、库选择和权限修订都要能核对", () => {
   }
 });
 test("核对单次签收与完整选择，拒绝他人回执或自行扩大范围", async () => {
-  for (const j of [queued, verified, failed])
+  for (const j of [queued, verified, failed, { ...failed, review: false }]) {
     assert.equal((await backupReceipt(j, cmd)).id, j.id);
+    // 查回丢失的签收会先核对整份清单，再用已解析的单条回执核对原命令。
+    assert.equal((await backupReceipt(backupJob(j), cmd)).id, j.id);
+  }
   for (const patch of [
     { id: "B" + identity },
     { grant },
@@ -187,6 +190,31 @@ test("区分校验完成、执行中和需人工核对，防止缺项被默认�
   ])
     assert.throws(() => backupJob({ ...queued, ...patch }));
 });
+test("人工核对只属于指定的失败回执，无法核实时不接受确认", () => {
+  const report = hash("本次失败回执");
+  const pending = { ...failed, report };
+  const checked = { ...pending, reviewed: true };
+  assert.equal(backupJob(failed).report, undefined);
+  assert.equal(backupJob(pending).report, report);
+  assert.equal(backupJob(pending).reviewed, false);
+  assert.equal(backupJob(checked).reviewed, true);
+  assert.equal(backupJob(checked).state, "failed");
+  for (const value of [
+    { ...verified, report },
+    { ...queued, reviewed: true },
+    { ...failed, reviewed: true },
+    { ...failed, report: "file" },
+    { ...pending, reviewed: 1 },
+    { ...pending, review: false },
+    { ...checked, review: false },
+  ])
+    assert.throws(() => backupJob(value));
+  // 核对记录损坏时，即使备份进度修订不变也必须重新提示。
+  const past = backupPanel({ ...panel, jobs: [checked] }, status);
+  const broken = backupPanel({ ...panel, jobs: [failed] }, status);
+  assert.equal(newerBackups(past, broken).jobs[0].reviewed, false);
+});
+
 test("备份与扫描或上传互斥时说明需要等待，存储故障不推断为拒绝", async (t) => {
   let error = "backup_busy",
     status = 409;

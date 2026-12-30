@@ -1251,8 +1251,10 @@ small {
   margin: 8px 0 18px;
 }
 .backup-result[aria-current] {
-  outline: 2px solid var(--accent);
-  outline-offset: 3px;
+  border-radius: 9px;
+  background: #f4faf8;
+  box-shadow: inset 0 0 0 2px var(--accent);
+  padding: 13px 16px;
 }
 .backup-choice fieldset {
   min-width: 0;

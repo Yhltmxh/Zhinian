@@ -103,6 +103,8 @@ export function backupJob(value: unknown) {
     cutoff,
     state,
     review,
+    report,
+    reviewed,
     grant,
     digest: sum,
     size,
@@ -141,6 +143,12 @@ export function backupJob(value: unknown) {
   if (state !== "failed" && (review || value.reason !== undefined))
     return invalid();
   if (
+    (report !== undefined && (!review || !digest(report))) ||
+    (reviewed !== undefined && typeof reviewed !== "boolean") ||
+    (reviewed === true && !digest(report))
+  )
+    return invalid();
+  if (
     value.stopping !== undefined &&
     (typeof value.stopping !== "boolean" ||
       state === "failed" ||
@@ -170,7 +178,14 @@ export function backupJob(value: unknown) {
     return invalid();
   if (state === "failed") {
     if (revision < 2 || grant !== undefined) return invalid();
-    return { ...base, state, reason: reason(value.reason) } as const;
+    // 旧回执或人工记录损坏时没有指纹。保留失败提示，不能据此新增确认。
+    return {
+      ...base,
+      state,
+      reason: reason(value.reason),
+      report,
+      reviewed: reviewed === true,
+    } as const;
   }
   if (
     !grantID(grant) ||

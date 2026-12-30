@@ -181,18 +181,24 @@ export function Tasks(props: BackupProps) {
     },
     [target],
   );
-  const locateBackup = useCallback((requestKey: string, id: string) => {
-    if (!id) {
-      // 本页明确提交后才等待新编号。跨页查回或后来改选了任务时只提示，不跳转。
-      pendingBackup.current = requestKey;
-    } else {
-      if (pendingBackup.current !== requestKey) return;
-      pendingBackup.current = "";
-    }
+  const selectBackup = useCallback((id: string) => {
     pendingFocus.current = id;
     setTarget(id);
     history.replaceState(id ? { backup: id } : null, "");
   }, []);
+  const locateBackup = useCallback(
+    (requestKey: string, id: string) => {
+      if (!id) {
+        // 本页明确提交后才等待新编号。跨页查回或后来改选了任务时只提示，不跳转。
+        pendingBackup.current = requestKey;
+      } else {
+        if (pendingBackup.current !== requestKey) return;
+        pendingBackup.current = "";
+      }
+      selectBackup(id);
+    },
+    [selectBackup],
+  );
   const action = useAction(expire);
   const { list, error, reload, acknowledge } = useJobs(
     token,
@@ -357,6 +363,7 @@ export function Tasks(props: BackupProps) {
         <BackupPane
           {...props}
           selected={target}
+          select={selectBackup}
           locate={locateBackup}
           focus={focusBackup}
         />
