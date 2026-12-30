@@ -5,6 +5,7 @@ import {
   extendedExport,
 } from "./export-fixture.mjs";
 import { chromium } from "playwright";
+import { checkTaskDisconnect, checkTaskRecheck } from "./task-e2e.mjs";
 import {
   checkSettings,
   checkSettingsRevoke,
@@ -302,6 +303,12 @@ try {
     .getByRole("button", { name: new RegExp(first.slice(-8)) })
     .click();
   assert.equal(await idOf(reopened), first);
+  stage = "断线与超时隐藏任务，重连仍选原来的第二条";
+  await checkTaskDisconnect(reopened);
+  stage = "跨页返回的单项回执不恢复整个任务清单";
+  await checkTaskRecheck(reopened);
+  assert.equal(await idOf(reopened), first);
+  stage = "刷新定位原任务";
   await reopened.reload();
   await promisify(execFile)(executable, args, {
     cwd: root,
