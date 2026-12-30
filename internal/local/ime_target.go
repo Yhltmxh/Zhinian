@@ -174,6 +174,8 @@ type IMESpace struct {
 	History []IMESite
 	// Outputs 只列本目标有发布回执的版本目录。完整性还须按权核对对应两表。
 	Outputs []IMEFolder
+	// Required 为本次已获读权的上次发布和可选部署基准，暂存前核查，发布时持有原件。
+	Required []IMEStamp
 	// Fresh 为真时连完全相同的旧目标也不可复用。
 	Fresh bool
 }
@@ -192,8 +194,16 @@ func (t *IMETarget) Check(space IMESpace) error { return t.check(space, nil) }
 
 // 签收后的本次暂存是唯一例外。先验历史关系再列出直属名称，不遍历陌生目录或打开未知内容。
 func (t *IMETarget) check(space IMESpace, stage *IMEFolder) error {
+	return t.checkBeforeMove(space, stage, nil)
+}
+
+// Windows 已持有独占改名句柄时不能按原名再打开暂存目录。仍查原件身份及全部直属名称。
+func (t *IMETarget) checkBeforeMove(space IMESpace, stage *IMEFolder, held *os.File) error {
 	if err := t.verify(); err != nil {
 		return err
+	}
+	if !imeStreams(t.dir.handle, true) {
+		return errUnsafe
 	}
 	id := t.site.ID()
 	existing := false
@@ -238,7 +248,12 @@ func (t *IMETarget) check(space IMESpace, stage *IMEFolder) error {
 		if expected == "" {
 			return errUnsafe
 		}
-		if err := t.matchDirectory(name, expected); err != nil {
+		if held != nil && stage != nil && name == stage.temporary() {
+			key, err := fileIdentity(held)
+			if err != nil || key.id() != expected || !key.sameMount(t.dir.key) || !imeStreams(held, true) {
+				return errUnsafe
+			}
+		} else if err := t.matchDirectory(name, expected); err != nil {
 			return err
 		}
 		delete(allowed, name)
@@ -273,7 +288,7 @@ func (t *IMETarget) matchDirectory(name, id string) error {
 	}
 	info, statErr := f.Stat()
 	key, keyErr := fileIdentity(f)
-	ok := statErr == nil && keyErr == nil && key.sameMount(t.dir.key) && key.id() == id && os.SameFile(info, before) && privateAccess(f, info)
+	ok := statErr == nil && keyErr == nil && key.sameMount(t.dir.key) && key.id() == id && os.SameFile(info, before) && privateAccess(f, info) && imeStreams(f, true)
 	if f.Close() != nil || !ok {
 		return errUnsafe
 	}

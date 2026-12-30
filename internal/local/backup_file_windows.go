@@ -11,7 +11,7 @@ import (
 )
 
 // 从创建开始禁止共享写入和删除，避免在复制中让后续字节跟随文件移到获准目录之外。
-func createBackup(dir *os.Root, name string) (*os.File, error) {
+func createPrivateOutput(dir *os.Root, name string) (*os.File, error) {
 	full := `\\?\` + filepath.Join(dir.Name(), name)
 	path, err := windows.UTF16PtrFromString(full)
 	if err != nil {
@@ -25,12 +25,12 @@ func createBackup(dir *os.Root, name string) (*os.File, error) {
 }
 
 // 发布和清理都由已核对内容的同一句柄执行，复查成品时不申请删除权。
-func guardBackup(dir *os.Root, name string, p BackupStamp, change bool) (*os.File, error) {
+func guardOutput(dir *os.Root, name string, size int64, expected Baseline, change bool) (*os.File, error) {
 	var access uint32
 	if change {
 		access = windows.DELETE
 	}
-	return lockVersion(dir, name, p.Size, Baseline{Identity: p.File, Digest: p.Digest}, access, windows.FILE_SHARE_READ)
+	return lockVersion(dir, name, size, expected, access, windows.FILE_SHARE_READ)
 }
 
 // 采用 FILE_RENAME_INFORMATION 的同目录单名形式。替换标志和目标目录句柄保持为零。
