@@ -13,6 +13,25 @@ interface Props {
 }
 
 const blank = { text: "", code: "" };
+const pane = { draft: blank, search: "", filter: "全部" };
+const labels = {
+  word: {
+    text: "词语",
+    code: "拼音",
+    item: "词条",
+    sample: "知年",
+    example: "zhi nian",
+    rule: "每词 1 至 32 个汉字。小写无调拼音，以空格分隔。",
+  },
+  phrase: {
+    text: "短语",
+    code: "短码",
+    item: "短语",
+    sample: "知年测试短语",
+    example: "zncs",
+    rule: "每句 1 至 256 个字符，限单行。短码用 2 至 16 个小写英文字母。",
+  },
+};
 const filterNames = ["全部", "已选用", "已排除", "有错误"];
 
 /** 手填草稿只在组件中持有。失联或改权撤下预览，允许继续修改自己的输入。 */
@@ -20,14 +39,24 @@ export function Workbench({ token, expire, onDirty }: Props) {
   const { status, error, changed, watch } = usePermissions(token, expire);
   const action = useAction(expire);
   const [rows, setRows] = useState<Entry[]>([]);
-  const [draft, setDraft] = useState(blank);
-  const [search, setSearch] = useState("");
-  const [filter, setFilter] = useState("全部");
+  const [kind, setKind] = useState<Entry["kind"]>("word");
+  const [panes, setPanes] = useState({ word: pane, phrase: pane });
+  const { draft, filter, search } = panes[kind];
+  const copy = labels[kind];
+  function changePane(next: Partial<typeof pane>) {
+    setPanes((current) => ({
+      ...current,
+      [kind]: { ...current[kind], ...next },
+    }));
+  }
   const [notice, setNotice] = useState("");
   const [result, setResult] = useState<Awaited<
     ReturnType<typeof previewBatch>
   > | null>(null);
-  const hasInput = !!(draft.text || draft.code);
+  const typing = !!(draft.text || draft.code);
+  const hasInput = Object.values(panes).some(
+    ({ draft }) => draft.text || draft.code,
+  );
   const dirty = hasInput || rows.length > 0;
   const preview =
     result &&
@@ -65,16 +94,24 @@ export function Workbench({ token, expire, onDirty }: Props) {
     );
     return () => window.clearTimeout(timer);
   }, [result]);
-  const focusProblem = useCallback((issue: Problem) => {
-    setSearch("");
-    setFilter("全部");
-    const id =
-      "ime-" +
-      issue.line +
-      "-" +
-      (issue.field === "row" ? "text" : issue.field);
-    requestAnimationFrame(() => document.getElementById(id)?.focus());
-  }, []);
+  const focusProblem = useCallback(
+    (issue: Pick<Problem, "line" | "field">) => {
+      const type = rows[issue.line - 1]?.kind;
+      if (!type) return;
+      setKind(type);
+      setPanes((current) => ({
+        ...current,
+        [type]: { ...current[type], search: "", filter: "全部" },
+      }));
+      const id =
+        "ime-" +
+        issue.line +
+        "-" +
+        (issue.field === "row" ? "text" : issue.field);
+      requestAnimationFrame(() => document.getElementById(id)?.focus());
+    },
+    [rows],
+  );
   useEffect(() => {
     if (!preview) return;
     const handle = requestAnimationFrame(() => {
@@ -86,10 +123,12 @@ export function Workbench({ token, expire, onDirty }: Props) {
   }, [focusProblem, preview]);
 
   const issues = new Map(preview?.errors.map((e) => [e.line, e]));
+  const active = rows.filter((r) => r.kind === kind);
   const matching = rows
     .map((entry, i) => ({ entry, line: i + 1 }))
     .filter(({ entry, line }) => {
       if (
+        entry.kind !== kind ||
         (filter === "已选用" && !entry.selected) ||
         (filter === "已排除" && entry.selected) ||
         (filter === "有错误" && !issues.has(line))
@@ -107,17 +146,12 @@ export function Workbench({ token, expire, onDirty }: Props) {
   function edit(next: Entry[]) {
     resetPreview();
     setRows(next);
-    if (filter === "有错误") setFilter("全部");
+    if (filter === "有错误") changePane({ filter: "全部" });
   }
   function add() {
-    if (!hasInput || rows.length >= 1000) return;
-    edit([
-      ...rows,
-      { ...draft, id: requestKey(), kind: "word", selected: true },
-    ]);
-    setDraft(blank);
-    setSearch("");
-    setFilter("全部");
+    if (!typing || rows.length >= 1000) return;
+    edit([...rows, { ...draft, id: requestKey(), kind, selected: true }]);
+    changePane(pane);
     first.current?.focus();
   }
   function selectAll(selected: boolean) {
@@ -141,7 +175,7 @@ export function Workbench({ token, expire, onDirty }: Props) {
       },
     );
   }
-  const count = rows.filter((r) => r.selected).length;
+  const count = active.filter((r) => r.selected).length;
 
   return (
     <section
@@ -169,13 +203,30 @@ export function Workbench({ token, expire, onDirty }: Props) {
           </h1>
           {dirty && <span className="tag">未保存 · 仅本页</span>}
         </div>
-        <p>手填个人词，核对雾凇全拼。知年不读取输入记录和输入法目录。</p>
+        <p>
+          手填个人词和快捷短语，核对雾凇全拼。知年不读取输入记录和输入法目录。
+        </p>
       </header>
-      <section className="panel ime-editor">
+      <section className="panel ime-editor" data-kind={kind}>
         <div className="row spread">
-          <h2>个人词库</h2>
+          <div className="ime-switch" role="group" aria-label="编辑哪一表">
+            <button
+              type="button"
+              aria-pressed={kind === "word"}
+              onClick={() => setKind("word")}
+            >
+              个人词库
+            </button>
+            <button
+              type="button"
+              aria-pressed={kind === "phrase"}
+              onClick={() => setKind("phrase")}
+            >
+              快捷短语
+            </button>
+          </div>
           <small>
-            选用 {count} · 排除 {rows.length - count}
+            本表选用 {count} · 排除 {active.length - count}
           </small>
         </div>
         <form
@@ -198,64 +249,59 @@ export function Workbench({ token, expire, onDirty }: Props) {
           }}
         >
           <div>
-            <label htmlFor="ime-text">词语</label>
+            <label htmlFor="ime-text">{copy.text}</label>
             <textarea
               id="ime-text"
               ref={first}
               rows={1}
-              placeholder="知年"
+              placeholder={copy.sample}
               autoComplete="off"
               spellCheck={false}
               value={draft.text}
               onChange={(e) => {
                 resetPreview();
-                setDraft({ ...draft, text: e.target.value });
+                changePane({ draft: { ...draft, text: e.target.value } });
               }}
             />
           </div>
           <div>
-            <label htmlFor="ime-code">拼音</label>
+            <label htmlFor="ime-code">{copy.code}</label>
             <textarea
               id="ime-code"
               rows={1}
-              placeholder="zhi nian"
+              placeholder={copy.example}
               autoCapitalize="off"
               autoComplete="off"
               spellCheck={false}
               value={draft.code}
               onChange={(e) => {
                 resetPreview();
-                setDraft({ ...draft, code: e.target.value });
+                changePane({ draft: { ...draft, code: e.target.value } });
               }}
             />
           </div>
-          <button
-            className="primary"
-            disabled={!hasInput || rows.length >= 1000}
-          >
-            添加词条
+          <button className="primary" disabled={!typing || rows.length >= 1000}>
+            添加{copy.item}
           </button>
         </form>
-        <small>
-          每词 1 至 32 个汉字。小写无调拼音，以空格分隔。按 Enter 添加。
-        </small>
+        <small>{copy.rule}按 Enter 添加。</small>
         {rows.length >= 1000 && (
           <p role="alert">本批已满 1000 行，含排除项。请移除不用的行再添加。</p>
         )}
-        {rows.length > 0 ? (
+        {active.length > 0 ? (
           <>
             <div className="ime-tools row">
               <input
                 type="search"
-                aria-label="搜索词条"
-                placeholder="搜索词语或拼音"
+                aria-label={"搜索" + copy.item}
+                placeholder={"搜索" + copy.text + "或" + copy.code}
                 value={search}
-                onChange={(e) => setSearch(e.target.value)}
+                onChange={(e) => changePane({ search: e.target.value })}
               />
               <select
-                aria-label="筛选词条"
+                aria-label={"筛选" + copy.item}
                 value={filter}
-                onChange={(e) => setFilter(e.target.value)}
+                onChange={(e) => changePane({ filter: e.target.value })}
               >
                 {filterNames.map((name) => (
                   <option key={name}>{name}</option>
@@ -298,7 +344,7 @@ export function Workbench({ token, expire, onDirty }: Props) {
                     </label>
                     <textarea
                       rows={1}
-                      aria-label={label + "词语"}
+                      aria-label={label + copy.text}
                       id={prefix + "text"}
                       autoComplete="off"
                       spellCheck={false}
@@ -309,7 +355,7 @@ export function Workbench({ token, expire, onDirty }: Props) {
                     />
                     <textarea
                       rows={1}
-                      aria-label={label + "拼音"}
+                      aria-label={label + copy.code}
                       id={prefix + "code"}
                       autoComplete="off"
                       autoCapitalize="off"
@@ -338,7 +384,7 @@ export function Workbench({ token, expire, onDirty }: Props) {
           </>
         ) : (
           <p className="ime-empty">
-            还没有词条。添加后可以直接改字、改音，取消勾选即可排除。
+            还没有{copy.item}。添加后可直接编辑，取消勾选即可排除。
           </p>
         )}
         <div className="stats">
@@ -351,8 +397,8 @@ export function Workbench({ token, expire, onDirty }: Props) {
           </button>
           <p>
             {hasInput
-              ? "请先添加正在填写的词条，或清空输入框。"
-              : "本次将全部行交给本机后台校验，含排除项。词条不会保存到磁盘。"}
+              ? "请先添加两表中正在填写的内容，或清空对应的输入框。"
+              : "本次将两表全部行交给本机后台校验，含排除项。词条不会保存到磁盘。"}
           </p>
         </div>
         {(notice || error) && <p role="alert">{notice || error}</p>}
@@ -369,9 +415,36 @@ export function Workbench({ token, expire, onDirty }: Props) {
       </section>
       {preview && !preview.errors.length && (
         <section className="panel ime-output" ref={output} tabIndex={-1}>
-          <h2>词库预览 · {preview.words} 条</h2>
+          <div className="row spread">
+            <h2>两表预览</h2>
+            <small>
+              选用 {preview.words + preview.phrases} 条 · 排除{" "}
+              {rows.length - preview.words - preview.phrases} 条
+            </small>
+          </div>
+          {preview.notices.map((n) => (
+            <div key={n.line + "-" + n.related} className="ime-warning">
+              <span>
+                第 {n.line} 行与第 {n.related}{" "}
+                行短码相同。请换码，或核对后保留多句。
+              </span>
+              {[n.line, n.related].map((line) => (
+                <button
+                  key={line}
+                  className="quiet"
+                  onClick={() => focusProblem({ line, field: "code" })}
+                >
+                  定位第 {line} 行
+                </button>
+              ))}
+            </div>
+          ))}
+          <h3>个人词库 · {preview.words} 条</h3>
           <p>zhinian.dict.yaml · 请自行核对多音字的实际读音。</p>
           <pre>{preview.dictionary}</pre>
+          <h3>快捷短语 · {preview.phrases} 条</h3>
+          <p>zhinian_phrase.txt · 请留意日期、简拼等已有触发码。</p>
+          <pre>{preview.table}</pre>
         </section>
       )}
     </section>

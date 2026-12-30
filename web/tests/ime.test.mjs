@@ -6,6 +6,8 @@ import { expectedID, permissions, sourceLabel } from "../src/permissions.ts";
 import { previewBatch, parsePreview } from "../src/ime/preview.ts";
 
 const time = "2026-12-30T08:00:00Z";
+const emptyTable =
+  "# Rime table\n# coding: utf-8\n#@/db_name\tzhinian_phrase.txt\n#@/db_type\ttabledb\n";
 const grant = "G" + "a".repeat(64);
 const head = { identity: "b".repeat(64), revision: 1 };
 const collect = {
@@ -69,14 +71,19 @@ test("核对预览归属、行数及可定位的字段错误", () => {
     grant,
     expires: time,
     errors: [],
+    notices: [],
+    phrases: 0,
+    table: emptyTable,
     words: 1,
-    dictionary: "# Rime dictionary\n...\n知年\tzhi nian\t100\n",
+    dictionary:
+      '# Rime dictionary\n# encoding: utf-8\n---\nname: zhinian\nversion: "1"\nsort: by_weight\nuse_preset_vocabulary: false\n...\n知年\tzhi nian\t100\n',
   };
   assert.deepEqual(parsePreview(good, grant, rows), good);
   const bad = {
     ...good,
     errors: [{ line: 1, field: "code", reason: "syllables" }],
     dictionary: "",
+    table: "",
     words: 0,
   };
   assert.deepEqual(parsePreview(bad, grant, rows), bad);
@@ -108,6 +115,73 @@ test("核对预览归属、行数及可定位的字段错误", () => {
   }
 });
 
+test("两表独立计数，重码提示能够定位到选用行", () => {
+  const phrase = { ...rows[0], kind: "phrase", text: "Hello", code: "zncs" };
+  const mixed = [
+    ...rows,
+    { ...phrase, id: "2".repeat(32) },
+    { ...phrase, id: "3".repeat(32), text: "你好" },
+  ];
+  const conflict = { line: 3, related: 2, reason: "shortcut" };
+  const good = {
+    grant,
+    expires: time,
+    words: 1,
+    phrases: 2,
+    errors: [],
+    notices: [conflict],
+    dictionary:
+      '# Rime dictionary\n# encoding: utf-8\n---\nname: zhinian\nversion: "1"\nsort: by_weight\nuse_preset_vocabulary: false\n...\n知年\tzhi nian\t100\n',
+    table: emptyTable + "Hello\tzncs\t1\n你好\tzncs\t1\n",
+  };
+  assert.deepEqual(parsePreview(good, grant, mixed), good);
+  for (const change of [
+    { table: "" },
+    { table: good.dictionary },
+    { table: emptyTable },
+    { table: good.table.replace("tabledb", "bad") },
+    { dictionary: good.dictionary.replace("...", "name: other\n...") },
+    { table: good.table.replace("Hello", "Hi") },
+    { notices: [] },
+    { notices: [conflict, conflict] },
+    { notices: [{ ...conflict, line: 2, related: 3 }] },
+    { phrases: 3 },
+    { words: 3 },
+    { notices: null },
+    { notices: [{ ...conflict, reason: "x" }] },
+    { notices: [{ ...conflict, related: 3 }] },
+    { notices: [{ ...conflict, line: 0 }] },
+    { notices: [{ ...conflict, related: 1 }] },
+  ]) {
+    assert.throws(() => parsePreview({ ...good, ...change }, grant, mixed));
+  }
+  const bad = {
+    ...good,
+    words: 0,
+    phrases: 0,
+    notices: [],
+    table: "",
+    dictionary: "",
+    errors: [
+      { line: 2, field: "text", reason: "phrase" },
+      { line: 3, field: "code", reason: "shortcut" },
+    ],
+  };
+  assert.deepEqual(parsePreview(bad, grant, mixed), bad);
+  for (const errors of [
+    [{ line: 2, field: "text", reason: "han" }],
+    [{ line: 3, field: "code", reason: "pinyin" }],
+    [{ line: 1, field: "code", reason: "shortcut" }],
+    [{ line: 1, field: "text", reason: "phrase" }],
+    [bad.errors[0], bad.errors[0]],
+    [...bad.errors].reverse(),
+  ])
+    assert.throws(() => parsePreview({ ...bad, errors }, grant, mixed));
+  assert.throws(() =>
+    parsePreview({ ...bad, notices: [conflict] }, grant, mixed),
+  );
+});
+
 test("跨页变化在传输前阻止发出正文，移交后不交付迟到预览", async (t) => {
   let id = "",
     sent = 0,
@@ -129,8 +203,12 @@ test("跨页变化在传输前阻止发出正文，移交后不交付迟到预�
       grant: id,
       expires: new Date(expiresAt).toISOString(),
       errors: [],
+      notices: [],
+      phrases: 0,
+      table: emptyTable,
       words: 1,
-      dictionary: "# Rime dictionary\n...\n知年\tzhi nian\t100\n",
+      dictionary:
+        '# Rime dictionary\n# encoding: utf-8\n---\nname: zhinian\nversion: "1"\nsort: by_weight\nuse_preset_vocabulary: false\n...\n知年\tzhi nian\t100\n',
     });
   });
   for (const calls of [0, 1]) {

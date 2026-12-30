@@ -19,11 +19,11 @@ var pinyin = regexp.MustCompile(`^[a-z]+( [a-z]+)*$`)
 type Row struct {
 	// ID 为 32 位小写十六进制稳定编号，编辑时不随内容变化。
 	ID string `json:"id"`
-	// Kind 表示词表类型，个人词为 word。
+	// Kind 表示词表类型，个人词为 word，快捷短语为 phrase。
 	Kind string `json:"kind"`
 	// Text 是输入的原文，不修剪空白。
 	Text string `json:"text"`
-	// Code 是以半角空格分隔的小写拼音。
+	// Code 是以半角空格分隔的小写拼音或连续的短码。
 	Code string `json:"code"`
 	// Selected 只控制是否列入输出。
 	Selected bool `json:"selected"`
@@ -39,17 +39,33 @@ type Issue struct {
 	Reason string `json:"reason"`
 }
 
+// Notice 说明两条选用行之间需要核对的关系，不携带正文。
+type Notice struct {
+	// Line 和 Related 都按未筛选的整个草稿编号。
+	Line int `json:"line"`
+	// Related 指向本组首次出现或另一表中对应的行。
+	Related int `json:"related"`
+	// Reason 由工作台映射为核对或换码提示。
+	Reason string `json:"reason"`
+}
+
 // Result 返回全批校验结果。任一行无效时不交付部分词表。
 type Result struct {
 	// Errors 按原顺序列出需要更正的行。
 	Errors []Issue `json:"errors"`
+	// Notices 不影响临时预览，保留冲突需在后续操作中明确决定。
+	Notices []Notice `json:"notices"`
+	// Phrases 为实际输出的短语数。
+	Phrases int `json:"phrases"`
+	// Table 是独立的短语表，编码不插入空格。
+	Table string `json:"table"`
 	// Words 为实际输出的个人词数。
 	Words int `json:"words"`
 	// Dictionary 是含文件头、Tab 和末尾 LF 的完整 UTF-8 文本。
 	Dictionary string `json:"dictionary"`
 }
 
-// Preview 按传入顺序校验并生成指定正整数版本的个人词表。调用者管理版本和权限。
+// Preview 按传入顺序校验并生成指定正整数版本的两表。调用者管理版本和权限。
 func Preview(version uint64, rows []Row) Result {
 	var result Result
 	if len(rows) > MaxRows {
@@ -64,10 +80,12 @@ func Preview(version uint64, rows []Row) Result {
 		switch {
 		case !rowID.MatchString(row.ID) || seen[row.ID]:
 			reason = "identity"
-		case row.Kind != "word":
-			reason = "kind"
-		default:
+		case row.Kind == "word":
 			field, reason = checkWord(row)
+		case row.Kind == "phrase":
+			field, reason = checkPhrase(row)
+		default:
+			reason = "kind"
 		}
 		seen[row.ID] = true
 		if reason != "" {
@@ -77,14 +95,29 @@ func Preview(version uint64, rows []Row) Result {
 	if len(result.Errors) > 0 {
 		return result
 	}
-	var dictionary strings.Builder
+	var dictionary, table strings.Builder
+	table.WriteString(tableHeader)
+	first := make(map[string]int)
 	fmt.Fprintf(&dictionary, "# Rime dictionary\n# encoding: utf-8\n---\nname: zhinian\nversion: \"%d\"\nsort: by_weight\nuse_preset_vocabulary: false\n...\n", version)
-	for _, row := range rows {
-		if row.Selected {
+	for i, row := range rows {
+		if !row.Selected {
+			continue
+		}
+		if row.Kind == "word" {
 			fmt.Fprintf(&dictionary, "%s\t%s\t100\n", row.Text, row.Code)
 			result.Words++
+			continue
 		}
+		// 每条冲突行只指向首行，千条同码也不产生两两排列的诊断。
+		if related := first[row.Code]; related > 0 {
+			result.Notices = append(result.Notices, Notice{Line: i + 1, Related: related, Reason: "shortcut"})
+		} else {
+			first[row.Code] = i + 1
+		}
+		fmt.Fprintf(&table, "%s\t%s\t1\n", row.Text, row.Code)
+		result.Phrases++
 	}
+	result.Table = table.String()
 	result.Dictionary = dictionary.String()
 	return result
 }

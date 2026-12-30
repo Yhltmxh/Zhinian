@@ -156,13 +156,74 @@ export async function checkIME(browser, executable) {
     await page.getByText(/临时预览已到期/).waitFor({ timeout: 2500 });
     assert.equal(await page.locator("pre").count(), 0);
     assert.equal(await field(page, "第 1 行词语").inputValue(), "知年");
+    stage = "切换短语并保留各表未完成的输入";
+    const phrases = button(page, "快捷短语");
+    const words = button(page, "个人词库");
+    await field(page, "搜索词条").fill("qing");
+    await field(page, "词语").fill("待填");
+    await phrases.click();
+    await field(page, "短语").fill("中文和 English!");
+    await field(page, "短码").fill("zncs");
+    await field(page, "短码").press("Enter");
+    assert.ok(await preview.isDisabled());
+    await field(page, "短语").fill("换行\n#@/db_type");
+    await field(page, "短码").fill("z");
+    await words.click();
+    assert.equal(await field(page, "搜索词条").inputValue(), "qing");
+    assert.equal(await field(page, "词语").inputValue(), "待填");
+    await field(page, "搜索词条").fill("");
+    await field(page, "词语").fill("");
+    await phrases.click();
+    assert.equal(await field(page, "短码").inputValue(), "z");
+    await button(page, "添加短语").click();
+    await words.click();
+    await preview.click();
+    await field(page, "第 4 行短语").and(page.locator(":focus")).waitFor();
+    const text = "<img src='https://example.invalid/'> 仅作文本";
+    await field(page, "第 4 行短语").fill(text);
+    await preview.click();
+    await field(page, "第 4 行短码").and(page.locator(":focus")).waitFor();
+    await field(page, "第 4 行短码").fill("zncs");
+    stage = "同码定位、纯文本和两表独立预览";
+    await preview.click();
+    await page.getByText(/第 4 行与第 3 行短码相同/).waitFor();
+    await button(page, "定位第 3 行").click();
+    await field(page, "第 3 行短码").and(page.locator(":focus")).waitFor();
+    assert.equal(await page.locator("img").count(), 0);
+    const outputs = await page.locator("pre").allTextContents();
+    assert.equal(outputs.length, 2);
+    assert.ok(outputs[0].includes("知年") && !outputs[0].includes("English"));
+    assert.ok(
+      outputs[1].includes(text + "\tzncs\t1\n") && !outputs[1].includes("知年"),
+    );
+    await field(page, "搜索短语").fill("img");
+    await button(page, "排除筛选结果").click();
+    await preview.click();
+    await page.locator("pre").filter({ hasText: "English" }).waitFor();
+    assert.equal(await page.getByText(/短码相同/).count(), 0);
+    assert.equal(
+      await page.locator("pre").filter({ hasText: "<img" }).count(),
+      0,
+    );
+    assert.ok(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth,
+      ),
+    );
+    await words.click();
+    assert.equal(await field(page, "选用第 2 行").isChecked(), true);
+    await phrases.click();
+    assert.equal(await field(page, "搜索短语").inputValue(), "img");
+    await words.click();
     stage = "离开前保留草稿";
     page.once("dialog", (dialog) => dialog.dismiss());
     await page.getByRole("link", { name: "设置", exact: true }).click();
     await page.waitForURL("**/#ime");
     assert.equal(await field(page, "第 1 行词语").inputValue(), "知年");
     assert.equal(bad, false);
-    console.log("词表临时接收、改音、筛选、批量排除、重选、窄窗及离页保护通过");
+    console.log(
+      "词表临时接收、改音、短码、筛选、排除、重选、冲突定位、窄窗及离页保护通过",
+    );
   } catch (e) {
     console.error("词表浏览器检查失败", stage, e.name);
     throw new Error("词表交互未通过");

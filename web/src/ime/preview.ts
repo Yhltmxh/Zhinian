@@ -18,13 +18,16 @@ import {
 /** 编辑状态只保留在本页，ID 不随筛选、修改或排除改变。 */
 export interface Entry {
   /** 临时新增时由本页随机生成。 */ id: string;
-  /** 决定适用的编码规则。 */ kind: "word";
+  /** 决定适用的编码规则。 */ kind: "word" | "phrase";
   /** 保留原始字符，校验失败不自动修剪。 */ text: string;
-  /** 分音节小写拼音。 */ code: string;
+  /** 分音节小写拼音或连续短码。 */ code: string;
   /** 排除行仍要接受校验。 */ selected: boolean;
 }
 
 const errors = {
+  phrase:
+    "请填 1 至 256 个字符的单行文本，不以 # 开头，去除首尾空白、Tab 和控制符。",
+  shortcut: "短码只用 2 至 16 个连写的小写英文字母。",
   han: "请填写 1 至 32 个汉字。",
   syllables: "请为每个汉字填写一个音节。",
   pinyin: "请填小写无调拼音，音节间只留一个半角空格。",
@@ -39,11 +42,21 @@ export interface Problem {
   /** 仅接受已知原因码。 */ reason: keyof typeof errors;
 }
 
+/** 同码提示保留实际行号，允许逐一跳回。 */
+export interface Conflict {
+  /** 本次发现的行。 */ line: number;
+  /** 最先选用此编码的行。 */ related: number;
+  /** 决定展示的原因和处理办法。 */ reason: "shortcut";
+}
+
 /** 有错误时只显示行号、字段和更正方法。 */
 export interface Preview {
   /** 与当前许可清单匹配后才展示。 */ grant: string;
   /** 到期后重新决定是否临时接收。 */ expires: string;
   /** 有任一错误都不提供半份文件。 */ errors: Problem[];
+  /** 未合并的重码提示。 */ notices: Conflict[];
+  /** 选中的短语数。 */ phrases: number;
+  /** 独立纯文本短语表。 */ table: string;
   /** 选中的个人词数。 */ words: number;
   /** UTF-8 文件对应的纯文本，错误时为空。 */ dictionary: string;
 }
@@ -53,17 +66,73 @@ export function explain(issue: Problem) {
   return errors[issue.reason];
 }
 
-function problem(v: unknown, length: number): Problem {
-  if (!record(v) || !count(v.line) || v.line < 1 || v.line > length)
+function problem(v: unknown, rows: Entry[]): Problem {
+  if (!record(v) || !count(v.line) || v.line < 1 || v.line > rows.length)
     return invalid();
   const { line, field, reason } = v;
+  const kind = rows[line - 1]?.kind;
   if (
-    (field === "code" && (reason === "pinyin" || reason === "syllables")) ||
-    (field === "text" && reason === "han") ||
+    (kind === "word" &&
+      ((field === "code" && (reason === "pinyin" || reason === "syllables")) ||
+        (field === "text" && reason === "han"))) ||
+    (kind === "phrase" &&
+      ((field === "code" && reason === "shortcut") ||
+        (field === "text" && reason === "phrase"))) ||
     (field === "row" && (reason === "identity" || reason === "kind"))
   )
     return { line, field, reason };
   return invalid();
+}
+
+function conflict(v: unknown, rows: Entry[]): Conflict {
+  if (!record(v) || !count(v.line) || !count(v.related) || v.related >= v.line)
+    return invalid();
+  const { line, related, reason } = v;
+  const a = rows[line - 1],
+    b = rows[related - 1];
+  if (
+    !a?.selected ||
+    !b?.selected ||
+    reason !== "shortcut" ||
+    a.kind !== "phrase" ||
+    b.kind !== "phrase" ||
+    a.code !== b.code
+  )
+    return invalid();
+  return { line, related, reason };
+}
+
+// 只核对回执与本次勾选相符，不纠音或替后台合并、补写短语。
+function verifyOutput(
+  rows: Entry[],
+  dictionary: string,
+  table: string,
+  notices: Conflict[],
+) {
+  const body = dictionary.split("\n...\n");
+  const phrases = table.split("\n").slice(4);
+  const words = body[1]?.split("\n");
+  if (body.length !== 2 || !words || phrases.pop() !== "" || words.pop() !== "")
+    return invalid();
+  const first = new Map<string, number>();
+  const byLine = new Map(notices.map((n) => [n.line, n.related]));
+  if (byLine.size !== notices.length) return invalid();
+  let w = 0,
+    p = 0;
+  for (const [i, r] of rows.entries()) {
+    if (!r.selected) continue;
+    if (r.kind === "word") {
+      if (words[w++] !== r.text + "\t" + r.code + "\t100") return invalid();
+      continue;
+    }
+    if (
+      phrases[p++] !== r.text + "\t" + r.code + "\t1" ||
+      first.get(r.code) !== byLine.get(i + 1)
+    )
+      return invalid();
+    if (!first.has(r.code)) first.set(r.code, i + 1);
+  }
+  if (p !== phrases.length || w !== words.length) return invalid();
 }
 
 /** 行号须能定位回原草稿，预览与计数必须同批交付。 */
@@ -78,21 +147,50 @@ export function parsePreview(
     v.grant !== grant ||
     !instant(v.expires) ||
     !Array.isArray(v.errors) ||
+    !Array.isArray(v.notices) ||
+    !count(v.phrases) ||
+    typeof v.table !== "string" ||
     !count(v.words) ||
     typeof v.dictionary !== "string"
   )
     return invalid();
-  const issues = v.errors.map((e: unknown) => problem(e, rows.length));
-  const { words, dictionary, expires } = v;
+  const issues = v.errors.map((e: unknown) => problem(e, rows));
+  for (const [i, issue] of issues.entries()) {
+    if (i > 0 && issue.line <= (issues[i - 1]?.line ?? 0)) return invalid();
+  }
+  const notices = v.notices.map((n: unknown) => conflict(n, rows));
+  const { words, dictionary, expires, phrases, table } = v;
   if (
     issues.length
-      ? words !== 0 || dictionary !== ""
-      : words !== rows.filter((r) => r.selected).length ||
-        !dictionary.startsWith("# Rime dictionary\n") ||
+      ? words !== 0 ||
+        phrases !== 0 ||
+        table !== "" ||
+        notices.length !== 0 ||
+        dictionary !== ""
+      : words !== rows.filter((r) => r.selected && r.kind === "word").length ||
+        phrases !==
+          rows.filter((r) => r.selected && r.kind === "phrase").length ||
+        !table.startsWith(
+          "# Rime table\n# coding: utf-8\n#@/db_name\tzhinian_phrase.txt\n#@/db_type\ttabledb\n",
+        ) ||
+        !table.endsWith("\n") ||
+        !/^# Rime dictionary\n# encoding: utf-8\n---\nname: zhinian\nversion: "[1-9][0-9]*"\nsort: by_weight\nuse_preset_vocabulary: false\n\.\.\.\n/.test(
+          dictionary,
+        ) ||
         !dictionary.endsWith("\n")
   )
     return invalid();
-  return { grant, expires, words, dictionary, errors: issues };
+  if (!issues.length) verifyOutput(rows, dictionary, table, notices);
+  return {
+    grant,
+    expires,
+    words,
+    dictionary,
+    errors: issues,
+    phrases,
+    table,
+    notices,
+  };
 }
 
 /** 只有在页面确认后调用。决定回执丢失、跨页撤销或读取异常均不自动发送词条。 */

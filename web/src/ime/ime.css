@@ -1,4 +1,32 @@
 /* 与工作台共享颜色和焦点。长拼音在自己的编辑格换行。 */
+.ime-switch {
+  display: flex;
+  padding: 4px;
+  gap: 4px;
+  background: #eef3f0;
+  border-radius: 11px;
+}
+.ime-switch button {
+  padding: 7px 12px;
+  background: none;
+  border-color: transparent;
+  font-size: 0.96rem;
+  color: var(--muted);
+}
+.ime-switch button[aria-pressed="true"] {
+  background: #fff;
+  color: var(--accent);
+  font-weight: 650;
+  border-color: var(--line);
+}
+.ime-warning {
+  color: var(--warn);
+  margin-block: 8px;
+}
+.ime-output h3 {
+  margin: 18px 0 6px;
+  font-size: 1.02rem;
+}
 .ime-add,
 .ime-line {
   display: grid;
@@ -88,6 +116,14 @@
   font:
     0.92rem/1.85 Consolas,
     monospace;
+}
+@media (min-width: 641px) {
+  .ime-editor[data-kind="phrase"] .ime-add {
+    grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) auto;
+  }
+  .ime-editor[data-kind="phrase"] .ime-line {
+    grid-template-columns: 65px minmax(0, 2fr) minmax(0, 1fr) auto;
+  }
 }
 @media (max-width: 640px) {
   .ime-add {

@@ -76,6 +76,28 @@ func TestIMEPaired(t *testing.T) {
 	}
 }
 
+func TestIMEPhrases(t *testing.T) {
+	s, token := taskServer(t, t.TempDir())
+	body := strings.TrimSuffix(imeForm, "]}") + `,{"id":"22222222222222222222222222222222","kind":"phrase","text":"<img src=https://example.invalid/>","code":"pic","selected":true}]}`
+	for i, key := range []string{"1", "2"} {
+		if i == 1 {
+			body = strings.Replace(body, "<img", `\n#@/db_name<img`, 1)
+		}
+		grant := imeTicket(t, s, token, key)
+		w := serve(s, imeRequest(token, grant, body))
+		var p app.IMEPreview
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &p) != nil || w.Header().Get("Content-Type") != "application/json" {
+			t.Fatal("词表未以 JSON 交付", w.Code, w.Header().Get("Content-Type"))
+		}
+		if i == 0 && (p.Words != 1 || p.Phrases != 1 || strings.Contains(p.Dictionary, "<img") || !strings.Contains(p.Table, "<img src=https://example.invalid/>\tpic\t1\n")) {
+			t.Fatal("未保留纯文本或词表混用")
+		}
+		if i == 1 && (len(p.Errors) != 1 || p.Errors[0].Line != 2 || strings.Contains(w.Body.String(), "example.invalid") || p.Dictionary != "" || p.Table != "") {
+			t.Fatal("换行注入未阻止或回显正文")
+		}
+	}
+}
+
 func TestIMERevokeOnDelivery(t *testing.T) {
 	s, token := taskServer(t, t.TempDir())
 	grant := imeTicket(t, s, token, "1")
