@@ -85,9 +85,19 @@ func TestNewSourceKillAndRepair(t *testing.T) {
 			killAtBoundary(t, "TestNewSourceKillAndRepair", "ZHINIAN_TEST_CREATE", root, at)
 			s, w := openForWrite(t, root)
 			file := filepath.Join(root, "sources", w.Path)
-			before, err := os.Stat(file)
+			var before os.FileInfo
 			moved := at == "move" || at == "legacy"
-			if moved && err != nil || !moved && !errors.Is(err, os.ErrNotExist) {
+			if moved {
+				// 在修复前从句柄取身份，避免 Windows 把后来同名的文件也当成原件。
+				f, err := os.Open(file)
+				if err != nil {
+					t.Fatal(err)
+				}
+				before, err = f.Stat()
+				if err := errors.Join(err, f.Close()); err != nil {
+					t.Fatal(err)
+				}
+			} else if _, err := os.Stat(file); !errors.Is(err, os.ErrNotExist) {
 				t.Fatal("中断位置与现场不符")
 			}
 			mark, markErr := s.data.ReadSnapshot("sourceattempts", w.Operation)

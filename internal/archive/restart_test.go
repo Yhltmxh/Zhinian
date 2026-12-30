@@ -97,7 +97,7 @@ func TestKillBeforeArchiveMapping(t *testing.T) {
 			}
 			ref := mustRef(t, in)
 			name := filepath.Join(dir, "sources", ref.write("", delta).Path)
-			info, err := os.Stat(name)
+			info, err := publishedInfo(name)
 			if confirmed && err != nil || !confirmed && !errors.Is(err, os.ErrNotExist) {
 				t.Fatal("强停时的文件状态不符")
 			}

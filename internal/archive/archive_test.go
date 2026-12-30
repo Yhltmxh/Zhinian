@@ -69,6 +69,42 @@ func request(t *testing.T, a *Archive, in Input, key string) SaveRequest {
 	return SaveRequest{Input: in, Grant: grant, Root: root}
 }
 
+// Windows 上 os.Stat 可能等到比较时才按原路径查询文件身份。
+// 从句柄取得当时的身份，并在改名或重导前关闭，避免锁住原件。
+func publishedInfo(path string) (os.FileInfo, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	info, err := f.Stat()
+	return info, errors.Join(err, f.Close())
+}
+
+func TestPublishedInfoDistinguishesReplacement(t *testing.T) {
+	name := filepath.Join(t.TempDir(), "原文.md")
+	moved := name + ".moved"
+	body := []byte("内容相同")
+	if err := os.WriteFile(name, body, 0600); err != nil {
+		t.Fatal(err)
+	}
+	before, err := publishedInfo(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(name, moved); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(name, body, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if replacement, err := os.Stat(name); err != nil || os.SameFile(before, replacement) {
+		t.Fatal("把同名新文件当成了已发布的原件", err)
+	}
+	if original, err := os.Stat(moved); err != nil || !os.SameFile(before, original) {
+		t.Fatal("未能认出已改名的原件", err)
+	}
+}
+
 func TestSaveAndRead(t *testing.T) {
 	dir := t.TempDir()
 	ctx := t.Context()
@@ -104,7 +140,7 @@ func TestSaveAndRead(t *testing.T) {
 		if err != nil || !strings.Contains(string(b), in.Messages[0].Text) {
 			t.Fatal("资料库不能独立阅读", err)
 		}
-		published, err = os.Stat(path)
+		published, err = publishedInfo(path)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -257,7 +293,7 @@ func TestRecoveryOfEvidence(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					published, err = os.Stat(name)
+					published, err = publishedInfo(name)
 					if err != nil {
 						t.Fatal(err)
 					}

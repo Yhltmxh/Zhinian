@@ -26,7 +26,7 @@ func TestUnmappedPublicationMissingWrite(t *testing.T) {
 				op = beforeMapping(t, a, original)
 			})
 			path := filepath.Join(root, "sources", op.Write.Path)
-			before, err := os.Stat(path)
+			before, err := publishedInfo(path)
 			if err != nil {
 				t.Fatal(err)
 			}
