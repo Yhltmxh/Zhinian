@@ -1,0 +1,6 @@
+# Rime table
+# coding: utf-8
+#@/db_name	zhinian_phrase.txt
+#@/db_type	tabledb
+知年第二版	zncs	1
+知年同码	znhx	1
