@@ -215,11 +215,41 @@ export async function checkIME(browser, executable) {
     await phrases.click();
     assert.equal(await field(page, "搜索短语").inputValue(), "img");
     await words.click();
+    stage = "表外拼写、重复、跨表重码与空表";
+    await field(page, "第 1 行词语").fill("攻略");
+    await field(page, "第 1 行拼音").fill("gong lue");
+    await preview.click();
+    await page
+      .getByText(/字表没有这个音节/)
+      .first()
+      .waitFor();
+    await field(page, "第 1 行拼音").fill("gong lve");
+    await field(page, "词语").fill("攻略");
+    await field(page, "拼音").fill("gong lve");
+    await button(page, "添加词条").click();
+    await preview.click();
+    await page
+      .getByText(/与第 1 行完全重复/)
+      .first()
+      .waitFor();
+    await field(page, "选用第 5 行").uncheck();
+    await phrases.click();
+    await field(page, "搜索短语").fill("");
+    await field(page, "第 3 行短码").fill("gonglve");
+    await preview.click();
+    await page.getByText(/短码与连续拼音相同/).waitFor();
+    await button(page, "排除筛选结果").click();
+    await preview.click();
+    await page.getByText(/快捷短语将为空表/).waitFor();
+    await words.click();
+    await button(page, "排除筛选结果").click();
+    await preview.click();
+    await page.getByText(/两表都为空/).waitFor();
     stage = "离开前保留草稿";
     page.once("dialog", (dialog) => dialog.dismiss());
     await page.getByRole("link", { name: "设置", exact: true }).click();
     await page.waitForURL("**/#ime");
-    assert.equal(await field(page, "第 1 行词语").inputValue(), "知年");
+    assert.equal(await field(page, "第 1 行词语").inputValue(), "攻略");
     assert.equal(bad, false);
     console.log(
       "词表临时接收、改音、短码、筛选、排除、重选、冲突定位、窄窗及离页保护通过",

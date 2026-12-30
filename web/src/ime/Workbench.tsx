@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useAction } from "../action.ts";
 import { requestKey, feedback } from "../api.ts";
 import { usePermissions } from "../usePermissions.ts";
+import { Tables } from "./Tables.tsx";
 import { explain, previewBatch, type Entry, type Problem } from "./preview.ts";
 
 /** 只在配对期间挂载。外壳管理导航时的离页提示。 */
@@ -415,36 +416,11 @@ export function Workbench({ token, expire, onDirty }: Props) {
       </section>
       {preview && !preview.errors.length && (
         <section className="panel ime-output" ref={output} tabIndex={-1}>
-          <div className="row spread">
-            <h2>两表预览</h2>
-            <small>
-              选用 {preview.words + preview.phrases} 条 · 排除{" "}
-              {rows.length - preview.words - preview.phrases} 条
-            </small>
-          </div>
-          {preview.notices.map((n) => (
-            <div key={n.line + "-" + n.related} className="ime-warning">
-              <span>
-                第 {n.line} 行与第 {n.related}{" "}
-                行短码相同。请换码，或核对后保留多句。
-              </span>
-              {[n.line, n.related].map((line) => (
-                <button
-                  key={line}
-                  className="quiet"
-                  onClick={() => focusProblem({ line, field: "code" })}
-                >
-                  定位第 {line} 行
-                </button>
-              ))}
-            </div>
-          ))}
-          <h3>个人词库 · {preview.words} 条</h3>
-          <p>zhinian.dict.yaml · 请自行核对多音字的实际读音。</p>
-          <pre>{preview.dictionary}</pre>
-          <h3>快捷短语 · {preview.phrases} 条</h3>
-          <p>zhinian_phrase.txt · 请留意日期、简拼等已有触发码。</p>
-          <pre>{preview.table}</pre>
+          <Tables
+            value={preview}
+            excluded={rows.length - preview.words - preview.phrases}
+            locate={(line) => focusProblem({ line, field: "code" })}
+          />
         </section>
       )}
     </section>

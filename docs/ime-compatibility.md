@@ -85,6 +85,8 @@ patch:
 
 在仓库根运行 `go test -count=1 -v ./internal/ime -run TestIce`。无需安装输入法。对照[第一版](../internal/ime/testdata/v1/zhinian.dict.yaml)和[第二版](../internal/ime/testdata/v2/zhinian.dict.yaml)及各自的短语表，逐字节核对两词两句、版本和重码。`ice.json` 仅摘取下面两组记录涉及的配置字段，合成旧补丁与九键继承分别核对。空目录、同名占用、丢一表和只移走词库源文件使用独立临时副本。编译表用占位文件表示。
 
+两组雾凇快照的 `cn_dicts/8105.dict.yaml` 正文以 `...` 后的非注释行为准，按 Tab 取第二列，仅收全小写英文字母的音节。各自按字节序去重排序，逐行加 LF，均为 414 项，SHA-256 为 `292015cc0218441b6d7d8d5f92f3d796ecc52c27e40a4dcd6685008beaa27035`。仓库只保留[音节拼写](../internal/ime/syllables.go)，不带字音映射。`go test -count=1 ./internal/ime` 会复核该清单及两版交错录入后的输出字节。
+
 这项检查固定了试验输入、预期差异和撤下条件，不运行引擎，也不解析个人补丁。仅已记录的全拼组合可继续在隔离环境试验。其他方案、未知占用或部分缺件只做独立导出。更新引擎或快照后须另验。
 
 ## 引擎实测记录

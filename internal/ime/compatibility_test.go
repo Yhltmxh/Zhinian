@@ -11,10 +11,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/Yhltmxh/Zhinian/internal/ime"
 )
 
 // 引擎记录只覆盖合成样本。逐字节锁定数据列、空格、Tab、版本、换行与 BOM，
-// 后续用同一夹具检验产品生成器，不能从生成器反推这里的期望。
+// 用同一夹具检验产品生成器，不能从生成器反推这里的期望。
 func TestIceTablePairs(t *testing.T) {
 	for _, tc := range []struct{ version, word, sound, phrase string }{
 		{"1", "知年青湖", "qing hu", "知年测试短语"},
@@ -33,6 +35,35 @@ func TestIceTablePairs(t *testing.T) {
 			got, err := os.ReadFile(filepath.Join(dir, name))
 			if err != nil || string(got) != expected {
 				t.Errorf("%s/%s 与引擎样本不一致", dir, name)
+			}
+		}
+	}
+}
+
+// 从两版交错录入的条目分别生成产品文件，对照独立固定的样本。
+func TestIceGenerator(t *testing.T) {
+	rows := []ime.Row{
+		{ID: strings.Repeat("1", 32), Kind: "word", Text: "知年", Code: "zhi nian", Selected: true},
+		{ID: strings.Repeat("2", 32), Kind: "phrase", Text: "知年测试短语", Code: "zncs", Selected: true},
+		{ID: strings.Repeat("3", 32), Kind: "word", Text: "知年青湖", Code: "zhi nian qing hu", Selected: true},
+		{ID: strings.Repeat("4", 32), Kind: "phrase", Text: "知年同码", Code: "znhx", Selected: true},
+		{ID: strings.Repeat("5", 32), Kind: "word", Text: "知年", Code: "zhi nian"},
+	}
+	for _, version := range []uint64{1, 2, 1} {
+		copyRows := slices.Clone(rows)
+		if version == 2 {
+			copyRows[1].Text = "知年第二版"
+			copyRows[2].Text = "知年葵湖"
+			copyRows[2].Code = "zhi nian kui hu"
+		}
+		p := ime.Preview(version, copyRows)
+		if len(p.Errors) > 0 || p.Words != 2 || p.Phrases != 2 {
+			t.Fatal("两版选择有误")
+		}
+		for name, got := range map[string]string{"zhinian.dict.yaml": p.Dictionary, "zhinian_phrase.txt": p.Table} {
+			raw, err := os.ReadFile(filepath.Join("testdata", fmt.Sprintf("v%d", version), name))
+			if err != nil || string(raw) != got {
+				t.Fatalf("版本 %d 的 %s 与独立样本不同", version, name)
 			}
 		}
 	}

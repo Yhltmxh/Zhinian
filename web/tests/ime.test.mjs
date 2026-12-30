@@ -182,6 +182,145 @@ test("两表独立计数，重码提示能够定位到选用行", () => {
   );
 });
 
+test("重复勾选须指回首选行，多音、同音和跨表提示保持原行号", () => {
+  const word = (id, text, code, kind = "word") => ({
+    ...rows[0],
+    kind,
+    id: String(id).repeat(32),
+    text,
+    code,
+  });
+  const mixed = [
+    word(1, "重", "zhong"),
+    word(2, "中", "zhong"),
+    word(3, "重", "chong"),
+    word(4, "中文短语", "zhong", "phrase"),
+  ];
+  const good = {
+    grant,
+    expires: time,
+    words: 3,
+    phrases: 1,
+    errors: [],
+    notices: [
+      { line: 2, related: 1, reason: "homophone" },
+      { line: 3, related: 1, reason: "reading" },
+      { line: 4, related: 1, reason: "cross" },
+      { line: 4, related: 2, reason: "cross" },
+    ],
+    dictionary:
+      '# Rime dictionary\n# encoding: utf-8\n---\nname: zhinian\nversion: "1"\nsort: by_weight\nuse_preset_vocabulary: false\n...\n重\tzhong\t100\n中\tzhong\t100\n重\tchong\t100\n',
+    table: emptyTable + "中文短语\tzhong\t1\n",
+  };
+  assert.deepEqual(parsePreview(good, grant, mixed), good);
+  for (const [index, reason] of [
+    [0, "reading"],
+    [1, "cross"],
+    [2, "homophone"],
+  ]) {
+    assert.throws(() =>
+      parsePreview(
+        {
+          ...good,
+          notices: good.notices.map((n, i) =>
+            index === i ? { ...n, reason } : n,
+          ),
+        },
+        grant,
+        mixed,
+      ),
+    );
+  }
+  const dup = [mixed[0], word(2, "重", "zhong")];
+  const issue = { line: 2, related: 1, field: "row", reason: "duplicate" };
+  const bad = {
+    ...good,
+    dictionary: "",
+    table: "",
+    notices: [],
+    words: 0,
+    phrases: 0,
+    errors: [issue],
+  };
+  assert.deepEqual(parsePreview(bad, grant, dup), bad);
+  for (const change of [
+    { related: 2 },
+    { related: 0 },
+    { related: undefined },
+    { field: "code" },
+  ])
+    assert.throws(() =>
+      parsePreview({ ...bad, errors: [{ ...issue, ...change }] }, grant, dup),
+    );
+  assert.throws(() => parsePreview(bad, grant, mixed));
+  assert.throws(() =>
+    parsePreview(bad, grant, [mixed[0], { ...dup[1], selected: false }]),
+  );
+  const trio = [...dup, word(3, "重", "zhong")];
+  const correct = [issue, { ...issue, line: 3 }];
+  assert.deepEqual(
+    parsePreview({ ...bad, errors: correct }, grant, trio).errors,
+    correct,
+  );
+  assert.throws(() =>
+    parsePreview(
+      { ...bad, errors: [issue, { ...issue, line: 3, related: 2 }] },
+      grant,
+      trio,
+    ),
+  );
+  const duplicatePhrases = [
+    word(1, "A", "aa", "phrase"),
+    word(2, "B", "aa", "phrase"),
+    word(3, "B", "aa", "phrase"),
+  ];
+  assert.throws(() =>
+    parsePreview(
+      {
+        ...good,
+        words: 0,
+        phrases: 3,
+        dictionary: good.dictionary.split("...\n")[0] + "...\n",
+        table: emptyTable + "A\taa\t1\nB\taa\t1\nB\taa\t1\n",
+        notices: [2, 3].map((line) => ({
+          line,
+          related: 1,
+          reason: "shortcut",
+        })),
+      },
+      grant,
+      duplicatePhrases,
+    ),
+  );
+  const sameKeys = [
+    word(1, "先", "xian"),
+    word(2, "西安", "xi an"),
+    word(3, "地点", "xian", "phrase"),
+  ];
+  const cross = {
+    ...good,
+    words: 2,
+    dictionary:
+      good.dictionary.split("...\n")[0] +
+      "...\n先\txian\t100\n西安\txi an\t100\n",
+    table: emptyTable + "地点\txian\t1\n",
+    notices: [1, 2].map((related) => ({ line: 3, related, reason: "cross" })),
+  };
+  assert.deepEqual(parsePreview(cross, grant, sameKeys), cross);
+  assert.throws(() =>
+    parsePreview(
+      { ...cross, notices: cross.notices.slice(0, 1) },
+      grant,
+      sameKeys,
+    ),
+  );
+  const spelling = {
+    ...bad,
+    errors: [{ line: 1, field: "code", reason: "spelling" }],
+  };
+  assert.deepEqual(parsePreview(spelling, grant, rows), spelling);
+});
+
 test("跨页变化在传输前阻止发出正文，移交后不交付迟到预览", async (t) => {
   let id = "",
     sent = 0,

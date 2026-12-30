@@ -28,6 +28,8 @@ const errors = {
   phrase:
     "请填 1 至 256 个字符的单行文本，不以 # 开头，去除首尾空白、Tab 和控制符。",
   shortcut: "短码只用 2 至 16 个连写的小写英文字母。",
+  duplicate: "请取消重复勾选或修改其中一条。",
+  spelling: "雾凇字表没有这个音节。请核对拼写，如「女 nv、略 lve、去 qu」。",
   han: "请填写 1 至 32 个汉字。",
   syllables: "请为每个汉字填写一个音节。",
   pinyin: "请填小写无调拼音，音节间只留一个半角空格。",
@@ -38,6 +40,7 @@ const errors = {
 /** 后台行号按未筛选的全表计数。 */
 export interface Problem {
   /** 从 1 起算。 */ line: number;
+  /** 仅重复勾选时标记首次选中行。 */ related?: number;
   /** 决定纠错后要返回的控件。 */ field: "text" | "code" | "row";
   /** 仅接受已知原因码。 */ reason: keyof typeof errors;
 }
@@ -45,8 +48,9 @@ export interface Problem {
 /** 同码提示保留实际行号，允许逐一跳回。 */
 export interface Conflict {
   /** 本次发现的行。 */ line: number;
-  /** 最先选用此编码的行。 */ related: number;
-  /** 决定展示的原因和处理办法。 */ reason: "shortcut";
+  /** 同组首行或另一表更早选用的关联行。 */ related: number;
+  /** 决定展示的原因和处理办法。 */ reason:
+    "shortcut" | "homophone" | "reading" | "cross";
 }
 
 /** 有错误时只显示行号、字段和更正方法。 */
@@ -63,7 +67,10 @@ export interface Preview {
 
 /** 只显示本地诊断文案，不复制服务器错误原文。 */
 export function explain(issue: Problem) {
-  return errors[issue.reason];
+  return (
+    (issue.related ? "与第 " + issue.related + " 行完全重复。" : "") +
+    errors[issue.reason]
+  );
 }
 
 function problem(v: unknown, rows: Entry[]): Problem {
@@ -72,8 +79,30 @@ function problem(v: unknown, rows: Entry[]): Problem {
   const { line, field, reason } = v;
   const kind = rows[line - 1]?.kind;
   if (
+    reason === "duplicate" &&
+    field === "row" &&
+    count(v.related) &&
+    v.related < line
+  ) {
+    const a = rows[line - 1],
+      b = rows[v.related - 1];
+    if (
+      a?.selected &&
+      b?.selected &&
+      a.kind === b.kind &&
+      a.text === b.text &&
+      a.code === b.code
+    )
+      return { line, field, reason, related: v.related };
+    return invalid();
+  }
+  if ("related" in v) return invalid();
+  if (
     (kind === "word" &&
-      ((field === "code" && (reason === "pinyin" || reason === "syllables")) ||
+      ((field === "code" &&
+        (reason === "pinyin" ||
+          reason === "syllables" ||
+          reason === "spelling")) ||
         (field === "text" && reason === "han"))) ||
     (kind === "phrase" &&
       ((field === "code" && reason === "shortcut") ||
@@ -90,16 +119,49 @@ function conflict(v: unknown, rows: Entry[]): Conflict {
   const { line, related, reason } = v;
   const a = rows[line - 1],
     b = rows[related - 1];
+  if (!a?.selected || !b?.selected) return invalid();
   if (
-    !a?.selected ||
-    !b?.selected ||
-    reason !== "shortcut" ||
-    a.kind !== "phrase" ||
-    b.kind !== "phrase" ||
-    a.code !== b.code
+    (reason === "shortcut" &&
+      a.kind === "phrase" &&
+      b.kind === "phrase" &&
+      a.code === b.code &&
+      a.text !== b.text) ||
+    (reason === "homophone" &&
+      a.kind === "word" &&
+      b.kind === "word" &&
+      a.code === b.code &&
+      a.text !== b.text) ||
+    (reason === "reading" &&
+      a.kind === "word" &&
+      b.kind === "word" &&
+      a.code !== b.code &&
+      a.text === b.text) ||
+    (reason === "cross" &&
+      a.kind !== b.kind &&
+      a.code.replaceAll(" ", "") === b.code.replaceAll(" ", ""))
   )
-    return invalid();
-  return { line, related, reason };
+    return { line, related, reason };
+  return invalid();
+}
+
+// 只有通过全部格式检查，才允许出现重复行诊断或成功预览。
+function verifyDuplicates(rows: Entry[], issues: Problem[]) {
+  const expected = issues.filter((e) => e.reason === "duplicate");
+  if (expected.length === 0 && issues.length) return;
+  if (expected.length !== issues.length) return invalid();
+  const first = new Map<string, number>();
+  let k = 0;
+  for (const [i, r] of rows.entries()) {
+    if (!r.selected) continue;
+    const key = JSON.stringify([r.kind, r.text, r.code]);
+    const related = first.get(key);
+    if (!related) first.set(key, i + 1);
+    else {
+      const issue = expected[k++];
+      if (issue?.line !== i + 1 || issue.related !== related) return invalid();
+    }
+  }
+  if (k !== issues.length) return invalid();
 }
 
 // 只核对回执与本次勾选相符，不纠音或替后台合并、补写短语。
@@ -114,24 +176,49 @@ function verifyOutput(
   const words = body[1]?.split("\n");
   if (body.length !== 2 || !words || phrases.pop() !== "" || words.pop() !== "")
     return invalid();
-  const first = new Map<string, number>();
-  const byLine = new Map(notices.map((n) => [n.line, n.related]));
-  if (byLine.size !== notices.length) return invalid();
+  // 首个短码还须列出在它之前录入的所有同键词。缺失或多报会改变用户作决定时看到的影响。
+  const first = {
+    shortcut: new Map<string, number>(),
+    homophone: new Map<string, number>(),
+    reading: new Map<string, number>(),
+    keys: new Map<string, number[]>(),
+  };
   let w = 0,
-    p = 0;
+    p = 0,
+    k = 0;
   for (const [i, r] of rows.entries()) {
     if (!r.selected) continue;
+    const check = (reason: Conflict["reason"], related: number | undefined) => {
+      if (!related) return;
+      const n = notices[k++];
+      if (n?.line !== i + 1 || n.related !== related || n.reason !== reason)
+        return invalid();
+    };
+    const index = (group: Map<string, number>, key: string) => {
+      const original = group.get(key);
+      if (!original) group.set(key, i + 1);
+      return original;
+    };
     if (r.kind === "word") {
       if (words[w++] !== r.text + "\t" + r.code + "\t100") return invalid();
-      continue;
+      check("homophone", index(first.homophone, r.code));
+      check("reading", index(first.reading, r.text));
+      const keys = r.code.replaceAll(" ", "");
+      const group = first.keys.get(keys) ?? [];
+      group.push(i + 1);
+      first.keys.set(keys, group);
+      check("cross", first.shortcut.get(keys));
+    } else {
+      if (phrases[p++] !== r.text + "\t" + r.code + "\t1") return invalid();
+      const previous = index(first.shortcut, r.code);
+      check("shortcut", previous);
+      for (const line of first.keys.get(r.code) ?? []) {
+        check("cross", line);
+        if (previous) break;
+      }
     }
-    if (
-      phrases[p++] !== r.text + "\t" + r.code + "\t1" ||
-      first.get(r.code) !== byLine.get(i + 1)
-    )
-      return invalid();
-    if (!first.has(r.code)) first.set(r.code, i + 1);
   }
+  if (k !== notices.length) return invalid();
   if (p !== phrases.length || w !== words.length) return invalid();
 }
 
@@ -158,6 +245,7 @@ export function parsePreview(
   for (const [i, issue] of issues.entries()) {
     if (i > 0 && issue.line <= (issues[i - 1]?.line ?? 0)) return invalid();
   }
+  verifyDuplicates(rows, issues);
   const notices = v.notices.map((n: unknown) => conflict(n, rows));
   const { words, dictionary, expires, phrases, table } = v;
   if (

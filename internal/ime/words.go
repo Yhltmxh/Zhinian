@@ -4,6 +4,7 @@ package ime
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -33,6 +34,8 @@ type Row struct {
 type Issue struct {
 	// Line 是本批未筛选的原始行号，从 1 开始。
 	Line int `json:"line"`
+	// Related 仅在重复选择时指向首个选中行。
+	Related int `json:"related,omitzero"`
 	// Field 定位到原文、编码或整行。
 	Field string `json:"field"`
 	// Reason 为稳定的诊断码，由工作台解释。
@@ -43,7 +46,7 @@ type Issue struct {
 type Notice struct {
 	// Line 和 Related 都按未筛选的整个草稿编号。
 	Line int `json:"line"`
-	// Related 指向本组首次出现或另一表中对应的行。
+	// Related 指向同组首行或另一表中对应的行。
 	Related int `json:"related"`
 	// Reason 由工作台映射为核对或换码提示。
 	Reason string `json:"reason"`
@@ -92,14 +95,17 @@ func Preview(version uint64, rows []Row) Result {
 			result.Errors = append(result.Errors, Issue{Line: i + 1, Field: field, Reason: reason})
 		}
 	}
+	if len(result.Errors) == 0 {
+		result.Errors = duplicates(rows)
+	}
 	if len(result.Errors) > 0 {
 		return result
 	}
 	var dictionary, table strings.Builder
 	table.WriteString(tableHeader)
-	first := make(map[string]int)
+	result.Notices = analyze(rows)
 	fmt.Fprintf(&dictionary, "# Rime dictionary\n# encoding: utf-8\n---\nname: zhinian\nversion: \"%d\"\nsort: by_weight\nuse_preset_vocabulary: false\n...\n", version)
-	for i, row := range rows {
+	for _, row := range rows {
 		if !row.Selected {
 			continue
 		}
@@ -107,12 +113,6 @@ func Preview(version uint64, rows []Row) Result {
 			fmt.Fprintf(&dictionary, "%s\t%s\t100\n", row.Text, row.Code)
 			result.Words++
 			continue
-		}
-		// 每条冲突行只指向首行，千条同码也不产生两两排列的诊断。
-		if related := first[row.Code]; related > 0 {
-			result.Notices = append(result.Notices, Notice{Line: i + 1, Related: related, Reason: "shortcut"})
-		} else {
-			first[row.Code] = i + 1
 		}
 		fmt.Fprintf(&table, "%s\t%s\t1\n", row.Text, row.Code)
 		result.Phrases++
@@ -138,6 +138,11 @@ func checkWord(row Row) (string, string) {
 	}
 	if strings.Count(row.Code, " ")+1 != n {
 		return "code", "syllables"
+	}
+	for syllable := range strings.SplitSeq(row.Code, " ") {
+		if _, ok := slices.BinarySearch(syllables, syllable); !ok {
+			return "code", "spelling"
+		}
 	}
 	return "", ""
 }
