@@ -362,6 +362,10 @@ func (a *App) planFor(ctx context.Context, b imeBook, h imeHistory, q IMEExportQ
 	if err != nil {
 		return imePlan{}, err
 	}
+	if output.Words+output.Phrases == 0 {
+		// 两类都空只能预览已保存版本并引导手动撤下，不能为两份空表发放导出确认。
+		return imePlan{}, ErrInvalid
+	}
 	for _, file := range point.space.Required {
 		prior := h.find(file.Operation)
 		if err := a.verifyReceipt(ctx, b, target, prior); err != nil {

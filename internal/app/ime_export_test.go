@@ -152,7 +152,8 @@ func TestIMEExportApproval(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, raw := range []string{"知年测试短语", cmd.Ticket, cmd.RequestKey, checksum([]byte(view.Table)), one.Read, filepath.Dir(target)} {
-		if bytes.Contains(payload, []byte(raw)) {
+		quoted, err := json.Marshal(raw)
+		if err != nil || bytes.Contains(payload, quoted[1:len(quoted)-1]) {
 			t.Fatal("任务清单泄漏内容")
 		}
 	}
@@ -361,5 +362,40 @@ func TestIMEExportCancelAndRevoke(t *testing.T) {
 				t.Fatal("未开工的决定仍有效", state)
 			}
 		})
+	}
+}
+
+// 整批无选用行时只提供版本预览和手动撤下提示。清空一类仍需输出完整的双文件版本。
+func TestIMEExportEmptySelection(t *testing.T) {
+	a, _, root := exportFixture(t)
+	rows := syntheticRows()
+	for i := range rows {
+		rows[i].Selected = false
+	}
+	saveRows(t, a, IMERef{}, rows)
+	first := allowVersion(t, a, 1)
+	opened := openVersion(t, a, first)
+	if opened.Dictionary == "" || opened.Table == "" || opened.Phrases+opened.Words != 0 {
+		t.Fatal("保存版缺少空表预览")
+	}
+	q := exportQuery(t, a, first, "unknown", "")
+	if v, err := a.PreviewIMEExport(t.Context(), q); !errors.Is(err, ErrInvalid) || v.Ticket != "" {
+		t.Fatal("两表都空仍可取得发布确认")
+	}
+	expectEmptyIME(t, root)
+	rows = opened.Rows
+	rows[0].Selected = true
+	saveRows(t, a, first, rows)
+	second := allowVersion(t, a, 2)
+	v, cmd := exportOffer(t, a, exportQuery(t, a, second, "unknown", ""))
+	if v.Words+v.Phrases != 1 || v.Changes != nil {
+		t.Fatal("单类导出错误")
+	}
+	j := finishExport(t, a, cmd)
+	for name, want := range map[string]string{"zhinian.dict.yaml": v.Dictionary, "zhinian_phrase.txt": v.Table} {
+		data, err := os.ReadFile(filepath.Join(root, j.ID, name))
+		if err != nil || string(data) != want {
+			t.Fatal("单类导出两表不完整", err)
+		}
 	}
 }
