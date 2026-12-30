@@ -4,6 +4,7 @@ import { useAction } from "../action.ts";
 import { feedback, request, SessionExpired } from "../api.ts";
 import { usePermissions } from "../usePermissions.ts";
 import type { Permissions } from "../permissions.ts";
+import { Comparison } from "./Comparison.tsx";
 import { Editor } from "./Editor.tsx";
 import { Tables } from "./Tables.tsx";
 import {
@@ -75,6 +76,7 @@ export function Workbench({ token, expire, onDirty }: Props) {
   const [editingBusy, setEditingBusy] = useState(false);
   const [view, setView] = useState<Opened | null>(null);
   const [choice, setChoice] = useState(0);
+  const [pair, setPair] = useState({ from: 0, to: 0, expanded: false });
   const [notice, setNotice] = useState("");
   const [dirty, setDirty] = useState(false);
   const markDirty = useCallback(
@@ -206,7 +208,10 @@ export function Workbench({ token, expire, onDirty }: Props) {
                 aria-label="历史版本"
                 value={selected.version}
                 disabled={action.pending || editingBusy}
-                onChange={(e) => setChoice(Number(e.currentTarget.value))}
+                onChange={(e) => {
+                  setChoice(Number(e.currentTarget.value));
+                  setPair({ from: 0, to: 0, expanded: false });
+                }}
               >
                 {list.versions.map((v) => (
                   <option key={v.version} value={v.version}>
@@ -233,6 +238,28 @@ export function Workbench({ token, expire, onDirty }: Props) {
             )}
           </div>
           <small>每次只打开所选版本，含排除行。读权可在「设置」撤销。</small>
+          {list.revision > 1 && (
+            <Comparison
+              key={
+                list.head.identity +
+                "-" +
+                list.head.revision +
+                "-" +
+                selected.version
+              }
+              list={list}
+              target={selected}
+              choice={pair.to === selected.version ? pair.from : 0}
+              expanded={pair.to === selected.version && pair.expanded}
+              select={(from, expanded) =>
+                setPair({ from, to: selected.version, expanded })
+              }
+              token={token}
+              expire={expire}
+              permissions={permissions}
+              busy={action.pending || editingBusy}
+            />
+          )}
         </section>
       )}
       {view && list && status && readable(status, view) && (

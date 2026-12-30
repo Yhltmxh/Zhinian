@@ -485,3 +485,62 @@ test("词表被拒绝或回执不明时保留草稿，不引导刷新或查任�
     }
   }
 });
+
+test("比较只在两端和当前修订均可核实时返回选用行", async () => {
+  const { comparison } = await import("../src/ime/compare.ts");
+  const from = { version: 1, read: grant },
+    to = { version: 2, read: "G" + "c".repeat(64) };
+  const status = permissions({
+    head: { ...head, revision: 6 },
+    grants: [from, to].map((r) => ({
+      ...collect,
+      action: "read",
+      count: 1,
+      imeVersion: r.version,
+      id: r.read,
+    })),
+  });
+  const before = rows[0],
+    after = { ...before, text: "新年", code: "xin nian" };
+  const changes = {
+    added: [],
+    changed: [{ before, after }],
+    removed: [],
+    unchanged: [],
+  };
+  const good = {
+    from,
+    to,
+    revision: 2,
+    head: status.head,
+    changes,
+    beforeCount: 1,
+    afterCount: 1,
+  };
+  const read = (v) => comparison(v, status, 2, from, to);
+  assert.deepEqual(read(good), changes);
+  for (const change of [
+    { from: to },
+    { to: from },
+    { revision: 1 },
+    { head: { ...head, revision: 0 } },
+    { beforeCount: 0 },
+    { afterCount: 2 },
+    { changes: null },
+  ]) {
+    assert.throws(() => read({ ...good, ...change }));
+  }
+  for (const change of [
+    { added: [before] },
+    { unchanged: [before] },
+    { removed: null },
+    { changed: [{ before, after: before }] },
+    { changed: [{ before, after: { ...after, selected: false } }] },
+    { changed: [{ before, after: { ...after, kind: "phrase" } }] },
+    { changed: [{ before, after: { ...after, id: "f".repeat(32) } }] },
+  ])
+    assert.throws(() => read({ ...good, changes: { ...changes, ...change } }));
+  assert.throws(() =>
+    comparison(good, { ...status, grants: [status.grants[0]] }, 2, from, to),
+  );
+});

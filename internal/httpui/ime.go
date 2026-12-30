@@ -44,6 +44,13 @@ func (s *Server) ime(w http.ResponseWriter, r *http.Request) {
 		}
 		receipt, err := s.App.AllowIMERead(ctx, cmd)
 		businessReply(w, 200, receipt, err)
+	case "/api/ime/compare":
+		var q app.IMECompare
+		if !s.command(w, r, &q) {
+			return
+		}
+		comparison, err := s.App.CompareIME(ctx, q)
+		s.sendReading(w, r, comparison, err)
 	case "/api/ime/open":
 		var q app.IMERef
 		if !s.command(w, r, &q) {

@@ -197,3 +197,49 @@
     flex: 1 1 auto;
   }
 }
+
+.ime-compare {
+  border-top: 1px solid var(--line);
+  margin-top: 16px;
+  padding-top: 12px;
+}
+.ime-compare summary,
+.ime-diff summary {
+  color: var(--accent);
+  cursor: pointer;
+  font-weight: 550;
+}
+.ime-compare > .row {
+  align-items: end;
+}
+.ime-diff {
+  overflow-wrap: anywhere;
+}
+.ime-diff section,
+.ime-diff details {
+  max-height: 38vh;
+  overflow: auto;
+  padding: 10px 14px;
+  background: #f5f8f6;
+  border-radius: 8px;
+  margin-top: 10px;
+}
+.ime-diff p {
+  margin: 6px 0;
+  white-space: pre-wrap;
+}
+.ime-diff h3 {
+  margin: 0 0 8px;
+}
+.ime-diff span,
+.ime-change p:first-child {
+  color: var(--muted);
+}
+.ime-diff code {
+  color: var(--accent);
+  margin-inline-start: 4px;
+}
+.ime-change + .ime-change {
+  border-top: 1px solid var(--line);
+  margin-top: 8px;
+}

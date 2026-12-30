@@ -265,6 +265,7 @@ HTTP 路径统一以 `/api` 开头，下表省略此前缀和会话认证信息�
 | `POST /ime/prepare`、`POST /ime/preview` | 先发接收决定，附编辑起始修订 `base` 和已有版本读权 `read`，再用单值头 `X-Zhinian-Upload` 交付一次 `rows` 数组（JSON 对象内，最多 1 MiB、1000 行）。返回行号、错误字段。全批有效时给出同码提示以及个人词库与快捷短语两份独立预览。词条不随接收决定落盘。此来源和撤销引用不进入手动备份 |
 | `GET /ime/history`、`POST /ime/save` | 版本清单只有修订、逐版编号、保存时间和当前读权号。保存提交独立决定、原接收号 `grant` 和是否保留短码冲突 `keep`。只按当前修订推进，原键只查回执 |
 | `POST /ime/read`、`POST /ime/open` | 阅读决定限定一个已保存版本 `version`。打开另带对应读权 `read`，仅返回本版完整条目、排除状态、重新生成的两表和提示。工作台与后台移交前均核对权限 |
+| `POST /ime/compare` | 带上词表修订 `revision`，比较两端 `from`、`to` 各自的版本号 `version` 和读权 `read`。只列选用项的新增、修改前后、移除和未变。交付前再核对两版文件和读权，不记录部署状态 |
 | `POST /imports/prepare` | 提交临时接收决定与集合号 `collection`，取得一次接收许可。浏览器发文件前复核有效期和修订，跨页通知或失联使在途的旧核对失效。接收端仍独立验权 |
 | `POST /imports/inspect` | 只接收 `application/octet-stream`。用两个单值头 `X-Zhinian-Upload`、`X-Zhinian-Collection` 传许可编号和同一集合号，不传文件名、路径、压缩编码或表单。结构或传输不完整返回 `422`，超限返回 `413` |
 | `POST /imports/preview` | 以 `grant, collection` 核对尚有效的导出清单，不重传。条目只含选择信息，已知版本、同批副本、未知结构、缺少关系、不支持、损坏、跳过文件分别统计 |

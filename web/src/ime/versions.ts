@@ -43,7 +43,8 @@ export interface Opened extends VersionRef, Omit<Preview, "grant" | "expires"> {
   /** 编辑保留原行 ID，含排除项。 */ rows: Entry[];
 }
 
-function sameHead(value: unknown, head: Head) {
+/** 后台结果必须绑定本页最近核对过的权限修订。 */
+export function sameHead(value: unknown, head: Head) {
   return (
     record(value) &&
     value.identity === head.identity &&
@@ -93,7 +94,8 @@ export function history(value: unknown, status: Permissions): History {
   return { head: status.head, revision, versions };
 }
 
-function parseRow(v: unknown): Entry {
+/** 校验行的基本类型和标识，词表拼写与字节生成由后台负责。 */
+export function parseRow(v: unknown): Entry {
   if (
     !record(v) ||
     typeof v.id !== "string" ||
@@ -144,12 +146,11 @@ export function opened(
   };
 }
 
-/** 先取得本版读权，再按复核后的许可另发只读请求。跨页刷新使在途读取失效。 */
-export async function readVersion(
+/** 为打开或比较单独核准一版。不读取正文，也不改变当前编辑。 */
+export async function ensureReadable(
   token: string,
   status: Permissions,
   choice: VersionRef,
-  revision: number,
   current: (s: Permissions, id: string) => boolean,
   signal: AbortSignal,
 ) {
@@ -177,8 +178,28 @@ export async function readVersion(
   const ref = { read, version };
   if (!readable(checked, ref) || !current(checked, read) || signal.aborted)
     throw stale();
+  return { checked, ref };
+}
+
+/** 再按复核后的许可另发只读请求。跨页刷新使在途读取失效。 */
+export async function readVersion(
+  token: string,
+  status: Permissions,
+  choice: VersionRef,
+  revision: number,
+  current: (s: Permissions, id: string) => boolean,
+  signal: AbortSignal,
+) {
+  const { checked, ref } = await ensureReadable(
+    token,
+    status,
+    choice,
+    current,
+    signal,
+  );
   const data = await request("/api/ime/open", token, ref, signal);
-  if (!current(checked, read) || signal.aborted) throw stale();
+  if (!current(checked, ref.read) || signal.aborted)
+    throw new Rejected("本版权限已变化，请重新选择并打开。");
   return opened(data, checked, ref, revision);
 }
 

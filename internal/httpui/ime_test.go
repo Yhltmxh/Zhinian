@@ -159,3 +159,36 @@ func TestIMERevokeOnDelivery(t *testing.T) {
 		t.Fatal("移交前撤权仍有正文", w.Code)
 	}
 }
+
+func imeSaveRead(t *testing.T, s *Server, token string, base app.IMERef, keys, form string) app.IMERef {
+	t.Helper()
+	var r struct {
+		ID string `json:"id"`
+	}
+	archiveAPI(t, s, token, "ime/prepare", app.IMEPrepare{Decision: basis(t, s, token, keys[:1]), Base: base.Version, Read: base.Read}, 200, &r)
+	if w := serve(s, imeRequest(token, r.ID, form)); w.Code != 200 {
+		t.Fatal("无法接收词表", w.Code)
+	}
+	archiveAPI(t, s, token, "ime/save", app.IMESave{Decision: basis(t, s, token, keys[1:2]), Grant: r.ID}, 200, nil)
+	version := base.Version + 1
+	archiveAPI(t, s, token, "ime/read", app.IMERead{Decision: basis(t, s, token, keys[2:]), Version: version}, 200, &r)
+	return app.IMERef{Version: version, Read: r.ID}
+}
+
+func TestIMECompare(t *testing.T) {
+	s, token := taskServer(t, t.TempDir())
+	first := imeSaveRead(t, s, token, app.IMERef{}, "123", imeForm)
+	second := imeSaveRead(t, s, token, first, "456", `{"rows":[]}`)
+	q := app.IMECompare{From: first, To: second, Revision: 2}
+	var v app.IMEComparison
+	archiveAPI(t, s, "", "ime/compare", q, 401, nil)
+	archiveAPI(t, s, token, "ime/compare", map[string]any{"from": first, "to": second}, 400, nil)
+	archiveAPI(t, s, token, "ime/compare", q, 200, &v)
+	if v.IMECompare != q || len(v.Changes.Removed) != 1 || v.Changes.Removed[0].Text != "知年" {
+		t.Fatal("旧版选用项未列为移除")
+	}
+	revokeOnCheck(t, s, token, first.Read, 4)
+	if raw := archiveAPI(t, s, token, "ime/compare", q, 403, nil); strings.Contains(raw, "知年") {
+		t.Fatal("交付前起点撤权，仍返回差异")
+	}
+}

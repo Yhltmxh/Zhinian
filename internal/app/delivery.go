@@ -23,6 +23,15 @@ func (a *App) ConfirmDelivery(ctx context.Context, result any) error {
 	// 长期读权只随策略身份或修订变化。临时清单还有到期、签收等独立失效条件。
 	var before policy.Head
 	switch v := result.(type) {
+	case IMEComparison:
+		current, err := a.compareIME(ctx, v.IMECompare)
+		if err != nil {
+			return err
+		}
+		if current.Head != v.Head {
+			return ErrDenied
+		}
+		before = v.Head
 	case IMEHistory:
 		b, err := a.imeBook(ctx)
 		if err != nil {

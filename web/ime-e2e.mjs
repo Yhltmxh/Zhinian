@@ -287,8 +287,26 @@ export async function checkIME(browser, executable) {
     await button(page, "允许读取并打开第 2 版").click();
     await field(page, "第 1 行词语").fill("维护");
     await field(page, "第 1 行拼音").fill("wei hu");
+    stage = "只对照保存版本，保留未保存编辑";
+    await page.getByText("比较保存版", { exact: true }).click();
+    assert.equal(await field(page, "比较起点").inputValue(), "1");
+    await button(page, "比较到第 2 版").click();
+    const differences = page.locator(".ime-diff");
+    await differences.getByText(/新增 0.*修改 1.*移除 0.*未变 1/).waitFor();
+    await differences.getByText(/修改前.*gonglve/).waitFor();
+    await differences.getByText(/修改后.*zncs/).waitFor();
+    assert.equal(
+      await differences.getByText(/维护|example.invalid/).count(),
+      0,
+    );
+    assert.ok(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth,
+      ),
+    );
     stage = "查看旧版保留当前版编辑";
     await field(page, "历史版本").selectOption("1");
+    assert.equal(await differences.count(), 0);
     await button(page, "打开第 1 版").click();
     await page.locator("pre").filter({ hasText: "gonglve" }).waitFor();
     const exclusions = page.locator(".ime-excluded");
@@ -351,6 +369,62 @@ export async function checkIME(browser, executable) {
     await page.getByText(/当前修订已变化/).waitFor();
     assert.ok(await preview.isDisabled());
     assert.equal(await field(page, "第 1 行词语").inputValue(), "维护");
+    stage = "比较授权保持选择，跨页撤权撤下结果";
+    await field(page, "历史版本").selectOption("3");
+    await page.getByText("比较保存版", { exact: true }).click();
+    await field(page, "比较起点").selectOption("1");
+    await button(page, "允许读取第 3 版").click();
+    await button(page, "比较到第 3 版").waitFor();
+    assert.equal(await field(page, "比较起点").inputValue(), "1");
+    await button(page, "比较到第 3 版").click();
+    await differences.getByText(/修改 2/).waitFor();
+    stage = "收起比较后不把旧版差异错放在默认起点";
+    const toggleCompare = page.getByText("比较保存版", { exact: true });
+    await toggleCompare.click();
+    await differences.waitFor({ state: "detached" });
+    await toggleCompare.click();
+    assert.equal(await field(page, "比较起点").inputValue(), "1");
+    // 让后台先生成响应再收起面板，验证已在途的差异也不能回填。
+    const arrived = Promise.withResolvers(),
+      release = Promise.withResolvers();
+    await page.route(
+      "**/api/ime/compare",
+      async (route) => {
+        const response = await route.fetch();
+        arrived.resolve();
+        await release.promise;
+        await route.fulfill({ response });
+      },
+      { times: 1 },
+    );
+    await button(page, "比较到第 3 版").click();
+    const deadline = setTimeout(
+      () => arrived.reject(new Error("等待比较响应超时")),
+      4500,
+    );
+    try {
+      await arrived.promise;
+    } finally {
+      clearTimeout(deadline);
+    }
+    const aborted = page.waitForEvent("requestfailed", {
+      predicate: (r) => new URL(r.url()).pathname === "/api/ime/compare",
+      timeout: 4500,
+    });
+    await toggleCompare.click();
+    await page.locator(".ime-compare:not([open])").waitFor();
+    release.resolve();
+    await aborted;
+    await toggleCompare.click();
+    await page.waitForFunction(
+      () => !document.querySelector(".ime-compare select")?.disabled,
+    );
+    assert.equal(await field(page, "比较起点").inputValue(), "1");
+    assert.equal(await differences.count(), 0);
+    await field(page, "比较起点").selectOption("2");
+    assert.equal(await differences.count(), 0);
+    await button(page, "比较到第 3 版").click();
+    await differences.getByText(/修改 1/).waitFor();
     stage = "设置页逐版撤权与丢弃失权草稿";
     await other.getByRole("link", { name: "设置", exact: true }).click();
     const read = other
@@ -361,7 +435,7 @@ export async function checkIME(browser, executable) {
       (await read.getByText(/未完成的备份可能因撤权而停止/).count()) === 1;
     await button(other, "确认撤销").click();
     await page.getByText(/原版阅读许可已失效/).waitFor();
-    assert.equal(await page.locator("textarea,pre").count(), 0);
+    assert.equal(await page.locator("textarea,pre,.ime-diff").count(), 0);
     await field(page, "历史版本").selectOption("2");
     await button(page, "允许读取并打开第 2 版").waitFor();
     stage = "历史排除行可核对，撤权提示含备份影响";

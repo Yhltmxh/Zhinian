@@ -10,7 +10,7 @@ import (
 	"github.com/Yhltmxh/Zhinian/internal/app"
 )
 
-// command 接受已在入口检查过会话的扁平操作命令。交给业务层之前再查一次会话。
+// command 接受已在入口检查过会话的操作命令。交给业务层之前再查一次会话。
 func (s *Server) command(w http.ResponseWriter, r *http.Request, dst any) bool {
 	limit := int64(4096)
 	switch dst.(type) {
@@ -37,6 +37,8 @@ func (s *Server) command(w http.ResponseWriter, r *http.Request, dst any) bool {
 		required = []string{"base"}
 	case *app.IMESave:
 		required = []string{"keep"}
+	case *app.IMECompare:
+		required = []string{"revision", "from", "to"}
 	case *app.IMERef:
 		required = []string{"version", "read"}
 	case *app.ReminderCommand:
