@@ -139,3 +139,114 @@ export async function checkTaskRecheck(page) {
     .getByRole("button", { name: new RegExp(original.slice(-8)) })
     .click();
 }
+
+/** 暂停、存储待核对和运行的列表响应采用合成替身。切换分组或查看详情不提交命令。 */
+export async function checkTaskGroups(page) {
+  const details = page.getByRole("region", { name: "任务详情" });
+  const original = await details.locator("code").textContent();
+  const refresh = page.getByRole("button", { name: "刷新列表" });
+  const groups = page.getByRole("group", { name: "筛选试跑和归档任务" });
+  const list = page.getByRole("region", { name: "任务列表" });
+  const select = (name) =>
+    groups.getByRole("button", { name: new RegExp(name + "\\s*1") });
+  const id = (n) => "J" + String(n).repeat(64);
+  const sample = {
+    kind: "import",
+    created: "2026-12-30T00:00:00Z",
+    updated: "2026-12-30T00:00:00Z",
+    items: [{ outcome: "pending", reason: "" }],
+  };
+  const checked = {
+    ...sample,
+    id: id(3),
+    revision: 3,
+    state: "completed",
+    items: [{ outcome: "failed", reason: "storage" }],
+  };
+  let jobs = [
+    { ...sample, id: id(1), revision: 2, state: "running" },
+    {
+      ...sample,
+      id: id(2),
+      revision: 3,
+      state: "paused",
+      waitReason: "policy",
+    },
+    checked,
+    {
+      ...sample,
+      id: id(4),
+      revision: 2,
+      state: "cancelled",
+      items: [{ outcome: "skipped", reason: "cancelled" }],
+    },
+  ];
+  const routeJobs = (route) => route.fulfill({ json: { jobs, isolated: 1 } });
+  let writes = 0;
+  const track = (req) => {
+    if (req.method() !== "GET") writes++;
+  };
+  page.on("request", track);
+  await page.route("**/api/jobs", routeJobs);
+  try {
+    await refresh.click();
+    await select("已暂停").click();
+    await details.getByRole("button", { name: "继续归档" }).waitFor();
+    assert.equal(await details.locator("code").textContent(), id(2));
+    assert.equal(await list.getByRole("listitem").count(), 1);
+    await select("待核对").click();
+    await details.getByText(/存储待核对/).waitFor();
+    assert.equal(
+      await details.getByRole("button", { name: "继续归档" }).count(),
+      0,
+    );
+    await select("已结束").click();
+    await details.getByText("已停止", { exact: true }).waitFor();
+    await select("运行中").click();
+    await details.getByText(/重启/).waitFor();
+    assert.equal(await details.locator("code").textContent(), id(1));
+    // 原任务完成后仍看同一个 ID，不能把详情换成刚进入这一组的另一个任务。
+    jobs = [
+      { ...sample, id: id(5), revision: 2, state: "running" },
+      {
+        ...sample,
+        id: id(1),
+        revision: 3,
+        state: "completed",
+        items: [{ outcome: "done", reason: "" }],
+      },
+    ];
+    await refresh.click();
+    await details.getByText("已归档", { exact: true }).waitFor();
+    assert.equal(await details.locator("code").textContent(), id(1));
+    assert.equal(
+      await groups.getByRole("button", { pressed: true }).count(),
+      1,
+    );
+    assert.equal(
+      await groups.getByRole("button", { name: /全部/, pressed: true }).count(),
+      1,
+    );
+    assert.equal(
+      await list
+        .getByRole("button", { name: /11111111/ })
+        .getAttribute("aria-current"),
+      "true",
+    );
+    assert.equal(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth,
+      ),
+      true,
+    );
+    assert.equal(writes, 0);
+  } finally {
+    await page.unroute("**/api/jobs", routeJobs);
+    page.off("request", track);
+  }
+  await refresh.click();
+  await list
+    .getByRole("button", { name: new RegExp(original.slice(-8)) })
+    .click();
+  assert.equal(await details.locator("code").textContent(), original);
+}

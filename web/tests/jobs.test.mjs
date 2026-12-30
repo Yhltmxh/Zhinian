@@ -1,7 +1,7 @@
 /** 任务回执不能凭旧修订、错配 ID 或伪造状态展示成功。 */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { job, listing, newer } from "../src/tasks/jobs.ts";
+import { job, listing, newer, taskGroup } from "../src/tasks/jobs.ts";
 
 const id = "J" + "a".repeat(64);
 const other = "J" + "b".repeat(64);
@@ -25,6 +25,67 @@ const finished = {
   state: "completed",
   items: [done, duplicate, failed],
 };
+
+test("按需处理程度区分运行、暂停、待核对和已结束，保留后台给出的实际状态", () => {
+  const group = (value) => taskGroup(job(value));
+  assert.equal(group(base), "active");
+  assert.equal(group({ ...base, revision: 2, state: "running" }), "active");
+  assert.equal(group(finished), "ended");
+  assert.equal(
+    group({
+      ...base,
+      state: "cancelled",
+      revision: 2,
+      items: [skipped, skipped, skipped],
+    }),
+    "ended",
+  );
+  for (const reason of ["storage", "file_conflict"]) {
+    const issue = { outcome: "failed", reason };
+    const entry = {
+      ...base,
+      kind: "import",
+      state: "completed",
+      revision: 3,
+      items: [issue],
+    };
+    assert.equal(group(entry), "review");
+    assert.equal(
+      group({
+        ...entry,
+        state: "cancelled",
+        revision: 4,
+        items: [issue, skipped],
+      }),
+      "review",
+    );
+    assert.equal(
+      group({ ...entry, state: "running", items: [issue, pending] }),
+      "active",
+    );
+    assert.equal(
+      group({
+        ...entry,
+        state: "paused",
+        revision: 4,
+        waitReason: "policy",
+        items: [issue, pending],
+      }),
+      "paused",
+    );
+    assert.equal(entry.state, "completed");
+  }
+  assert.equal(
+    group({
+      ...base,
+      kind: "import",
+      state: "completed",
+      revision: 3,
+      items: [{ outcome: "failed", reason: "permission" }],
+    }),
+    "ended",
+  );
+});
 
 test("已签收、停止、部分成功和隔离计数可分别查看", () => {
   for (const j of [

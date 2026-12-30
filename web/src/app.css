@@ -342,9 +342,45 @@ small {
   font-size: 0.93rem;
   color: var(--accent);
 }
+.tasks .section-title a {
+  display: inline-block;
+  text-underline-offset: 4px;
+}
 .tasks .empty {
   text-align: center;
   padding: 50px 20px;
+}
+.task-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 16px;
+}
+.task-filters button {
+  min-height: 36px;
+  border-radius: 18px;
+  padding: 5px 13px;
+  font-size: 0.92rem;
+  transition: none;
+}
+.task-filters button[aria-pressed="true"] {
+  background: var(--dark);
+  border-color: var(--dark);
+  color: white;
+}
+.task-filters button:disabled:not([aria-pressed="true"]) {
+  opacity: 1;
+  color: var(--muted);
+  background: transparent;
+  border-color: var(--line);
+}
+.task-filters span {
+  margin-left: 3px;
+  font-variant-numeric: tabular-nums;
+}
+.task-list .attention {
+  color: var(--warn);
+  background: #fcf0e8;
 }
 .task-grid {
   display: grid;
@@ -404,6 +440,9 @@ small {
 .task-detail > p {
   font-size: 0.93rem;
   margin-top: 18px;
+}
+.task-detail > .task-recovery {
+  margin-top: 10px;
 }
 .task-detail progress {
   display: block;

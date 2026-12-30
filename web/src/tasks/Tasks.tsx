@@ -16,6 +16,7 @@ import {
   type Item,
   cancellation,
   resumption,
+  taskGroup,
 } from "./jobs.ts";
 import { BackupPane, type BackupProps } from "./BackupPane.tsx";
 import { useJobs } from "./useJobs.ts";
@@ -64,6 +65,41 @@ const outcomes = {
   skipped: "已取消",
 };
 const kinds = { demo: "合成预检", import: "会话归档" };
+const filters = [
+  ["all", "全部"],
+  ["active", "运行中"],
+  ["paused", "已暂停"],
+  ["review", "待核对"],
+  ["ended", "已结束"],
+] as const;
+
+/** 仅筛选试跑和归档记录。单次备份在原面板中单独核对。 */
+type Filter = (typeof filters)[number][0];
+
+function groupJobs(jobs: Job[]) {
+  const groups: Record<Filter, Job[]> = {
+    all: jobs,
+    active: [],
+    paused: [],
+    review: [],
+    ended: [],
+  };
+  for (const j of jobs) groups[taskGroup(j)].push(j);
+  return groups;
+}
+
+function recovery(j: Job) {
+  switch (taskGroup(j)) {
+    case "active":
+      return "重启后从已确认的进度继续，已取消的项目不会重做。";
+    case "paused":
+      return "重启后仍会暂停。请先核对原许可，再决定是否继续。";
+    case "review":
+      return "本批已结束，部分结果待核对。请保留文件和任务记录，重启不会重做。";
+    case "ended":
+      return "本批处理已经结束，重启不会重做。";
+  }
+}
 
 function itemStatus(kind: Job["kind"], item: Item) {
   if (kind === "demo") return outcomes[item.outcome];
@@ -113,6 +149,7 @@ export function Tasks(props: BackupProps) {
   const { token, expire } = props;
   const [backups, setBackups] = useState(!!props.backup);
   const [selected, setSelected] = useState(previousID);
+  const [filter, setFilter] = useState<Filter>("all");
   const [slow, setSlow] = useState(true);
   const [notice, setNotice] = useState("");
   const [unconfirmed, setUnconfirmed] = useState<DemoCommand | null>(null);
@@ -132,6 +169,10 @@ export function Tasks(props: BackupProps) {
   );
   const jobs = list?.jobs ?? [];
   const current = selected ? jobs.find((j) => j.id === selected) : jobs[0];
+  const groups = groupJobs(jobs);
+  // 选中项因后台进度离开当前分组时，回到全部，绝不自动把操作对象换成另一项。
+  const displayed =
+    current && groups[filter].includes(current) ? filter : "all";
   const active =
     current &&
     (current.state === "queued" ||
@@ -152,11 +193,16 @@ export function Tasks(props: BackupProps) {
     }
   }, [selected, currentID]);
 
-  function select(id: string) {
+  function select(id: string, group?: Filter) {
     history.replaceState({ task: id }, "");
     setSelected(id);
+    setFilter(group ?? "all");
     setCommandError(null);
     setNotice("");
+  }
+
+  function openDetail(id: string, group?: Filter) {
+    select(id, group);
     requestAnimationFrame(() => detailTitle.current?.focus());
   }
 
@@ -178,7 +224,7 @@ export function Tasks(props: BackupProps) {
       (j) => {
         acknowledge(j);
         setUnconfirmed(null);
-        select(j.id);
+        openDetail(j.id);
         setNotice("后台已签收。现在可以关闭网页。");
       },
       (err) => {
@@ -206,7 +252,7 @@ export function Tasks(props: BackupProps) {
         ),
       (updated) => {
         acknowledge(updated);
-        select(updated.id);
+        openDetail(updated.id);
         setNotice(
           item === undefined
             ? "整批已停止，已完成的结果仍保留。"
@@ -234,7 +280,7 @@ export function Tasks(props: BackupProps) {
         ),
       (updated) => {
         acknowledge(updated);
-        select(j.id);
+        openDetail(j.id);
         setNotice("已按原范围继续归档。");
       },
       (err) =>
@@ -253,7 +299,10 @@ export function Tasks(props: BackupProps) {
           <h1 ref={title} tabIndex={-1}>
             任务
           </h1>
-          <p>关页后后台继续处理。重新配对后可查看进度。</p>
+          <p>
+            关页后后台继续处理。重新配对后可查看进度。
+            <a href="#settings">到设置停止后台</a>
+          </p>
         </div>
         <div className="row">
           <button aria-expanded={backups} onClick={() => setBackups((v) => !v)}>
@@ -313,7 +362,7 @@ export function Tasks(props: BackupProps) {
         </p>
       )}
       {error && <p role="alert">{error} 暂停操作，刷新后可重试。</p>}
-      {notice && (
+      {list && notice && (
         <p className="notice" role="status">
           {notice}
         </p>
@@ -332,22 +381,52 @@ export function Tasks(props: BackupProps) {
         </section>
       )}
       {jobs.length > 0 && (
+        <div
+          className="task-filters"
+          role="group"
+          aria-label="筛选试跑和归档任务"
+        >
+          {filters.map(([name, label]) => {
+            const first = groups[name][0];
+            return (
+              <button
+                key={name}
+                aria-pressed={name === displayed}
+                disabled={!first || action.pending}
+                onClick={() => {
+                  if (!first) return;
+                  if (current && groups[name].includes(current))
+                    setFilter(name);
+                  else select(first.id, name);
+                }}
+              >
+                {label} <span>{groups[name].length}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+      {jobs.length > 0 && (
         <div className="task-grid">
           <section className="panel task-list" aria-label="任务列表">
             <h2>
-              已签收 <small>{jobs.length}</small>
+              试跑与归档 <small>{groups[displayed].length} 项</small>
             </h2>
             <ul>
-              {jobs.map((j) => (
+              {groups[displayed].map((j) => (
                 <li key={j.id}>
                   <button
                     aria-current={j.id === current?.id ? "true" : undefined}
                     disabled={action.pending}
-                    onClick={() => select(j.id)}
+                    onClick={() => openDetail(j.id, displayed)}
                   >
                     <span className="row spread">
                       <strong>{kinds[j.kind]}</strong>
-                      <span className="tag">{states[j.state]}</span>
+                      {taskGroup(j) === "review" ? (
+                        <span className="tag attention">待核对</span>
+                      ) : (
+                        <span className="tag">{states[j.state]}</span>
+                      )}
                     </span>
                     <span className="row spread">
                       <small>{clock.format(new Date(j.created))}</small>
@@ -376,10 +455,11 @@ export function Tasks(props: BackupProps) {
                   </button>
                 )}
               </div>
+              <p className="task-recovery">{recovery(current)}</p>
               {current.state === "paused" && (
                 <div className="notice">
                   <p>
-                    暂时无法核对本机授权。请先检查存储，恢复后按原许可继续。停止整批会保留已归档的会话。
+                    暂时无法核对本机授权。请先检查存储。停止整批会保留已归档的会话。
                   </p>
                   <button disabled={blocked} onClick={() => resume(current)}>
                     继续归档

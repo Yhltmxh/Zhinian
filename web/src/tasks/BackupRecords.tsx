@@ -53,7 +53,7 @@ function result(
       <div className="row spread">
         <h3>{scope}</h3>
         <span className={j.state === "failed" ? "backup-warning" : "tag"}>
-          {states[j.state]}
+          {j.review ? "待核对" : states[j.state]}
         </span>
       </div>
       <p>
@@ -114,7 +114,7 @@ function result(
       ) : (
         <div className="row spread">
           <p>
-            本次签收后可关页。撤销只停止后续复制和发布，已完成的副本会保留。
+            本次签收后可关页。若中途停服，重启只核对结果，不会再次复制。撤销只停止后续复制和发布，已完成的副本会保留。
           </p>
           <button className="stop" onClick={() => revoke(j.grant, j.id)}>
             撤销本次备份

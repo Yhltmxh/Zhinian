@@ -5,7 +5,11 @@ import {
   extendedExport,
 } from "./export-fixture.mjs";
 import { chromium } from "playwright";
-import { checkTaskDisconnect, checkTaskRecheck } from "./task-e2e.mjs";
+import {
+  checkTaskDisconnect,
+  checkTaskRecheck,
+  checkTaskGroups,
+} from "./task-e2e.mjs";
 import {
   checkSettings,
   checkSettingsRevoke,
@@ -307,6 +311,10 @@ try {
   await checkTaskDisconnect(reopened);
   stage = "跨页返回的单项回执不恢复整个任务清单";
   await checkTaskRecheck(reopened);
+  stage = "试跑与归档的状态筛选只调整视图，不自动换掉操作对象";
+  await reopened.setViewportSize({ width: 320, height: 720 });
+  await checkTaskGroups(reopened);
+  await reopened.setViewportSize({ width: 1280, height: 900 });
   assert.equal(await idOf(reopened), first);
   stage = "刷新定位原任务";
   await reopened.reload();

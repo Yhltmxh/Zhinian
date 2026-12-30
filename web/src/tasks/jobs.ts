@@ -44,6 +44,18 @@ export interface JobList {
   isolated: number;
 }
 
+/** 只为任务页分组，操作资格仍由实际状态决定。试跑自带的错误样本无需用户核对。 */
+export function taskGroup(j: Job): "active" | "paused" | "review" | "ended" {
+  if (j.state === "paused") return "paused";
+  if (j.state === "queued" || j.state === "running") return "active";
+  if (
+    j.kind === "import" &&
+    j.items.some((i) => i.reason === "storage" || i.reason === "file_conflict")
+  )
+    return "review";
+  return "ended";
+}
+
 function item(input: unknown, kind: Job["kind"]): Item {
   if (!record(input)) return invalid();
   const { outcome, reason } = input;
