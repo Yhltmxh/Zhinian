@@ -45,10 +45,26 @@ func (a *App) ConfirmDelivery(ctx context.Context, result any) error {
 		}
 		return ctx.Err()
 	case BackupPanel:
+		// 后台可能在清单生成后才发现备份区异常，原入口和消息引用必须一起停用。
+		if a.backupBlocked {
+			return ErrStorage
+		}
 		if a.backupTarget() != v.Target {
 			return ErrDirectory
 		}
 		before = v.Head
+	case MessageList:
+		if v.BackupsUnavailable {
+			// 权限损坏时只保留任务页同样可查的签收状态，不能带出备份信息。
+			return ctx.Err()
+		}
+		if a.backupBlocked {
+			return ErrStorage
+		}
+		if a.backupTarget().ID != v.backupTarget {
+			return ErrDirectory
+		}
+		before = v.backupHead
 	case Locations:
 		before = v.Head
 	case DirectoryView:

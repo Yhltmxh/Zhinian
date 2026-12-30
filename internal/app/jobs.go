@@ -385,12 +385,20 @@ func (a *App) GetJob(id string) (Job, error) {
 
 // Jobs 从持久签收重建清单，断连、重启和进程内通知丢失时仍可查询。
 func (a *App) Jobs() (JobList, error) {
+	return a.jobs(context.Background())
+}
+
+// 消息汇总可能在页面离开时中断，逐条读取前复核请求，已签收的后台任务不受影响。
+func (a *App) jobs(ctx context.Context) (JobList, error) {
 	ids, err := a.data.SnapshotIDs("tasks")
 	if err != nil {
 		return JobList{}, ErrStorage
 	}
 	var list JobList
 	for _, id := range ids {
+		if err := ctx.Err(); err != nil {
+			return JobList{}, err
+		}
 		j, err := a.GetJob(id)
 		if err != nil {
 			list.Isolated++

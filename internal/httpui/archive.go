@@ -23,6 +23,8 @@ func (s *Server) archive(w http.ResponseWriter, r *http.Request) {
 		var result any
 		var err error
 		switch {
+		case path == "/api/messages":
+			result, err = s.App.Messages(ctx)
 		case path == "/api/backups":
 			result, err = s.App.Backups(ctx)
 		case path == "/api/directories":
