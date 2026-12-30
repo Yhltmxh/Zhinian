@@ -17,7 +17,7 @@ import {
   cancellation,
   resumption,
 } from "./jobs.ts";
-import { Backups, type BackupProps } from "./Backups.tsx";
+import { BackupPane, type BackupProps } from "./BackupPane.tsx";
 import { useJobs } from "./useJobs.ts";
 
 /** 一次明确的后台试跑决定。 */
@@ -264,7 +264,7 @@ export function Tasks(props: BackupProps) {
           </button>
         </div>
       </div>
-      {backups && <Backups {...props} />}
+      {backups && <BackupPane {...props} />}
       <section className="panel row spread trial">
         <div>
           <h2>

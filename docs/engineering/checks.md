@@ -22,7 +22,7 @@
 
 检查失败返回非零。先查首个诊断，修正后用同一命令复跑。零用例、跳过和预期失败均不算自测通过。既有问题单列，新警告说明原因和影响。禁止删除或弱化用例、降阈值、隐藏退出码，或用 `continue-on-error`、改触发条件绕过失败。例外按[工程规范](standards.md)处理。
 
-[产品检查](../../scripts/product.py)从架构表读取依赖上限。Go 包说明和公开声明由[语法树检查](../../scripts/godoc/main.go)按目标核对。[前端声明检查](../../web/check-docs.mjs)核对 TSDoc、公开成员、转出和 `@param`。Go 的通配包枚举仅排除第三方 `web/node_modules`，以免把 npm 依赖附带的 Go 示例当作知年源码。
+[产品检查](../../scripts/product.py)从架构表读取依赖上限。Go 包说明和公开声明由[语法树检查](../../scripts/godoc/main.go)按目标核对。[前端声明检查](../../web/check-docs.mjs)核对 TSDoc、公开成员、转出和 `@param`。[Windows 入口检查](../../web/windows-inputs.mjs)再按不区分大小写的方式解析 `tsconfig`，防止同名 `.ts`、`.tsx` 或 `.d.ts` 文件在 Windows 上漏检。Go 的通配包枚举仅排除第三方 `web/node_modules`，以免把 npm 依赖附带的 Go 示例当作知年源码。
 
 ## TDD 实施与验收
 

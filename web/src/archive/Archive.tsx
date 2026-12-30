@@ -12,7 +12,7 @@ import {
   type Readable,
 } from "./records.ts";
 import { Reader } from "./Reader.tsx";
-import { Samples } from "./Samples.tsx";
+import { SamplePane } from "./SamplePane.tsx";
 import { Grants } from "./Grants.tsx";
 import { DirectoryPane } from "./Directory.tsx";
 import type { Citation } from "./citations.ts";
@@ -400,7 +400,7 @@ export function Archive({ token, expire, openTask }: ArchiveProps) {
         />
       )}
       {status && mode === "samples" && (
-        <Samples
+        <SamplePane
           key={"samples-" + version}
           token={token}
           head={status.head}

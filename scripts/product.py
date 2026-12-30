@@ -126,8 +126,14 @@ def typecheck(config):
     if options.get("strict") is not True or any(options.get(p) is False for p in parts):
         raise ValueError(f"{config} 必须启用完整 strict")
     included = {(config.parent / f).resolve() for f in settings.get("files", [])}
+    windows = json.loads(run("node", "web/windows-inputs.mjs", str(config), capture=True))
+    windows = {Path(name).resolve() for name in windows}
     for source in (config.parent / "src").rglob("*.ts*"):
-        if source.suffix in {".ts", ".tsx"} and source.resolve() not in included:
+        if source.suffix not in {".ts", ".tsx"}:
+            continue
+        if source.resolve() not in windows:
+            raise ValueError(f"{source} 未参加 Windows 类型检查，请核对同名入口和 tsconfig")
+        if source.resolve() not in included:
             raise ValueError(f"{source} 未参加类型检查")
     run(*tsc, "--noEmit", capture=True)
 

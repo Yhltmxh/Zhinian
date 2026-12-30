@@ -38,7 +38,7 @@ function sameSelection(p: BackupPanel, c: BackupCommand) {
 }
 
 /** 权限、位置或目标一旦失效就撤下旧选择。只对同键且同参的结果解除待核对状态。 */
-export function Backups({ token, expire, backup, setBackup }: BackupProps) {
+export function BackupPane({ token, expire, backup, setBackup }: BackupProps) {
   const { status, error, refresh, changed } = usePermissions(token, expire);
   const decide = useDecision();
   const action = useAction(expire);

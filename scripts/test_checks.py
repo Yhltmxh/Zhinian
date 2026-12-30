@@ -252,6 +252,26 @@ class ProductTests(unittest.TestCase):
                 with redirect_stderr(io.StringIO()), self.assertRaisesRegex(ValueError, error):
                     typecheck(config)
 
+    def test_typescript_entries_cannot_shadow_each_other_on_windows(self):
+        from product import typecheck
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            config = root / "tsconfig.json"
+            config.write_text('{"compilerOptions":{"strict":true}}', encoding="utf-8")
+            (root / "src").mkdir()
+            (root / "src/view.ts").touch()
+            page = root / "src/View.tsx"
+            page.touch()
+            with self.assertRaisesRegex(ValueError, "Windows"):
+                typecheck(config)
+            page = page.rename(root / "src/View.d.ts")
+            with self.assertRaisesRegex(ValueError, "Windows"):
+                typecheck(config)
+            page.rename(root / "src/ViewPane.d.ts")
+            (root / "src/Straße.tsx").touch()
+            (root / "src/Strasse.ts").touch()
+            typecheck(config)
+
     def test_web_test_counts(self):
         from product import web_counts
         result = "# tests 3\n# pass 3\n# skipped 0\n# todo 0\n"

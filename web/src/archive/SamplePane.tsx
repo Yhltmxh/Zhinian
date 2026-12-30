@@ -33,7 +33,7 @@ interface Props {
 }
 
 /** 临时选择只在本页使用，持久决定单独确认。 */
-export function Samples({ token, head, expire, changed, original }: Props) {
+export function SamplePane({ token, head, expire, changed, original }: Props) {
   const [query, setQuery] = useState(() => initialQuery(head));
   const [reply, setReply] = useState<{
     query: SampleQuery;
