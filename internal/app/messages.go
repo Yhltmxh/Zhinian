@@ -76,7 +76,7 @@ func (a *App) Messages(ctx context.Context) (MessageList, error) {
 		result.IsolatedBackups = backups.Isolated
 		for _, j := range backups.Jobs {
 			m := MessageRef{ID: j.ID, Kind: "backup", Event: j.State, Updated: j.Updated}
-			if j.Review {
+			if j.Review && !j.Reviewed {
 				m.Event = "review"
 				result.Todos = append(result.Todos, m)
 			} else if j.State == "verified" || j.State == "failed" {

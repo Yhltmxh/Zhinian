@@ -1,6 +1,7 @@
 package httpui
 
 import (
+	"context"
 	"encoding/json/v2"
 	"io"
 	"net/http"
@@ -78,6 +79,25 @@ func (s *Server) archive(w http.ResponseWriter, r *http.Request) {
 		}
 		j, err := s.App.SubmitBackup(ctx, cmd)
 		businessReply(w, 202, j, err)
+	case "/api/backups/review":
+		var cmd app.ReviewBackupCommand
+		if !s.command(w, r, &cmd) {
+			return
+		}
+		end, ok := s.session(r)
+		if !ok {
+			fail(w, 401, "session_expired")
+			return
+		}
+		current, cancel := context.WithDeadline(ctx, end)
+		defer cancel()
+		err := s.App.ReviewBackup(current, cmd)
+		if !s.authenticated(r) {
+			fail(w, 401, "session_expired")
+			return
+		}
+		// 只确认记录了用户的决定。执行与校验结果仍须查询原备份。
+		businessReply(w, 200, map[string]bool{"reviewed": true}, err)
 	case "/api/imports/prepare":
 		var cmd app.UploadCommand
 		if !s.command(w, r, &cmd) {

@@ -179,6 +179,21 @@ func TestKillAtBackupBoundary(t *testing.T) {
 				if _, err := os.Stat(part); (step == "partial" && err != nil) || (step != "partial" && !errors.Is(err, os.ErrNotExist)) {
 					t.Fatal("遗留暂存核对错误", err)
 				}
+				// 强停产生的真实待办可由原回执核对。第二次启动仍不能重做或把失败改成成功。
+				if job.Review {
+					if job.Reviewed != (attempt > 0) || len(currentMessages(t, a).Todos) != 1-attempt {
+						t.Fatal("强停后错误隐藏待办或重复提醒")
+					}
+					if err := a.ReviewBackup(ctx, reviewDecision(t, a, job)); err != nil {
+						t.Fatal("未记录人工核对", err)
+					}
+				} else {
+					c := reviewDecision(t, a, job)
+					c.Report = strings.Repeat("a", 64)
+					if !errors.Is(a.ReviewBackup(ctx, c), ErrConflict) {
+						t.Fatal("无需核对的回执接受了确认")
+					}
+				}
 				a.Stop()
 				closeApp(t, a)
 			}

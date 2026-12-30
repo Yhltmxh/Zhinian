@@ -77,8 +77,12 @@ type BackupJob struct {
 	Digest string `json:"digest,omitzero"`
 	// Reason 只提供固定失败原因码。
 	Reason string `json:"reason,omitzero"`
-	// Review 表示仍需核对暂存件或发布结果，不要自行覆盖或重交。
+	// Review 是失败时需要核对现场的原始标记，人工核对后仍保留。
 	Review bool `json:"review"`
+	// Report 标识待核对的失败回执。人工记录损坏时留空，保留待办并禁止覆盖。
+	Report string `json:"report,omitzero"`
+	// Reviewed 只表示用户已核对这份回执，不证明成品可用。
+	Reviewed bool `json:"reviewed,omitzero"`
 }
 
 // BackupPanel 提供本次可选目录和历史签收。即使未指定目标也能查询既往结果。
@@ -132,6 +136,10 @@ func (r backupRecord) view(s local.Snapshot) BackupJob {
 		j.Size = r.Stamp.Size
 		j.Digest = r.Stamp.Digest
 	case "failed":
+		if r.Review {
+			// 绑定完整签收、所选目标、失败原因与执行证据，不依赖展示时间。
+			j.Report = checksum(s.Body)
+		}
 	default:
 		j.Grant = r.Grant
 	}
@@ -257,7 +265,7 @@ func (a *App) Backups(ctx context.Context) (BackupPanel, error) {
 				return BackupPanel{}, permissionError(err)
 			}
 		}
-		view.Jobs = append(view.Jobs, j)
+		view.Jobs = append(view.Jobs, a.withReview(r.Command, j, view.Head))
 	}
 	slices.SortFunc(view.Jobs, func(a, b BackupJob) int {
 		if order := b.Created.Compare(a.Created); order != 0 {
@@ -312,6 +320,13 @@ func (a *App) SubmitBackup(ctx context.Context, c BackupCommand) (BackupJob, err
 	if err == nil {
 		if old.Command != c {
 			return BackupJob{}, ErrConflict
+		}
+		if j.Review {
+			head, err := a.policy.Head()
+			if err != nil {
+				return BackupJob{}, permissionError(err)
+			}
+			j = a.withReview(old.Command, j, head)
 		}
 		return j, nil
 	}
