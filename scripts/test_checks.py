@@ -9,7 +9,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 from check import check_product_scope, check_sources, lint_source, read_source, run_tests
-from lint_docs import ARCHITECTURE, COMMENTS, ENTRY, GUIDE, PLAN, RULES, validate
+from check_messages import check_message, check_range
+from lint_docs import ARCHITECTURE, COMMENTS, ENTRY, GUIDE, PLAN, RULES, WORKFLOW, validate
 
 
 class EntryTests(unittest.TestCase):
@@ -87,6 +88,95 @@ class EntryTests(unittest.TestCase):
                 path.touch()
                 with self.assertRaisesRegex(ValueError, "接入"):
                     check_product_scope(root)
+
+
+class MessageTests(unittest.TestCase):
+    title = "feat(archive): 支持按版本核对归档证据"
+    tasks = {"A-03", "A-05"}
+    template = Path(".github/pull_request_template.md")
+
+    def test_template_in_text_checks(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / self.template
+            path.parent.mkdir()
+            path.write_text("## 变更内容 \n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "行尾"):
+                check_sources(root)
+            path.write_text("## 变更内容\n", encoding="utf-8")
+            self.assertEqual(check_sources(root), {})
+
+    def test_title_and_task_footer(self):
+        check_message("docs(git): 说明提交和推送流程", self.tasks)
+        check_message("fix(backup): 核对 ZIP 的 SHA-256 摘要", self.tasks)
+        check_message("fix(httpui): 拒绝过期配对码\n\nTask: A-03\n", self.tasks)
+        check_message(self.title + "\n\n只返回获准版本。\n\nTask: A-03, A-05\n", self.tasks)
+        for wrong in ("A-05 核对归档证据", "change(archive): 核对证据", "feat: 核对证据",
+                      "feat(Archive): 核对证据", "feat(archive)：核对证据", "feat(archive):  核对证据",
+                      "feat(archive): [A-05] 核对证据", "feat(archive): ", "feat(archive): 核对证据。"):
+            with self.subTest(title=wrong), self.assertRaisesRegex(ValueError, "标题"):
+                check_message(wrong, self.tasks)
+        for wrong in ("\n没有空行", "\n\n正文\nTask: A-05", "\n\nTask: A-05\n\n后续正文",
+                      "\n\ntask: A-05", "\n\nTask：A-05", "\n\nTask: A-5", "\n\nTask: A-99",
+                      "\n\nTask: A-03, A-03", "\n\nTask: A-03\nTask: A-05"):
+            with self.subTest(footer=wrong), self.assertRaisesRegex(ValueError, "空行|Task"):
+                check_message(self.title + wrong, self.tasks)
+
+    def test_pending_range(self):
+        # 首尾均合法，中间的多行消息有误，必须定位到出错提交且不得回显正文。
+        def record(digit, title):
+            return (digit * 40 + "\0" + title + "\n\n内部说明\n\nTask: A-05\n\0").encode()
+
+        head = record("1", self.title)
+        tail = record("3", "test(archive): 验证重启恢复")
+        with patch("check_messages.subprocess.check_output", return_value=head + tail):
+            self.assertEqual(check_range("origin/main..HEAD", self.tasks), 2)
+            self.assertEqual(check_range("HEAD^..topic/phase-a", self.tasks), 2)
+        bad = head + record("2", "A-05 核对证据") + tail
+        with patch("check_messages.subprocess.check_output", return_value=bad):
+            with self.assertRaisesRegex(ValueError, "2222222.*标题") as error:
+                check_range("origin/main..HEAD", self.tasks)
+            self.assertNotIn("内部说明", str(error.exception))
+        with patch("check_messages.subprocess.check_output", return_value=b""):
+            with self.assertRaisesRegex(ValueError, "没有提交"):
+                check_range("HEAD..HEAD", self.tasks)
+
+    def test_range_requires_two_explicit_endpoints(self):
+        with patch("check_messages.subprocess.check_output", return_value=b"") as run:
+            for value in ("HEAD", "--all", "main...HEAD", "..HEAD", "main..", "main..topic..HEAD"):
+                with self.subTest(value=value), self.assertRaisesRegex(ValueError, "基准"):
+                    check_range(value, self.tasks)
+            run.assert_not_called()
+
+    def test_range_rejects_broken_output_without_disclosing_messages(self):
+        sha = b"1" * 40 + b"\0"
+        marker = b"ghp_" + b"a" * 30
+        for raw, problem in [(sha + b"unfinished", "不完整"), (b"not-a-sha\0text\0", "提交编号"),
+                             (sha + b"\xff\0", "UTF-8"), (sha + self.title.encode() + b"\n\n" + marker + b"\0", "凭据")]:
+            with self.subTest(problem=problem), patch("check_messages.subprocess.check_output", return_value=raw):
+                with self.assertRaisesRegex(ValueError, problem) as error:
+                    check_range("main..HEAD", self.tasks)
+                self.assertNotIn(marker.decode(), str(error.exception))
+
+    def test_pr_sections_need_content(self):
+        start = self.title + "\n\n"
+        body = "## 变更内容\n\n按版本查原文。\n\n## 验证结果\n\n已测重导。\n\n## 风险与待办\n\n尚待复核。"
+        footer = "\n\nTask: A-03, A-05\n"
+        check_message(start + body + footer, self.tasks, pr=True)
+        for wrong in ("", "只有简述", body.replace("## 验证结果", "## 变更内容"),
+                      body.replace("已测重导。", "<!-- 在此记录验证 -->"), body.replace("尚待复核。", "")):
+            with self.subTest(body=wrong), self.assertRaisesRegex(ValueError, "PR"):
+                check_message(start + wrong + footer, self.tasks, pr=True)
+
+    def test_workflow_example_and_pr_template(self):
+        example = re.search(r"(?ms)^```text\n(.*?)^```$", read_source(WORKFLOW))
+        self.assertIsNotNone(example)
+        check_message(example[1], self.tasks)
+        template = read_source(self.template)
+        with self.assertRaisesRegex(ValueError, "PR"):
+            check_message(self.title + "\n\n" + template, self.tasks, pr=True)
+        filled = re.sub(r"(?m)^## (.+)$", r"## \1\n\n示例说明。", template)
+        check_message(self.title + "\n\n" + filled, self.tasks, pr=True)
 
 
 class DocumentTests(unittest.TestCase):

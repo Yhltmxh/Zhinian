@@ -18,11 +18,25 @@
 
 `full` 需要与锁文件配套的无头 Chromium。首次或升级 Playwright 后在 `web/` 执行 `npm exec -- playwright install --only-shell chromium`。测试启动独立临时目录中的本机进程，不借用用户浏览器配置，拒绝页面外连。
 
-格式和凭据检查覆盖根目录和 `docs/` 的 Markdown、`.gitattributes`、`.gitignore`、`scripts/` 的 Python、Go 源码与模块文件、Web 源码与清单及 `.github/workflows/` 的 YAML。`internal` 的 `testdata` 中也递归检查 JSON、Markdown 和 TXT，示例笔记不按工程文档检查链接。检查对象须是普通文件，避免经符号链接读入个人资料。核对 UTF-8、末尾换行、行尾空白，保留 Markdown 双空格换行。凭据仅查私钥头和部分长令牌前缀，命中只报位置。提交前仍要核新增文件、个人资料、本地配置和凭据。YAML 文本检查不验证 Actions 语法。
+格式和凭据检查覆盖根目录和 `docs/` 的 Markdown、`.gitattributes`、`.gitignore`、`scripts/` 的 Python、Go 源码与模块文件、Web 源码与清单、[PR 模板](../../.github/pull_request_template.md)及 `.github/workflows/` 的 YAML。`internal` 的 `testdata` 中也递归检查 JSON、Markdown 和 TXT，示例笔记不按工程文档检查链接。检查对象须是普通文件，避免经符号链接读入个人资料。核对 UTF-8、末尾换行、行尾空白，保留 Markdown 双空格换行。凭据仅查私钥头和部分长令牌前缀，命中只报位置。提交前仍要核新增文件、个人资料、本地配置和凭据。YAML 文本检查不验证 Actions 语法。
 
 检查失败返回非零。先查首个诊断，修正后用同一命令复跑。零用例、跳过和预期失败均不算自测通过。既有问题单列，新警告说明原因和影响。禁止删除或弱化用例、降阈值、隐藏退出码，或用 `continue-on-error`、改触发条件绕过失败。例外按[工程规范](standards.md)处理。
 
 [产品检查](../../scripts/product.py)从架构表读取依赖上限。Go 包说明和公开声明由[语法树检查](../../scripts/godoc/main.go)按目标核对。[前端声明检查](../../web/check-docs.mjs)核对 TSDoc、公开成员、转出和 `@param`。[Windows 入口检查](../../web/windows-inputs.mjs)再按不区分大小写的方式解析 `tsconfig`，防止同名 `.ts`、`.tsx` 或 `.d.ts` 文件在 Windows 上漏检。Go 的通配包枚举仅排除第三方 `web/node_modules`，以免把 npm 依赖附带的 Go 示例当作知年源码。
+
+## 提交与 PR 消息检查
+
+按[消息格式](workflow.md#提交和-pr-的消息格式)准备 UTF-8 普通文本文件。在仓库根按需运行[离线检查](../../scripts/check_messages.py)，把示例文件名和比较基准换成本次实际值。
+
+| 时机 | 命令 | 输入 |
+|---|---|---|
+| 提交前 | `python3 -B scripts/check_messages.py commit message.txt` | 完整消息，检查后可将同一文件交给 `git commit -F` |
+| 推送前 | `python3 -B scripts/check_messages.py range origin/main..HEAD` | 已有分支用其远端跟踪引用作基准，新分支用约定基线。检查整个 PR 时用目标分支作基准 |
+| 创建或更新 PR 前 | `python3 -B scripts/check_messages.py pr pr.txt` | 首行为 PR 标题，空一行后接 GitHub 正文。发布时将标题和正文分开填写 |
+
+检查类型、范围、中文摘要、空行和任务尾注，按阶段计划核对编号。PR 的三个小节须按顺序填写，模板注释不算内容。空范围、无效引用或违规消息返回非零。批量检查报出首个出错提交的短号，修正后复查整个范围。已推送的历史仍须[单独授权](workflow.md#一次推送核对全部待发提交)才能改写。
+
+此命令不联网、不安装钩子、不改历史。`ci` 和 `full` 用正反样本检查工具和模板，实际 Git 范围与 PR 文案需按上表另验。人工核对摘要含义、是否遗漏任务号及证据是否对应本次变化。
 
 ## TDD 实施与验收
 

@@ -16,7 +16,7 @@ TOKEN = re.compile(
     re.ASCII,
 )
 FILES = ("*.md", "docs/**/*.md", ".gitattributes", ".gitignore", "scripts/**/*.py",
-         ".github/workflows/*.yml", ".github/workflows/*.yaml",
+         ".github/pull_request_template.md", ".github/workflows/*.yml", ".github/workflows/*.yaml",
          "go.mod", "go.sum", "*.go", "cmd/**/*.go", "internal/**/*.go", "scripts/**/*.go",
          "internal/**/testdata/**/*.json", "internal/**/testdata/**/*.md", "internal/**/testdata/**/*.txt",
          ".node-version", "web/*.json", "web/*.mjs", "web/*.html", "web/src/**/*.tsx", "web/src/**/*.ts",
