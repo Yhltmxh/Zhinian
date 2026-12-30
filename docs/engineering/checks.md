@@ -6,13 +6,15 @@
 
 ## 统一检查入口
 
-在仓库根按需选一条。准备 Python 3.9+、[go.mod](../../go.mod) 指定的 Go 补丁版和 [.node-version](../../.node-version) 指定的 Node.js（含配套 npm），Windows 可将 `python3` 换为 `py -3`。本地和 [CI](../../.github/workflows/ci.yml) 使用[同一入口](../../scripts/check.py)。检查脚本不安装依赖、不向外联网、不自动修复。首次在仓库根运行 `go mod download`、`go mod verify` 和 `npm --prefix web ci --ignore-scripts`，随后检查只读源码、重建内嵌资源并在本机回环进行隔离测试。
+在仓库根按需选一条。准备 Python 3.9+、[go.mod](../../go.mod) 指定的 Go 补丁版和 [.node-version](../../.node-version) 指定的 Node.js（含配套 npm），Windows 可将 `python3` 换为 `py -3` 或 `python`，PowerShell 可用 `npm.cmd`。本地和 [CI](../../.github/workflows/ci.yml) 使用[同一入口](../../scripts/check.py)。检查脚本不安装依赖、不向外联网、不自动修复。首次在仓库根运行 `go mod download`、`go mod verify` 和 `npm --prefix web ci --ignore-scripts`，随后检查只读源码、重建内嵌资源并在本机回环进行隔离测试。
 
 | 命令 | 使用时机 | 当前执行内容 |
 |---|---|---|
 | `python3 -B scripts/check.py quick` | 编辑中 | 格式、疑似凭据、Python 语法、[文档检查](#文档阶段的检查)、Prettier、严格类型、ESLint、Web 打包、`gofmt` 和 `go vet` |
 | `python3 -B scripts/check.py ci` | 交付、PR 与主分支 | 包含 `quick`，本机及 Windows amd64 的 `vet`、生产依赖与声明检查，逐包核对本机 Go 测试、Web 单测与声明、检查工具自测和双目标内嵌构建 |
 | `python3 -B scripts/check.py full` | 改检查逻辑、整体验证或手动 CI | 包含 `ci`，另以 Chromium 操作本机内嵌程序，再以 `python3 -O` 复跑 `ci`，防止断言被优化掉后放过违规 |
+
+[仓库属性](../../.gitattributes)让新检出的文本在 Windows 上也保留 LF，避免换行转换造成 `gofmt` 和 Prettier 误报。若旧工作区大量报换行问题，先执行 `git ls-files --eol` 核对，保留本地修改并用干净副本复查。
 
 `full` 需要与锁文件配套的无头 Chromium。首次或升级 Playwright 后在 `web/` 执行 `npm exec -- playwright install --only-shell chromium`。测试启动独立临时目录中的本机进程，不借用用户浏览器配置，拒绝页面外连。
 

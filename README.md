@@ -101,7 +101,7 @@ python3 -B scripts/check.py ci
 go build -trimpath -o build/zhinian ./cmd/zhinian
 ```
 
-Windows 本机构建将最后一行的输出名改为 `build/zhinian.exe`。在 Linux 或 WSL 为 Windows x64 构建可用以下命令。
+Windows 本机构建可用 `python -B scripts/check.py ci` 或 `py -3 -B scripts/check.py ci`（须为 Python 3.9+）。在 PowerShell 里用 `npm.cmd`，最后一行的输出名改为 `build/zhinian.exe`。在 Linux 或 WSL 为 Windows x64 构建可用以下命令。
 
 ```bash
 GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -o build/zhinian.exe ./cmd/zhinian
