@@ -259,8 +259,9 @@ function Workspace({ token, expire, stop }: WorkspaceProps) {
             <Messages
               inbox={inbox}
               open={(item) => {
-                if (item.kind !== "backup") return openTask(item.id);
-                history.pushState({ backup: item.id }, "", "#tasks");
+                if (item.kind !== "ime" && item.kind !== "backup")
+                  return openTask(item.id);
+                history.pushState({ [item.kind]: item.id }, "", "#tasks");
                 setPage("tasks");
               }}
             />

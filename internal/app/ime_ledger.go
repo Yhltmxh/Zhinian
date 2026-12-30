@@ -279,7 +279,7 @@ func (h imeHistory) find(id string) *imeTask {
 
 // 调用方持有 a.mu。先按批准顺序列目标，再交叉核实实际签收和回执。
 // 只有业务记录损坏时能按目标隔离。若批准历史自身缺项，无法证明任何新位置独立。
-func (a *App) imeLedger(ctx context.Context) (book imeBook, history imeHistory, resultErr error) {
+func (a *App) readIMELedger(ctx context.Context) (book imeBook, history imeHistory, resultErr error) {
 	defer func() {
 		// 无法核实完整历史时，恢复文件也不能直接沿用较早的确认。
 		if resultErr != nil && ctx.Err() == nil {
@@ -312,20 +312,28 @@ func (a *App) imeLedger(ctx context.Context) (book imeBook, history imeHistory, 
 			return imeBook{}, nil, err
 		}
 		task := a.readIMEExport(b, approval)
-		// 存储恢复后先补上已发现的暂停。补记失败期间不能签收，也不能读出成功状态。
-		if !task.damaged && task.id() == a.imeHold && task.record.State == "exported" {
-			if err := a.holdIMEReceipt(&task); err != nil {
-				return imeBook{}, nil, err
-			}
-			a.imeHold = ""
-		}
-		if task.damaged && a.imeSecret != "" {
-			if _, dir := a.imeDestination(); dir.ID == approval.Target.ID() {
-				a.imeSecret = ""
-			}
+		if task.damaged && a.imeTargetID == approval.Target.ID() {
+			a.imeSecret = ""
 		}
 		h = append(h, task)
 	}
+	return b, h, nil
+}
+
+// 仅导出核查与任务操作可补记已发现的暂停。消息查询只读 readIMELedger。
+func (a *App) imeLedger(ctx context.Context) (imeBook, imeHistory, error) {
+	b, h, err := a.readIMELedger(ctx)
+	if err != nil || a.imeHold == "" {
+		return b, h, err
+	}
+	task := h.find(a.imeHold)
+	if task == nil || task.damaged || task.record.State != "exported" {
+		return b, h, nil
+	}
+	if err := a.holdIMEReceipt(task); err != nil {
+		return imeBook{}, nil, err
+	}
+	a.imeHold = ""
 	return b, h, nil
 }
 

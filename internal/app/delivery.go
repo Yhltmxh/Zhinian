@@ -130,8 +130,20 @@ func (a *App) ConfirmDelivery(ctx context.Context, result any) error {
 		}
 		before = v.Head
 	case MessageList:
+		if !v.IMEUnavailable {
+			head, refs, err := a.imeMessageRefs(ctx)
+			if err != nil {
+				return err
+			}
+			if head != v.imeHead {
+				return ErrDenied
+			}
+			if !slices.Equal(v.imeRefs, refs) {
+				return ErrConflict
+			}
+		}
 		if v.BackupsUnavailable {
-			// 权限损坏时只保留任务页同样可查的签收状态，不能带出备份信息。
+			// 备份来源不可用不影响已单独核实的其他来源。
 			return ctx.Err()
 		}
 		if a.backupBlocked {

@@ -49,10 +49,12 @@ type App struct {
 	imeHold string
 	// imeSecret 用于本次启动内确认整对输出。发现目标不符后丢弃。
 	imeSecret string
-	upload    activeUpload
-	mu        sync.Mutex
-	worker    context.CancelFunc
-	scan      context.CancelFunc
+	// imeTargetID 是确认对应的目录号，核对已损坏记录时无需接触导出目标。
+	imeTargetID string
+	upload      activeUpload
+	mu          sync.Mutex
+	worker      context.CancelFunc
+	scan        context.CancelFunc
 	// importVersion 只在本实例内比较。持有 mu 时登记可能改变归档历史的交接。
 	importVersion uint64
 	// checkedReceipts 仅由唯一执行循环使用。启动后每个待核对的终态任务只查一轮。

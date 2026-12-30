@@ -83,3 +83,27 @@ test("不同分组不能重复同一编号，结果、种类、编号和来源�
   ])
     assert.throws(() => messages({ ...panel, ...patch }), /格式/);
 });
+
+test("词表消息只引用原签收。待核对与已导出都不能借用其他任务类型", () => {
+  const item = { ...review, id: "E" + "5".repeat(64), kind: "ime" };
+  for (const event of ["exported", "expired", "cancelled"]) {
+    const data = { ...panel, updates: [{ ...item, event }] };
+    assert.deepEqual(messages(data), data);
+  }
+  for (const data of [
+    { ...panel, todos: [item] },
+    { ...panel, imeUnavailable: true },
+  ]) {
+    assert.deepEqual(messages(data), data);
+  }
+  for (const patch of [
+    { todos: [item], imeUnavailable: true },
+    { imeUnavailable: false },
+    { updates: [item] },
+    { updates: [{ ...item, event: "deployed" }] },
+    { todos: [{ ...item, event: "exported" }] },
+    { todos: [{ ...item, target: "私有" }] },
+    { todos: [{ ...item, id: review.id }] },
+  ])
+    assert.throws(() => messages({ ...panel, ...patch }), /格式/);
+});

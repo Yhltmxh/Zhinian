@@ -225,6 +225,7 @@ func (a *App) verifyReceipt(ctx context.Context, b imeBook, t *local.IMETarget, 
 func (a *App) imeTicket(order imeOrder) string {
 	if a.imeSecret == "" {
 		a.imeSecret = rand.Text()
+		a.imeTargetID = order.Command.Target
 	}
 	order.Command.Ticket = ""
 	raw, err := json.Marshal(order)

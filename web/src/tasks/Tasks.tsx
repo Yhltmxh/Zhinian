@@ -1,4 +1,4 @@
-/** 展示当前主体的签收记录和逐项进度。只有显式命令才会改变后台任务。 */
+/** 展示当前主体的签收记录和逐项进度。只由用户发起、重交或取消，核查成品时可补记暂停。 */
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   request,
@@ -22,6 +22,8 @@ import {
 import { BackupPane, type BackupProps } from "./BackupPane.tsx";
 import { backupID } from "./backups.ts";
 import { useJobs } from "./useJobs.ts";
+import { exportID } from "../ime/exports.ts";
+import { ExportJobs } from "../ime/ExportJobs.tsx";
 
 /** 一次明确的后台试跑决定。 */
 interface DemoCommand {
@@ -154,10 +156,17 @@ function previousBackup(): string {
   return record(state) && backupID(state.backup) ? state.backup : "";
 }
 
+function previousExport() {
+  const state: unknown = history.state;
+  return record(state) && exportID(state.ime) ? state.ime : "";
+}
+
 /** 接单前明确说明本机保存范围。查询或恢复页面不会再次提交任务。 */
 export function Tasks(props: BackupProps) {
   const { token, expire } = props;
   const [target, setTarget] = useState(previousBackup);
+  const [ime, setIME] = useState(previousExport);
+  const [showIME, setShowIME] = useState(!!ime);
   const [backups, setBackups] = useState(!!props.backup || !!target);
   const [selected, setSelected] = useState(previousID);
   const [filter, setFilter] = useState<Filter>("all");
@@ -173,8 +182,33 @@ export function Tasks(props: BackupProps) {
   const title = useRef<HTMLHeadingElement>(null);
   const detailTitle = useRef<HTMLHeadingElement>(null);
   // 定位随用户的最新选择与历史项一起更新。聚焦只执行一次，清单重挂不打断键盘操作。
-  const pendingFocus = useRef(target || selected);
+  const pendingFocus = useRef(target || selected || ime);
   const pendingBackup = useRef("");
+  // 发出命令和主动改选都算一次定位。迟到的签收仍更新清单，但只有最后一次定位可以移动焦点。
+  const locationVersion = useRef(0);
+  const beginLocation = useCallback((id = "") => {
+    pendingFocus.current = id;
+    pendingBackup.current = "";
+    return ++locationVersion.current;
+  }, []);
+  const selectExport = useCallback(
+    (id: string) => {
+      beginLocation();
+      history.replaceState({ ime: id }, "");
+      setIME(id);
+      setTarget("");
+    },
+    [beginLocation],
+  );
+  const focusExport = useCallback(
+    (node: HTMLHeadingElement | null) => {
+      if (node && ime && pendingFocus.current === ime) {
+        pendingFocus.current = "";
+        node.focus();
+      }
+    },
+    [ime],
+  );
   const focusBackup = useCallback(
     (element: HTMLElement | null) => {
       if (element && target && pendingFocus.current === target) {
@@ -184,21 +218,20 @@ export function Tasks(props: BackupProps) {
     },
     [target],
   );
-  const selectBackup = useCallback((id: string) => {
-    pendingFocus.current = id;
-    setTarget(id);
-    history.replaceState(id ? { backup: id } : null, "");
-  }, []);
+  const selectBackup = useCallback(
+    (id: string) => {
+      beginLocation(id);
+      setTarget(id);
+      history.replaceState(id ? { backup: id } : null, "");
+    },
+    [beginLocation],
+  );
   const locateBackup = useCallback(
     (requestKey: string, id: string) => {
-      if (!id) {
-        // 本页明确提交后才等待新编号。跨页查回或后来改选了任务时只提示，不跳转。
-        pendingBackup.current = requestKey;
-      } else {
-        if (pendingBackup.current !== requestKey) return;
-        pendingBackup.current = "";
-      }
+      // 本页明确提交后才等待新编号。跨页查回或后来改选了任务时只提示，不跳转。
+      if (id && pendingBackup.current !== requestKey) return;
       selectBackup(id);
+      if (!id) pendingBackup.current = requestKey;
     },
     [selectBackup],
   );
@@ -230,19 +263,18 @@ export function Tasks(props: BackupProps) {
   useEffect(() => {
     if (!selected && currentID) {
       setSelected(currentID);
-      if (!target && !pendingBackup.current)
+      if (!target && !ime && !pendingBackup.current)
         history.replaceState({ task: currentID }, "");
     }
     if (currentID && currentID === pendingFocus.current) {
       pendingFocus.current = "";
       detailTitle.current?.focus();
     }
-  }, [selected, currentID, target]);
+  }, [selected, currentID, target, ime]);
 
   function select(id: string, group?: Filter) {
     history.replaceState({ task: id }, "");
-    pendingFocus.current = "";
-    pendingBackup.current = "";
+    beginLocation();
     setTarget("");
     setSelected(id);
     setFilter(group ?? "all");
@@ -252,12 +284,16 @@ export function Tasks(props: BackupProps) {
 
   function openDetail(id: string, group?: Filter) {
     select(id, group);
-    requestAnimationFrame(() => detailTitle.current?.focus());
+    const version = locationVersion.current;
+    requestAnimationFrame(() => {
+      if (version === locationVersion.current) detailTitle.current?.focus();
+    });
   }
 
   function start() {
     // 若响应丢失，用户可用原参数与键核对。重连和读进度都不会自动发送这条命令。
     const cmd = unconfirmed ?? { requestKey: requestKey(), slow };
+    const version = beginLocation();
     action.submit(
       async (signal) => {
         setUnconfirmed(cmd);
@@ -273,7 +309,7 @@ export function Tasks(props: BackupProps) {
       (j) => {
         acknowledge(j);
         setUnconfirmed(null);
-        openDetail(j.id);
+        if (version === locationVersion.current) openDetail(j.id);
         setNotice("后台已签收。现在可以关闭网页。");
       },
       (err) => {
@@ -292,6 +328,7 @@ export function Tasks(props: BackupProps) {
     };
     setNotice("");
     setCommandError(null);
+    const version = beginLocation();
     action.submit(
       async (signal) =>
         cancellation(
@@ -306,7 +343,7 @@ export function Tasks(props: BackupProps) {
         ),
       (updated) => {
         acknowledge(updated);
-        openDetail(updated.id);
+        if (version === locationVersion.current) openDetail(updated.id);
         setNotice(
           item === undefined
             ? "整批已停止，已完成的结果仍保留。"
@@ -326,6 +363,7 @@ export function Tasks(props: BackupProps) {
     const cmd = { requestKey: requestKey(), expectedRevision: j.revision };
     setNotice("");
     setCommandError(null);
+    const version = beginLocation();
     action.submit(
       async (signal) =>
         resumption(
@@ -339,7 +377,7 @@ export function Tasks(props: BackupProps) {
         ),
       (updated) => {
         acknowledge(updated);
-        openDetail(j.id);
+        if (version === locationVersion.current) openDetail(j.id);
         setNotice("已按原范围继续归档。");
       },
       (err) =>
@@ -364,6 +402,9 @@ export function Tasks(props: BackupProps) {
           </p>
         </div>
         <div className="row">
+          <button aria-expanded={showIME} onClick={() => setShowIME((v) => !v)}>
+            词表导出
+          </button>
           <button aria-expanded={backups} onClick={() => setBackups((v) => !v)}>
             本地备份
           </button>
@@ -372,6 +413,15 @@ export function Tasks(props: BackupProps) {
           </button>
         </div>
       </div>
+      {showIME && (
+        <ExportJobs
+          token={token}
+          expire={expire}
+          selected={ime}
+          select={selectExport}
+          focus={focusExport}
+        />
+      )}
       {backups && (
         <BackupPane
           {...props}
@@ -446,8 +496,9 @@ export function Tasks(props: BackupProps) {
       )}
       {list && jobs.length === 0 && (
         <section className="panel empty">
-          <h2>{list.isolated ? "暂无可查看的任务" : "还没有任务"}</h2>
-          <p>签收后，这里会显示每一项的处理结果。</p>
+          <h2>试跑与归档</h2>
+          <p>{list.isolated ? "暂无可查看的任务" : "还没有任务"}</p>
+          <p>导出进度请在上方「词表导出」中查看。</p>
         </section>
       )}
       {jobs.length > 0 && (

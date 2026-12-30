@@ -245,3 +245,38 @@
   border-top: 1px solid var(--line);
   margin-top: 8px;
 }
+
+.ime-jobs label,
+.ime-jobs select {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  margin-top: 10px;
+}
+.ime-receipt {
+  overflow-wrap: anywhere;
+  margin-top: 16px;
+  border-top: 1px solid var(--line);
+  padding-top: 14px;
+}
+.ime-receipt p,
+.ime-receipt li {
+  margin: 8px 0;
+}
+.ime-receipt ol {
+  padding-left: 1.5em;
+}
+.ime-receipt code {
+  font:
+    0.92em Consolas,
+    monospace;
+}
+.ime-receipt summary {
+  cursor: pointer;
+  color: var(--accent);
+}
+.ime-receipt[data-state="review"] .tag,
+.ime-receipt[data-state="expired"] .tag {
+  color: var(--warn);
+  background: #fff1e7;
+}

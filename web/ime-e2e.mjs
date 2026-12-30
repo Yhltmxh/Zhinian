@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { chromium } from "playwright";
+import { checkExportJobs } from "./ime-export-e2e.mjs";
 
 const field = (page, name) => page.getByLabel(name, { exact: true });
 const button = (page, name) => page.getByRole("button", { name, exact: true });
@@ -66,6 +67,8 @@ export async function checkIME(browser, executable) {
     await page.goto(base);
     await field(page, "配对码").fill(pin);
     await button(page, "进入工作台").click();
+    stage = "词表消息和任务";
+    await checkExportJobs(page, base);
     stage = "进入词表";
     await page.getByRole("link", { name: "词表", exact: true }).click();
     await page.getByRole("heading", { name: "输入法词表" }).waitFor();
