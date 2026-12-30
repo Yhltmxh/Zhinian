@@ -36,10 +36,19 @@ func pausePublication(t *testing.T, dir, at string) {
 		if err := s.StageNew(w, originalText); err != nil {
 			t.Fatal(err)
 		}
-		if at == "move" {
+		if at == "attempt" || at == "move" || at == "legacy" {
 			c, err := s.creation(w, originalText)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if at != "legacy" {
+				if err := d.sourceAttempt(w.Operation, c, true); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if at == "attempt" {
+				pauseAtBoundary(t)
+				return
 			}
 			area, err := d.area("staging", false)
 			if err != nil {
@@ -70,18 +79,27 @@ func TestNewSourceKillAndRepair(t *testing.T) {
 		pausePublication(t, root, os.Getenv("ZHINIAN_TEST_AT"))
 		return
 	}
-	for _, at := range []string{"plan", "stage", "move"} {
+	for _, at := range []string{"plan", "stage", "attempt", "move", "legacy"} {
 		t.Run(at, func(t *testing.T) {
 			root := t.TempDir()
 			killAtBoundary(t, "TestNewSourceKillAndRepair", "ZHINIAN_TEST_CREATE", root, at)
 			s, w := openForWrite(t, root)
 			file := filepath.Join(root, "sources", w.Path)
 			before, err := os.Stat(file)
-			if at == "move" && err != nil || at != "move" && !errors.Is(err, os.ErrNotExist) {
+			moved := at == "move" || at == "legacy"
+			if moved && err != nil || !moved && !errors.Is(err, os.ErrNotExist) {
 				t.Fatal("中断位置与现场不符")
 			}
+			mark, markErr := s.data.ReadSnapshot("sourceattempts", w.Operation)
+			if at == "attempt" || at == "move" {
+				if markErr != nil || mark.Revision != 1 {
+					t.Fatal("未保存发布尝试")
+				}
+			} else if !errors.Is(markErr, os.ErrNotExist) {
+				t.Fatal("非发布步骤产生了标记")
+			}
 			_, decision, proofErr := s.data.Publication(w, originalText)
-			if decision != "" || (proofErr != nil) != (at == "move") {
+			if decision != "" || (proofErr != nil) != moved {
 				t.Fatal("未区分暂存尚在和暂存消失的未确认现场", proofErr)
 			}
 			if err := s.StageNew(w, originalText); err != nil {
@@ -92,7 +110,7 @@ func TestNewSourceKillAndRepair(t *testing.T) {
 			}
 			assertText(t, file, originalText)
 			after, err := os.Stat(file)
-			if err != nil || at == "move" && !os.SameFile(before, after) {
+			if err != nil || moved && !os.SameFile(before, after) {
 				t.Fatal("重复发布了已经改名的原文")
 			}
 			snap, err := s.data.ReadSnapshot("writes", w.Operation)

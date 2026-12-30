@@ -14,7 +14,7 @@ var ErrSourceConflict = errors.New("资料文件已改变或归属不明，未�
 // UnusedWrite 只在确认从未登记过此操作号时返回真。映射丢失不能另起意图覆盖旧记录。
 // 调用方必须持有同一数据根的提交锁，并在检查后立即保存初始业务映射。
 func (d *Data) UnusedWrite(operation string) bool {
-	_, err := d.ReadSnapshot("writes", operation)
+	_, err := d.savedCreation(operation)
 	return errors.Is(err, os.ErrNotExist)
 }
 
@@ -153,6 +153,10 @@ func (d *Data) readCreation(w SourceWrite, body []byte) (creation, error) {
 // 重放和同目录新建都依赖原始意图与实际回执，不能只看路径或目录名称。
 func (d *Data) savedCreation(operation string) (creation, error) {
 	snap, err := d.ReadSnapshot("writes", operation)
+	if errors.Is(err, os.ErrNotExist) && d.sourceAttempt(operation, creation{}, false) != nil {
+		// 不能让调用方再把错误匹配为首次创建。
+		return creation{}, ErrDamaged
+	}
 	if err != nil {
 		return creation{}, err
 	}
@@ -174,6 +178,9 @@ func (d *Data) savedCreation(operation string) (creation, error) {
 			return creation{}, ErrDamaged
 		}
 	default:
+		return creation{}, ErrDamaged
+	}
+	if err := d.sourceAttempt(operation, saved, false); err != nil {
 		return creation{}, ErrDamaged
 	}
 	return saved, nil
@@ -296,6 +303,11 @@ func (s *Sources) finish(c creation, decision string) (b Baseline, err error) {
 		return b, errors.Join(ErrSourceConflict, err)
 	}
 	defer func() { err = errors.Join(err, area.Close()) }()
+	if decision != "" {
+		if err := s.data.sourceAttempt(c.Create.Operation, c, true); err != nil {
+			return b, err
+		}
+	}
 	if _, err := dir.Lstat(name); err == nil {
 		// 同内容的另一份文件不能充当本次发布，暂存仍在也不能判成功。
 		if missing(area, c.Temp) != nil {

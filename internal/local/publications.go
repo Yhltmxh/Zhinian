@@ -19,7 +19,7 @@ func (s *Sources) Publications(ctx context.Context) ([]Published, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	ids, err := s.data.SnapshotIDs("writes")
+	ids, err := s.data.SourceWriteIDs("")
 	if err != nil {
 		return nil, err
 	}

@@ -219,7 +219,7 @@ func (a *Archive) versionSlots(ref Ref) ([]string, error) {
 	if err != nil {
 		return nil, ErrUnverified
 	}
-	writes, err := a.data.SnapshotIDsWithPrefix("writes", ref.prefix())
+	writes, err := a.data.SourceWriteIDs(ref.prefix())
 	if err != nil {
 		return nil, ErrUnverified
 	}
