@@ -47,6 +47,8 @@ type App struct {
 	scan     context.CancelFunc
 	// importVersion 只在本实例内比较。持有 mu 时登记可能改变归档历史的交接。
 	importVersion uint64
+	// checkedReceipts 仅由唯一执行循环使用。启动后每个待核对的终态任务只查一轮。
+	checkedReceipts map[string]bool
 	// 只调度本进程签收的一次备份。重启按原回执核对，不自动重新复制。
 	backup string
 	// 备份区无法盘点或进度不明时停用该入口，其他已签收任务仍可执行。
@@ -59,7 +61,11 @@ type App struct {
 // New 在已独占的数据目录上装配当前用户的业务入口。目录由启动方管理。
 func New(data *local.Data) *App {
 	p := policy.New(data)
-	return &App{data: data, policy: p, archive: archive.New(data, p), previews: make(map[string]*selection), wake: make(chan struct{}, 1)}
+	return &App{
+		data: data, policy: p, archive: archive.New(data, p),
+		previews: make(map[string]*selection), wake: make(chan struct{}, 1),
+		checkedReceipts: make(map[string]bool),
+	}
 }
 
 // DemoCommand 提交内嵌的三条演示记录。入口不接收任意正文，也不接触两库。
@@ -73,6 +79,7 @@ type DemoCommand struct {
 // Item 对应一条输入，顺序与签收时一致。
 type Item struct {
 	// Outcome 从 pending 进入 done、reused、failed 或 skipped，分别表示通过、重复、异常或跳过。
+	// 归档的 failed/storage 在原交接核实后可补记为 done。
 	Outcome string `json:"outcome"`
 	// Reason 是安全的原因码。尚无原因时为空串，不能装入原文或系统错误。
 	Reason string `json:"reason"`
@@ -129,6 +136,8 @@ type jobRecord struct {
 	Cancellations []CancelCommand `json:"cancellations,omitzero"`
 	// Holds 记录共享障碍暂停与明确续办的修订，重启后不自动解锁。
 	Holds []hold `json:"holds,omitzero"`
+	// Corrections 按修订顺序记录结束后从存储待核对改为已归档的项，每代一个，从 1 编号。
+	Corrections []int `json:"corrections,omitzero"`
 	// Items 的顺序及长度与本次输入绑定。
 	Items []Item `json:"items"`
 }
@@ -171,6 +180,13 @@ func (r jobRecord) valid(id string, revision uint64) bool {
 	if r.Schema != 1 || !commandKey.MatchString(r.RequestKey) || id != jobID(r.RequestKey) ||
 		r.Created.IsZero() || r.Hash != r.fingerprint() || !r.validInput() {
 		return false
+	}
+	// 先按当前结果核对剩余输入，再还原当初结束那一代。原来的取消和暂停都不能移位。
+	if len(r.Corrections) > 0 {
+		if revision <= uint64(len(r.Corrections)) || !r.undoCorrections() {
+			return false
+		}
+		revision -= uint64(len(r.Corrections))
 	}
 	// 每代按领取、处理一项、取消、暂停或续办回放。仅演示任务可重算分类，
 	// 归档按已登记的结果核对状态机，校验过程不触发文件操作。
@@ -310,6 +326,10 @@ func (a *App) save(r jobRecord, revision uint64) (Job, error) {
 	}
 	if err != nil {
 		return Job{}, ErrStorage
+	}
+	// 取消也可能直接结束暂停的归档。单独唤醒后台查旧回执，不改变本次命令的返回值。
+	if len(r.Corrections) == 0 && needsReceipts(r.Kind, r.State, r.Items) {
+		a.notifyWorker()
 	}
 	return r.view(s), nil
 }

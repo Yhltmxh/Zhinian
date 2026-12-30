@@ -42,7 +42,9 @@ func (a *App) Run(ctx context.Context) error {
 		}
 		// 列表按创建时间倒序展示，执行则从最早的未完成项开始。
 		for _, job := range slices.Backward(list.Jobs) {
-			if job.State != "queued" && job.State != "running" {
+			// 暂停后直接取消也能产生新的终态。只在启动时扫描一次会漏掉它。
+			if job.State != "queued" && job.State != "running" &&
+				(a.checkedReceipts[job.ID] || !needsReceipts(job.Kind, job.State, job.Items)) {
 				continue
 			}
 			if err := a.runJob(ctx, job.ID); err != nil {
@@ -136,8 +138,14 @@ func (a *App) claim(ctx context.Context, id string) (jobRecord, <-chan struct{},
 func (a *App) runJob(ctx context.Context, id string) error {
 	for ctx.Err() == nil {
 		r, interrupted, err := a.claim(ctx, id)
-		if err != nil || r.State != "running" {
+		if err != nil {
 			return err
+		}
+		if r.State != "running" {
+			if !a.checkedReceipts[id] && needsReceipts(r.Kind, r.State, r.Items) {
+				return a.reconcileReceipts(ctx, id, r)
+			}
+			return nil
 		}
 		index := nextItem(r.Items)
 		if index < 0 {

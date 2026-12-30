@@ -96,6 +96,8 @@ function recovery(j: Job) {
     case "paused":
       return "重启后仍会暂停。请先核对原许可，再决定是否继续。";
     case "review":
+      if (j.items.some((i) => i.reason === "storage"))
+        return "本批已结束。请保留文件和记录，检查存储。重启后只补记已确认的进度，不会重写原文。";
       return "本批已结束，部分结果待核对。请保留文件和任务记录，重启不会重做。";
     case "ended":
       return "本批处理已经结束，重启不会重做。";

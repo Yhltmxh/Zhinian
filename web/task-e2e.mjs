@@ -194,14 +194,25 @@ export async function checkTaskGroups(page) {
     await details.getByRole("button", { name: "继续归档" }).waitFor();
     assert.equal(await details.locator("code").textContent(), id(2));
     assert.equal(await list.getByRole("listitem").count(), 1);
+    await select("已结束").click();
+    await details.getByText("已停止", { exact: true }).waitFor();
     await select("待核对").click();
     await details.getByText(/存储待核对/).waitFor();
+    await details.getByText(/重启后只补记已确认的进度/).waitFor();
     assert.equal(
       await details.getByRole("button", { name: "继续归档" }).count(),
       0,
     );
-    await select("已结束").click();
-    await details.getByText("已停止", { exact: true }).waitFor();
+    // 只补记这一项，不重开任务。原详情仍定位该项，下一代不再提示存储异常。
+    jobs[2] = {
+      ...checked,
+      revision: 4,
+      items: [{ outcome: "done", reason: "" }],
+    };
+    await refresh.click();
+    await details.getByText("已归档", { exact: true }).waitFor();
+    assert.equal(await details.locator("code").textContent(), id(3));
+    assert.equal(await details.getByText(/存储待核对/).count(), 0);
     await select("运行中").click();
     await details.getByText(/重启/).waitFor();
     assert.equal(await details.locator("code").textContent(), id(1));
