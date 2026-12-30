@@ -16,7 +16,9 @@ const source = {
   postEmpty: true as const,
   parse: exportPanel,
   channel: "zhinian-permissions",
-  interval: 4000,
+  // 在途时清单只读进度。成品核实和失联后恢复低频，避免持续回读两表。
+  interval: (panel: ExportPanel | null) =>
+    panel?.blocked === "pending" ? 750 : 4000,
   timeout: "核对导出目录超时，暂勿重复提交。",
 };
 

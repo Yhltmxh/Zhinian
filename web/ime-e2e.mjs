@@ -2,12 +2,16 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, rm, readdir } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { chromium } from "playwright";
-import { checkExportJobs } from "./ime-export-e2e.mjs";
+import {
+  checkExportJobs,
+  checkPublication,
+  checkExportRecovery,
+} from "./ime-export-e2e.mjs";
 
 const field = (page, name) => page.getByLabel(name, { exact: true });
 const button = (page, name) => page.getByRole("button", { name, exact: true });
@@ -16,24 +20,30 @@ const button = (page, name) => page.getByRole("button", { name, exact: true });
 export async function checkIME(browser, executable) {
   const dir = await mkdtemp(join(tmpdir(), "知年词表-"));
   const root = join(dir, "data");
+  const exportRoot = join(dir, "合成发布");
+  await mkdir(exportRoot);
   const context = await browser.newContext({
     serviceWorkers: "block",
     locale: "zh-CN",
   });
   let stage = "配对",
     bad = false;
-  const child = spawn(executable, ["-data", root, "-no-browser"], {
-    cwd: dir,
-    stdio: ["ignore", "pipe", "pipe"],
-    env: {
-      HOME: dir,
-      USERPROFILE: dir,
-      LOCALAPPDATA: dir,
-      TEMP: dir,
-      TMP: dir,
-      SystemRoot: process.env.SystemRoot,
+  const child = spawn(
+    executable,
+    ["-data", root, "-no-browser", "-ime-export", exportRoot],
+    {
+      cwd: dir,
+      stdio: ["ignore", "pipe", "pipe"],
+      env: {
+        HOME: dir,
+        USERPROFILE: dir,
+        LOCALAPPDATA: dir,
+        TEMP: dir,
+        TMP: dir,
+        SystemRoot: process.env.SystemRoot,
+      },
     },
-  });
+  );
   const done = once(child, "exit");
   const lines = createInterface({ input: child.stdout })[
     Symbol.asyncIterator
@@ -175,7 +185,7 @@ export async function checkIME(browser, executable) {
     await field(page, "搜索词条").fill("qing");
     await field(page, "词语").fill("待填");
     await phrases.click();
-    await field(page, "短语").fill("中文和 English!");
+    await field(page, "短语").fill("中文和 English!" + "合成短语".repeat(58));
     await field(page, "短码").fill("zncs");
     await field(page, "短码").press("Enter");
     assert.ok(await preview.isDisabled());
@@ -192,7 +202,8 @@ export async function checkIME(browser, executable) {
     await words.click();
     await preview.click();
     await field(page, "第 4 行短语").and(page.locator(":focus")).waitFor();
-    const text = "<img src='https://example.invalid/'> 仅作文本";
+    const text =
+      "<img src='https://example.invalid/'> 仅作文本" + "排除".repeat(102);
     await field(page, "第 4 行短语").fill(text);
     await preview.click();
     await field(page, "第 4 行短码").and(page.locator(":focus")).waitFor();
@@ -337,6 +348,9 @@ export async function checkIME(browser, executable) {
       ]),
       [0, 0, ""],
     );
+    stage = "实际导出、核对口径和回退";
+    const receipts = await checkPublication(page, base, exportRoot);
+    assert.equal(await field(page, "第 1 行词语").inputValue(), "维护");
     stage = "同版重开先确认，再还原保存的整版";
     await field(page, "历史版本").selectOption("2");
     page.once("dialog", (d) => d.dismiss());
@@ -610,9 +624,11 @@ export async function checkIME(browser, executable) {
       [hasOldExclusions, warnsBackup, warnsImpact],
       [true, true, true],
     );
+    stage = "核对重建目标、撤权和跨页签收";
+    await checkExportRecovery(page, other, base, exportRoot, receipts);
     assert.equal(bad, false);
     console.log(
-      "词表临时接收、改音、短码、筛选、排除、重选、冲突定位、窄窗及离页保护通过",
+      "词表临时接收、改音、短码、筛选、排除、重选、冲突定位、窄窗、离页保护、导出、回退与查回通过",
     );
   } catch (e) {
     console.error("词表浏览器检查失败", stage, e.name);

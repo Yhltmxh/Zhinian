@@ -12,8 +12,8 @@ interface Query<T> {
   parse: (value: unknown) => T;
   /** 对应查询需要失效重读的跨页通知，无需传递数据。 */
   channel: string;
-  /** 本轮结束后开始计时，避免并行堆积。单位为毫秒。 */
-  interval: number;
+  /** 按本轮已核实的进度决定下次等待的毫秒数。查询失败时以空值回到低频。 */
+  interval: number | ((latest: T | null) => number);
   /** 超时后隐藏旧结果，仅向当前页面报告固定提示。 */
   timeout: string;
 }
@@ -53,6 +53,7 @@ export function useVisibleQuery<T>(
       const control = new AbortController();
       pending = control;
       const timeout = AbortSignal.timeout(8000);
+      let latest: T | null = null;
       void request(
         source.path,
         token,
@@ -61,7 +62,8 @@ export function useVisibleQuery<T>(
       )
         .then((value) => {
           if (control.signal.aborted) return;
-          setResult({ source, data: source.parse(value), error: "" });
+          latest = source.parse(value);
+          setResult({ source, data: latest, error: "" });
         })
         .catch((err: unknown) => {
           if (control.signal.aborted) return;
@@ -78,8 +80,12 @@ export function useVisibleQuery<T>(
           });
         })
         .finally(() => {
-          if (!control.signal.aborted)
-            timer = window.setTimeout(read, source.interval);
+          if (control.signal.aborted) return;
+          const { interval } = source;
+          timer = window.setTimeout(
+            read,
+            typeof interval === "number" ? interval : interval(latest),
+          );
         });
     }
     function refresh() {

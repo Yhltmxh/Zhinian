@@ -280,3 +280,34 @@
   color: var(--warn);
   background: #fff1e7;
 }
+
+.ime-export {
+  overflow-wrap: anywhere;
+}
+.ime-export-field {
+  display: block;
+  max-width: 32em;
+  margin-block: 12px;
+}
+.ime-export-field select {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  margin-top: 6px;
+}
+.ime-export .ime-output {
+  margin-top: 18px;
+  border-top: 1px solid var(--line);
+  padding-top: 16px;
+}
+.ime-export .ime-diff {
+  margin-bottom: 20px;
+}
+.ime-export .ime-output pre,
+.ime-export .ime-excluded {
+  max-height: 48vh;
+  overflow: auto;
+}
+.ime-export .primary {
+  margin-top: 12px;
+}

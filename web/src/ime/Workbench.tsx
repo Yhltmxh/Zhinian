@@ -5,6 +5,7 @@ import { feedback, request, SessionExpired } from "../api.ts";
 import { usePermissions } from "../usePermissions.ts";
 import type { Permissions } from "../permissions.ts";
 import { Comparison } from "./Comparison.tsx";
+import { ExportPane } from "./ExportPane.tsx";
 import { Editor } from "./Editor.tsx";
 import { Tables } from "./Tables.tsx";
 import {
@@ -84,6 +85,7 @@ export function Workbench({ token, expire, onDirty }: Props) {
     source: null,
     rebuild: false,
   });
+  const [exporting, setExporting] = useState(false);
   const [generation, setGeneration] = useState(0);
   const [editingBusy, setEditingBusy] = useState(false);
   // 更换编辑器也要认得本页已发出的重建申请，许可未被后台确认前不据此显示或读取。
@@ -109,7 +111,11 @@ export function Workbench({ token, expire, onDirty }: Props) {
   const current = !!list && base === list.revision;
   const working = !!edit && (edit.rebuild || !!original || current || dirty);
   const visible =
-    !!list && !!status && !view && (!original || readable(status, original));
+    !!list &&
+    !!status &&
+    !view &&
+    !exporting &&
+    (!original || readable(status, original));
   useEffect(() => {
     title.current?.focus();
   }, []);
@@ -277,11 +283,24 @@ export function Workbench({ token, expire, onDirty }: Props) {
       {(permissions.error || error) && (
         <p role="alert">{permissions.error || error}</p>
       )}
-      {list && selected && (
+      {exporting && (
+        <ExportPane
+          token={token}
+          expire={expire}
+          list={list}
+          permissions={permissions}
+          choice={choice}
+          select={setChoice}
+          close={() => {
+            setExporting(false);
+            title.current?.focus();
+          }}
+        />
+      )}
+      {!exporting && list && selected && (
         <section className="panel ime-versions">
           <div className="row spread">
             <h2>当前版本 · 第 {list.revision} 版</h2>
-            <small>上次导出 · 暂无</small>
           </div>
           <div className="row">
             <label>
@@ -311,6 +330,19 @@ export function Workbench({ token, expire, onDirty }: Props) {
             >
               {selected.read ? "打开" : "允许读取并打开"}第 {selected.version}{" "}
               版
+            </button>
+            <button
+              disabled={action.pending || editingBusy}
+              onClick={() => {
+                setChoice(selected.version);
+                setPair({ from: 0, to: 0, expanded: false });
+                setNotice("");
+                setView(null);
+                setExporting(true);
+              }}
+            >
+              {selected.version < list.revision ? "回退导出" : "导出"}第{" "}
+              {selected.version} 版
             </button>
             {view && (
               <button

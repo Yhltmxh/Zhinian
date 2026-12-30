@@ -170,13 +170,16 @@ export function permissions(value: unknown): Permissions {
   return { head: { identity, revision }, grants, previews };
 }
 
-/** 按后台相同的本机命名规则核对响应归属，归档任务、备份与许可有独立编号。不能凭此推断已经获准。 */
-export async function expectedID(original: Decision, kind: "G" | "J" | "B") {
+/** 按后台相同的本机命名规则核对响应归属，归档任务、备份、词表导出与许可有独立编号。不能凭此推断已经获准。 */
+export async function expectedID(
+  original: Decision,
+  kind: "G" | "J" | "B" | "E",
+) {
   const identity = kind === "G" ? original.expectedIdentity + "\0" : "";
   const input = new TextEncoder().encode(
     identity +
       "local\0" +
-      (kind === "B" ? "backup\0" : "") +
+      (kind === "B" ? "backup\0" : kind === "E" ? "ime-export\0" : "") +
       original.requestKey,
   );
   const bytes = new Uint8Array(await crypto.subtle.digest("SHA-256", input));

@@ -256,6 +256,16 @@ export async function request(
       if (path === "/api/settings/reminders")
         throw new Rejected("提醒设置已变化，请核对最新状态后再决定。");
       const detail: unknown = await res.json();
+      if (path.startsWith("/api/ime/exports") && record(detail)) {
+        if (detail.error === "ime_fresh")
+          throw new Rejected(
+            "重建后须另选独立空目录。请停止后台，更换导出目录后重新预览。",
+          );
+        if (detail.error === "ime_target")
+          throw new Rejected(
+            "请核对导出目录、已有文件和待核对任务，暂勿复制或重发。",
+          );
+      }
       if (record(detail) && detail.error === "backup_busy")
         throw new Rejected("正在备份，请稍后再试。可在任务页查看进度。");
       if (
