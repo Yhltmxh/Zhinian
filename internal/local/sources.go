@@ -23,7 +23,7 @@ func (k fileKey) id() string { return digest([]byte(fmt.Sprintf("%x:%s", k.volum
 // Sources 固定当前实例的资料库，目录句柄和锁随 Data 关闭。只能由 archive 在授权范围内写入。
 type Sources struct{ *libraryRoot }
 
-// 两库和可选的备份目标只共用身份、互斥和目录复核。只有两库能以 name 作默认子目录。
+// 两库、备份和词表导出目标只共用身份、互斥和目录复核。只有两库能以 name 作默认子目录。
 type libraryRoot struct {
 	name     string
 	data     *Data
@@ -104,6 +104,22 @@ func (d *Data) openLibrary(name, path string, create bool) (*libraryRoot, error)
 	if err != nil {
 		return nil, err
 	}
+	s, err := pinLibrary(name, path, dir)
+	if err != nil {
+		return nil, err
+	}
+	s.data = d
+	if err = s.verifyLocked(); err == nil {
+		err = s.finishLibraryLock()
+	}
+	if err != nil {
+		return nil, errors.Join(err, s.close())
+	}
+	return s, nil
+}
+
+// 数据根可能在启动时创建。词表目录先占用整棵树，取得数据根后才补 Windows 锁文件。
+func pinLibrary(name, path, dir string) (*libraryRoot, error) {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return nil, err
@@ -112,17 +128,14 @@ func (d *Data) openLibrary(name, path string, create bool) (*libraryRoot, error)
 	if err != nil {
 		return nil, errors.Join(err, root.Close())
 	}
-	s := &libraryRoot{name: name, data: d, root: root, handle: handle, path: dir, selected: path}
+	s := &libraryRoot{name: name, root: root, handle: handle, path: dir, selected: path}
 	s.key, err = fileIdentity(handle)
-	if err == nil {
-		err = s.verifyLocked()
-	}
 	// 缺省子目录已由本实例的数据根排他持有。自选库仍须独立声明祖先。
 	if err == nil && path != "" {
 		err = s.tree.parents(dir)
 	}
 	if err == nil {
-		err = s.lockLibrary()
+		err = s.claimLibrary()
 	}
 	if err != nil {
 		return nil, errors.Join(err, s.close())
@@ -180,6 +193,11 @@ func (s *libraryRoot) position() (os.FileInfo, error) {
 }
 
 func (s *libraryRoot) verifyLocked() error {
+	if s.data.imeExport != nil && s != s.data.imeExport.dir {
+		if _, err := imeSite(s.path); err != nil {
+			return errUnsafe
+		}
+	}
 	opened, err := s.position()
 	if err != nil {
 		return err
@@ -193,6 +211,9 @@ func (s *libraryRoot) verifyLocked() error {
 	}
 	if s.data.backup != nil {
 		peers = append(peers, s.data.backup.dir)
+	}
+	if s.data.imeExport != nil {
+		peers = append(peers, s.data.imeExport.dir)
 	}
 	for _, peer := range peers {
 		if peer == s {
@@ -224,8 +245,8 @@ func (s *libraryRoot) verifyLocked() error {
 	if err := s.data.verifyBoundary(); err != nil {
 		return err
 	}
-	// 资料库新建依赖数据根内的同卷私有区。备份只在目的地内暂存，主库替换另核同卷。
-	if s.name == "vault" || s.name == "backup" {
+	// 资料库新建依赖数据根内的同卷私有区。备份和词表只在各自目的地内暂存，主库替换另核同卷。
+	if s.name == "vault" || s.name == "backup" || s.name == "ime-export" {
 		return nil
 	}
 	private, err := s.data.private.Open(".")
