@@ -44,9 +44,25 @@ test("临时词表许可与上传、阅读互斥", () => {
   }
 });
 
-test("词表保存与阅读许可按版本独立展示，拒绝其他来源借用版本号", () => {
-  for (const action of ["read", "store"]) {
+test("词表保存、阅读与导出许可按版本独立展示，拒绝其他来源借用版本号", () => {
+  for (const action of ["read", "store", "export"]) {
     const exact = { ...collect, action, count: 1, imeVersion: 2 };
+    if (action === "export") {
+      assert.throws(() =>
+        permissions({
+          head,
+          grants: [
+            {
+              ...collect,
+              action,
+              count: 1,
+              source: "example",
+              collection: "sample",
+            },
+          ],
+        }),
+      );
+    }
     const status = permissions({ head, grants: [exact] });
     assert.equal(sourceLabel(status.grants[0]), "输入法词表 · 第 2 版");
     for (const change of [

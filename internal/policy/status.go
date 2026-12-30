@@ -45,6 +45,8 @@ type Status struct {
 	imeStores map[string]string
 	// 包含已撤销的阅读决定，只校验曾获准的版本不能从清单消失。
 	imeLatestRead uint64
+	// 所有词表导出决定只供应用复核，不在工作台列出路径、来源记录或命令。
+	imeExports []IMEApproval
 	// 仅由本次选样已核实的历史派生，不能跨修订保留。
 	projectBlocks map[string]string
 }
@@ -103,6 +105,13 @@ func (p *Policy) status(d decisions) Status {
 			}
 			continue
 		}
+		if c.Action == Export {
+			result.imeExports = append(result.imeExports, IMEApproval{Grant: id, Key: c.RequestKey, Revision: c.ExpectedRevision + 1, Version: c.IMEVersion, Target: c.Export.Target, Time: e.Time, Revoked: revoked[id], hash: e.Hash})
+			// 仅显示当前修订仍可发布的单次许可，之后的决定已经使它失效。
+			if c.ExpectedRevision+1 != result.Head.Revision || p.activeExport != id {
+				continue
+			}
+		}
 		if c.Source == "ime" && c.Action == Store {
 			result.imeStores[id] = e.Hash
 		}
@@ -129,6 +138,7 @@ func (p *Policy) status(d decisions) Status {
 		}
 		result.Grants = append(result.Grants, Grant{ID: id, Action: c.Action, Source: c.Source, Collection: c.Collection, Count: count, Time: e.Time, IMEVersion: c.IMEVersion})
 	}
+	slices.Reverse(result.imeExports)
 	return result
 }
 
