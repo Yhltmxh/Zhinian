@@ -290,26 +290,44 @@ export function Tasks(props: BackupProps) {
     });
   }
 
+  // 只有实际发出的命令才能取得本轮定位。同步连击被 useAction 拦下时，
+  // 保留第一击的定位，用户在等待期间另选任务仍会让这次定位失效。
+  function submitJob(
+    send: (signal: AbortSignal) => Promise<Job>,
+    accepted: () => void,
+    failed: (error: unknown) => void,
+  ) {
+    action.submit(
+      async (signal) => {
+        const version = beginLocation();
+        setNotice("");
+        setCommandError(null);
+        return { version, result: await send(signal) };
+      },
+      ({ version, result }) => {
+        acknowledge(result);
+        if (version === locationVersion.current) openDetail(result.id);
+        accepted();
+      },
+      failed,
+    );
+  }
+
   function start() {
     // 若响应丢失，用户可用原参数与键核对。重连和读进度都不会自动发送这条命令。
     const cmd = unconfirmed ?? { requestKey: requestKey(), slow };
-    const version = beginLocation();
-    action.submit(
+    submitJob(
       async (signal) => {
         setUnconfirmed(cmd);
-        setNotice("");
         setStartError("");
-        setCommandError(null);
         const accepted = job(
           await request("/api/jobs/demo", token, cmd, signal),
         );
         if (accepted.kind !== "demo") return invalid();
         return accepted;
       },
-      (j) => {
-        acknowledge(j);
+      () => {
         setUnconfirmed(null);
-        if (version === locationVersion.current) openDetail(j.id);
         setNotice("后台已签收。现在可以关闭网页。");
       },
       (err) => {
@@ -326,10 +344,7 @@ export function Tasks(props: BackupProps) {
       expectedRevision: j.revision,
       ...target,
     };
-    setNotice("");
-    setCommandError(null);
-    const version = beginLocation();
-    action.submit(
+    submitJob(
       async (signal) =>
         cancellation(
           await request(
@@ -341,9 +356,7 @@ export function Tasks(props: BackupProps) {
           j,
           item,
         ),
-      (updated) => {
-        acknowledge(updated);
-        if (version === locationVersion.current) openDetail(updated.id);
+      () => {
         setNotice(
           item === undefined
             ? "整批已停止，已完成的结果仍保留。"
@@ -361,10 +374,7 @@ export function Tasks(props: BackupProps) {
 
   function resume(j: Job) {
     const cmd = { requestKey: requestKey(), expectedRevision: j.revision };
-    setNotice("");
-    setCommandError(null);
-    const version = beginLocation();
-    action.submit(
+    submitJob(
       async (signal) =>
         resumption(
           await request(
@@ -375,9 +385,7 @@ export function Tasks(props: BackupProps) {
           ).finally(messagesChanged),
           j,
         ),
-      (updated) => {
-        acknowledge(updated);
-        if (version === locationVersion.current) openDetail(j.id);
+      () => {
         setNotice("已按原范围继续归档。");
       },
       (err) =>

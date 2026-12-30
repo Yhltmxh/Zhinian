@@ -305,6 +305,9 @@ try {
   await stateOf(reopened, "进行中").waitFor();
   const stopped = await idOf(reopened);
   assert.notEqual(first, stopped);
+  assert.deepEqual(await reopened.evaluate(() => history.state), {
+    task: stopped,
+  });
   stage = "取消失败只提示原任务";
   const pick = (p, id) =>
     p.getByRole("button", { name: new RegExp(id.slice(-8)) });
