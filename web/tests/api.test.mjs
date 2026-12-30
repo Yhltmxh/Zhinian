@@ -1,0 +1,91 @@
+/** 用错误响应验证 API 边界不会把未知数据交给页面。 */
+import test from "node:test";
+import assert from "node:assert/strict";
+import { inspection } from "../src/api.ts";
+
+test("保留四条原话和分开的统计", () => {
+  const message = { role: "user", text: "  我选 B。" };
+  const value = {
+    ready: [{ title: "8.1", messages: [message, message, message, message] }],
+    invalid: 1,
+    duplicates: 1,
+  };
+  assert.deepEqual(inspection(value), value);
+});
+test("未知角色、缺项、矛盾或负数计数均停止展示", () => {
+  for (const value of [
+    null,
+    {},
+    { ready: [], duplicates: -1, invalid: 1 },
+    { ready: [], duplicates: 0, invalid: 0 },
+    { ready: [], duplicates: 1, invalid: 1 },
+    ...[
+      null,
+      [],
+      [{ role: "system", text: "X" }],
+      [{ role: "user" }],
+      [{ role: "user", text: "  " }],
+    ].map((messages) => ({
+      ready: [{ title: "X", messages }],
+      duplicates: 0,
+      invalid: 0,
+    })),
+  ])
+    assert.throws(() => inspection(value), /格式/);
+});
+
+import { request } from "../src/api.ts";
+
+test("发送到固定同源地址并在会话过期时停止", async (t) => {
+  const observed = [];
+  const signal = AbortSignal.timeout(1000);
+  t.mock.method(globalThis, "fetch", async (path, init) => {
+    observed.push({ path, init });
+    return Response.json({ error: "session_expired" }, { status: 401 });
+  });
+  for (const url of [
+    "//invalid.example/api/demo",
+    "https://invalid.example",
+    "/api/../admin",
+    "/api/demo?token=x",
+  ])
+    await assert.rejects(request(url, "synthetic", {}, signal));
+  assert.equal(observed.length, 0);
+  await assert.rejects(request("/api/demo", "synthetic", {}, signal), /过期/);
+  assert.equal(observed.length, 1);
+  const { path, init } = observed[0];
+  assert.equal(path, "/api/demo");
+  assert.equal(init.method, "POST");
+  assert.equal(init.redirect, "error");
+  assert.equal(init.credentials, "omit");
+  assert.equal(init.cache, "no-store");
+  assert.equal(init.mode, "same-origin");
+  assert.equal(init.headers["X-Zhinian-Session"], "synthetic");
+  assert.equal(init.headers["X-Zhinian-Request"], "1");
+  assert.equal(init.signal.aborted, false);
+});
+
+test("显示失败时提示检查启动窗口，原错误不回显", async (t) => {
+  t.mock.method(globalThis, "fetch", async () =>
+    Response.json({ error: "private_marker" }, { status: 503 }),
+  );
+  await assert.rejects(
+    request("/api/ticket", "", {}, AbortSignal.timeout(1000)),
+    /启动窗口/,
+  );
+});
+
+test("旧修订、隔离和保存不明分别提示先核对，拒绝信息不转述", async (t) => {
+  let status = 409;
+  let code = "conflict";
+  t.mock.method(globalThis, "fetch", async () =>
+    Response.json({ error: code, detail: "private_marker" }, { status }),
+  );
+  const call = () =>
+    request("/api/jobs/demo", "synthetic", {}, AbortSignal.timeout(1000));
+  await assert.rejects(call(), /已变化/);
+  code = "isolated";
+  await assert.rejects(call(), /隔离/);
+  status = 503;
+  await assert.rejects(call(), /先.*任务/);
+});

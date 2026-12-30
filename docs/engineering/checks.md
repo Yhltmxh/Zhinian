@@ -6,19 +6,37 @@
 
 ## 统一检查入口
 
-在仓库根按需选一条。只需 Python 3.9 或更新版本的标准库，Windows 可将 `python3` 换为 `py -3`。本地和 [CI](../../.github/workflows/ci.yml) 使用[同一入口](../../scripts/check.py)。检查脚本不安装依赖、不联网、不自动修复。
+在仓库根按需选一条。准备 Python 3.9+、[go.mod](../../go.mod) 指定的 Go 补丁版和 [.node-version](../../.node-version) 指定的 Node.js（含配套 npm），Windows 可将 `python3` 换为 `py -3` 或 `python`，PowerShell 可用 `npm.cmd`。本地和 [CI](../../.github/workflows/ci.yml) 使用[同一入口](../../scripts/check.py)。检查脚本不安装依赖、不向外联网、不自动修复。首次在仓库根运行 `go mod download`、`go mod verify` 和 `npm --prefix web ci --ignore-scripts`，随后检查只读源码、重建内嵌资源并在本机回环进行隔离测试。
 
 | 命令 | 使用时机 | 当前执行内容 |
 |---|---|---|
-| `python3 -B scripts/check.py quick` | 编辑中 | 格式、疑似凭据、Python 语法和[文档检查](#文档阶段的检查) |
-| `python3 -B scripts/check.py ci` | 交付、PR 与主分支 | 包含 `quick`，检查产品代码是否已接入验证，运行检查工具的全部自测 |
-| `python3 -B scripts/check.py full` | 改检查逻辑、整体验证或手动 CI | 包含 `ci`，再以 `python3 -O` 复跑，防止断言被优化掉后放过违规 |
+| `python3 -B scripts/check.py quick` | 编辑中 | 格式、疑似凭据、Python 语法、[文档检查](#文档阶段的检查)、Prettier、严格类型、ESLint、Web 打包、`gofmt` 和 `go vet` |
+| `python3 -B scripts/check.py ci` | 交付、PR 与主分支 | 包含 `quick`，本机及 Windows amd64 的 `vet`、生产依赖与声明检查，逐包核对本机 Go 测试、Web 单测与声明、检查工具自测和双目标内嵌构建 |
+| `python3 -B scripts/check.py full` | 改检查逻辑、整体验证或手动 CI | 包含 `ci`，另以 Chromium 操作本机内嵌程序，再以 `python3 -O` 复跑 `ci`，防止断言被优化掉后放过违规 |
 
-格式和凭据检查覆盖根目录和 `docs/` 的 Markdown、`scripts/` 的 Python 及 `.github/workflows/` 的 YAML。检查对象须是普通文件，避免经符号链接读入个人资料。核对 UTF-8、末尾换行、行尾空白，保留 Markdown 双空格换行。凭据仅查私钥头和部分长令牌前缀，命中只报位置。提交前仍要核新增文件、个人资料、本地配置和凭据。YAML 文本检查不验证 Actions 语法。
+[仓库属性](../../.gitattributes)让新检出的文本在 Windows 上也保留 LF，避免换行转换造成 `gofmt` 和 Prettier 误报。若旧工作区大量报换行问题，先执行 `git ls-files --eol` 核对，保留本地修改并用干净副本复查。
+
+`full` 需要与锁文件配套的无头 Chromium。首次或升级 Playwright 后在 `web/` 执行 `npm exec -- playwright install --only-shell chromium`。测试启动独立临时目录中的本机进程，不借用用户浏览器配置，拒绝页面外连。
+
+格式和凭据检查覆盖根目录和 `docs/` 的 Markdown、`.gitattributes`、`.gitignore`、`scripts/` 的 Python、Go 源码与模块文件、Web 源码与清单、[PR 模板](../../.github/pull_request_template.md)及 `.github/workflows/` 的 YAML。`internal` 的 `testdata` 中也递归检查 JSON、Markdown 和 TXT，示例笔记不按工程文档检查链接。检查对象须是普通文件，避免经符号链接读入个人资料。核对 UTF-8、末尾换行、行尾空白，保留 Markdown 双空格换行。凭据仅查私钥头和部分长令牌前缀，命中只报位置。提交前仍要核新增文件、个人资料、本地配置和凭据。YAML 文本检查不验证 Actions 语法。
 
 检查失败返回非零。先查首个诊断，修正后用同一命令复跑。零用例、跳过和预期失败均不算自测通过。既有问题单列，新警告说明原因和影响。禁止删除或弱化用例、降阈值、隐藏退出码，或用 `continue-on-error`、改触发条件绕过失败。例外按[工程规范](standards.md)处理。
 
-目前通过只覆盖工程文档和检查工具。`ci` 和 `full` 发现根 `go.mod`、根或 `cmd/`、`internal/` 的 Go 文件，或 `web/` 的包清单、TypeScript 配置或 `web/src/` 的 TS、TSX 时，提示补齐检查并失败。首次引入对应代码时，按[下表](#代码出现后如何接入)用实际检查替换对应的阻断条件，保留另一端的检测。
+[产品检查](../../scripts/product.py)从架构表读取依赖上限。Go 包说明和公开声明由[语法树检查](../../scripts/godoc/main.go)按目标核对。[前端声明检查](../../web/check-docs.mjs)核对 TSDoc、公开成员、转出和 `@param`。[Windows 入口检查](../../web/windows-inputs.mjs)再按不区分大小写的方式解析 `tsconfig`，防止同名 `.ts`、`.tsx` 或 `.d.ts` 文件在 Windows 上漏检。Go 的通配包枚举仅排除第三方 `web/node_modules`，以免把 npm 依赖附带的 Go 示例当作知年源码。
+
+## 提交与 PR 消息检查
+
+按[消息格式](workflow.md#提交和-pr-的消息格式)准备 UTF-8 普通文本文件。在仓库根按需运行[离线检查](../../scripts/check_messages.py)，把示例文件名和比较基准换成本次实际值。
+
+| 时机 | 命令 | 输入 |
+|---|---|---|
+| 提交前 | `python3 -B scripts/check_messages.py commit message.txt` | 完整消息，检查后可将同一文件交给 `git commit -F` |
+| 推送前 | `python3 -B scripts/check_messages.py range origin/main..HEAD` | 已有分支用其远端跟踪引用作基准，新分支用约定基线。检查整个 PR 时用目标分支作基准 |
+| 创建或更新 PR 前 | `python3 -B scripts/check_messages.py pr pr.txt` | 首行为 PR 标题，空一行后接 GitHub 正文。发布时将标题和正文分开填写 |
+
+检查类型、范围、中文摘要、空行和任务尾注，按阶段计划核对编号。PR 的三个小节须按顺序填写，模板注释不算内容。空范围、无效引用或违规消息返回非零。批量检查报出首个出错提交的短号，修正后复查整个范围。已推送的历史仍须[单独授权](workflow.md#一次推送核对全部待发提交)才能改写。
+
+此命令不联网、不安装钩子、不改历史。`ci` 和 `full` 用正反样本检查工具和模板，实际 Git 范围与 PR 文案需按上表另验。人工核对摘要含义、是否遗漏任务号及证据是否对应本次变化。
 
 ## TDD 实施与验收
 
@@ -71,9 +89,9 @@ rg -n 'unknown|送达不明|未送出|超时|重发|重试|备用|自动切换|�
 
 ## 代码出现后如何接入
 
-首次接入时在同一入口增加下列检查与正反用例。按[依赖预算](../architecture.md#93-a-的依赖预算)锁定工具链，CI 按锁文件安装，不更新清单。方案外工具按 [GO-05](standards.md#go-05) 先说明并取得同意。本地不默认下载。
+新增能力时在同一入口补相应检查与正反用例。按[依赖预算](../architecture.md#93-a-的依赖预算)锁定工具链，CI 按锁文件安装，不更新清单。方案外工具按 [GO-05](standards.md#go-05) 先说明并取得同意。本地不默认下载。
 
-- **快速检查**　格式只读，Go 跑 `gofmt`、`go vet`，前端核 `strict` 和类型。前端格式与 lint 可评估 Prettier、ESLint、typescript-eslint 和 React Hooks 规则，重点查未使用项、调试残留、显式 `any`、未处理的 Promise、Hook 顺序与依赖。运行目标测试。
+- **快速检查**　格式只读，Go 跑 `gofmt`、`go vet`，前端核 `strict`、拒绝 `noCheck` 并实测类型。前端格式与 lint 可评估 Prettier、ESLint、typescript-eslint 和 React Hooks 规则，重点查未使用项、调试残留、显式 `any`、未处理的 Promise、Hook 顺序与依赖。运行目标测试。
 - **标准检查**　追加[依赖与出口](#依赖与出口核对)、注释、单元与隔离集成回归，先打包前端再构建嵌入资源的 Go 程序。公共契约要测两端与调用者。原生变化加 Windows 构建与对应实测。依赖变更核锁文件、许可证、已知漏洞和完整构建。影响不明时扩大到全部适用项。
 - **完整检查**　追加可自动化的端到端、性能回归和发布包验证。浏览器、目标 Windows 卷及获准真实服务各自留证。不能自动验证的项目逐项标待验。
 

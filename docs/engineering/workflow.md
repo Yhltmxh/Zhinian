@@ -34,10 +34,39 @@
 
 只做已授权的操作。要求“提交”时在本地提交后停下。推送以获准的远端和目标分支为准，直接推送到 `main` 须明确指定。建 PR、合并、手动触发检查和发布分别按授权执行。以下规则适用于知年的源码仓库，应用本身不管理用户资料的 Git 仓库。
 
+### 提交和 PR 的消息格式
+
+采用 Conventional Commits。标题统一写成 `type(scope): 中文摘要`，用英文冒号和一个半角空格。摘要用简短的中文动宾句说明改了什么，末尾不加句号。避免“更新”“修复若干问题”。PR 标题概括整批成果，不照搬最后一次提交。
+
+- `type` 按主要变化选。新增功能用 `feat`，修正错误用 `fix`，其余可用 `docs`（文档与注释）、`test`（测试）、`refactor`（重构）、`perf`（性能）、`style`（格式）、`build`（构建与依赖）、`ci`（持续集成）、`chore`（维护）、`revert`（回退）。
+- `scope` 写主要模块或功能，如 `archive`、`web`、`backup`。跨模块的阶段 PR 可用 `phase-a`。以小写英文字母开头，可用小写字母和数字，多段用连字符连接。
+- 提交标题后空一行再写正文。说明原因、影响和验证依据，简单改动可省略提交正文。涉及权限、兼容性或迁移时写明受影响的范围、验证结果及待验项。
+- 有对应[阶段任务](../phase-a-plan.md#3-可逐项交付的任务)时，空一行后在末行写 `Task: A-05`。多个任务合为一行，如 `Task: A-04, A-05`。编号不放在标题中，不重复。独立工程维护没有对应任务时省略尾注。
+
+下面的提交示例说明了为何要逐版核对阅读许可。
+
+```text
+feat(archive): 支持按版本核对归档证据
+
+只允许查看已获阅读许可的版本，避免同一会话的授权扩展到其他版本。
+回归覆盖获准版本可读和未授权版本被拒绝两种情况。
+
+Task: A-05
+```
+
+### PR 正文
+
+例如，归档和双库功能一起交付时，标题可用 `feat(phase-a): 支持离线归档和双库浏览`。按 [PR 模板](../../.github/pull_request_template.md)依次填写三个小节，长步骤和明细可以折叠。多任务 PR 在全文末尾汇总 `Task`。
+
+1. **变更内容**　说明解决的问题、用户可见变化和范围边界。跨模块时按可验证的行为分组。
+2. **验证结果**　写明对应版本、环境、命令、结果与关键拒绝场景。区分实测、替身和远端检查。仅引用对应提交的有效证据。
+3. **风险与待办**　列出兼容性、权限、迁移影响、未验场景及待复核项。没有遗留时写明。
+
+提交前检查消息草稿，推送前检查整个待发范围，创建或编辑 PR 前检查标题与正文。见[消息检查](checks.md#提交与-pr-消息检查)。格式检查通过后仍须核对任务归属、内容真实性和敏感信息。
+
 ### 一次提交解决一个问题
 
 - 按可独立说明、验证和回退的变化拆分。一次任务可有多个提交。行为与对应回归测试、接口与调用者、设计与对应验收一起提交。无关格式整理、依赖更新或另一个问题另交。
-- 标题用简短中文动宾句写明对象和变化，必要时带任务号。如 `A-19 合并同一文件的已选差异并只提交一次`。避免“更新”“修复若干问题”。有兼容性、迁移或权限影响时，在正文写明原因、影响及验证情况。
 - 先用 `git status --short --branch --untracked-files=all`、`git diff`、`git diff --cached` 区分已有改动。用 `git add -- <文件>` 或 `git add -p` 只选本次内容。避免整库暂存，保留他人的工作区和暂存区。
 - 暂存区已有无关改动时，若本次文件整份都应提交，可核对 `git diff HEAD -- <文件>` 后用 `git commit --only -- <文件>`。该方式会取文件的工作区内容，不用于部分暂存的文件。无法隔离时保留现场，说明受影响的提交。
 - 提交前复核实际将提交的差异和新增文件，执行 `git diff --cached --check` 及[适用检查](checks.md#统一检查入口)。排除凭据、个人导出、本地配置和无关产物。检查失败先修复，不能跳过钩子。提交后用 `git show --stat HEAD` 和 `git status --short` 核对提交与余项。
@@ -51,9 +80,9 @@
 
 ## CI 与合并
 
-采用 GitHub Actions 时，[PR 创建、重开或提交更新](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request)及推送到 `main` 运行 `ci`。用[并发组](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#concurrency)取消同一 PR 的过期运行，普通开发分支推送不重复触发。手动触发运行 `full`。采用单一作业 `check`，不按路径跳过整个工作流。
+采用 GitHub Actions 时，[PR 创建、重开或提交更新](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request)及推送到 `main` 运行 `ci`。用[并发组](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#concurrency)取消同一 PR 的过期运行，普通开发分支推送不重复触发。手动触发另装配套 Chromium 并运行 `full`。采用单一作业 `check`，不按路径跳过整个工作流。
 
-工作流使用 Ubuntu 24.04 镜像的 Python 3，[检出代码](https://github.com/actions/checkout)后调用[仓库入口](../../scripts/check.py)。检出动作固定到提交，只读仓库内容，不保留 Git 凭据。常规检查仅用合成数据和离线替身，不提供个人密钥，不上传资料或调用外部模型。改工作流时核对触发事件、权限、固定版本、命令、超时和失败退出。
+工作流使用 Ubuntu 24.04 镜像的 Python 3，[检出代码](https://github.com/actions/checkout)后按 `go.mod` 和 `.node-version` 安装工具链，按锁文件下载并核验 Go 模块和安装前端依赖，调用[仓库入口](../../scripts/check.py)。各动作固定到提交，只读仓库内容，不保留 Git 凭据。常规检查仅用合成数据和离线替身，不提供个人密钥，不上传资料或调用外部模型。改工作流时核对触发事件、权限、固定版本、命令、超时和失败退出。
 
 合并前对同一版本确认本次验收项满足、无阻塞发现、独立评审完成、必要检查通过、文档与实现一致。取消、未跑或过期的结果均不能证明通过。阶段验收和发布另按[发布前检查](../phase-a-plan.md#7-首轮验证和发布前检查)执行。
 

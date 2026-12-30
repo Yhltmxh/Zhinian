@@ -1,0 +1,165 @@
+package httpui
+
+import (
+	"encoding/json/jsontext"
+	"encoding/json/v2"
+	"errors"
+	"net/http"
+	"strings"
+
+	"github.com/Yhltmxh/Zhinian/internal/app"
+)
+
+// command 接受已在入口检查过会话的扁平操作命令。交给业务层之前再查一次会话。
+func (s *Server) command(w http.ResponseWriter, r *http.Request, dst any) bool {
+	limit := int64(4096)
+	switch dst.(type) {
+	case *app.SampleQuery:
+		// 各容纳 1000 条入选和临时排除的选择，以及当前圈选参数。
+		limit = 192 << 10
+	case *app.ImportCommand, *app.ReadCommand:
+		// 最多 1000 个选项，留出 JSON 分隔符与决定字段的空间。
+		limit = 96 << 10
+	}
+	data, ok := readBody(w, r, limit)
+	if !ok {
+		return false
+	}
+	// null 会被解码为 Go 零值，先检查实际提供的字段，不能将模糊的目标扩大为整批。
+	var fields map[string]jsontext.Value
+	if json.Unmarshal(data, &fields) != nil || fields == nil || (fields["item"] != nil && fields["all"] != nil) {
+		fail(w, 400, "invalid")
+		return false
+	}
+	var required []string
+	switch dst.(type) {
+	case *app.ReminderCommand:
+		// 关闭提醒与首次修改也要明确给出 false 和 0。
+		required = []string{"requestKey", "expectedRevision", "enabled"}
+	case *app.BackupCommand:
+		required = []string{"attachments", "history"}
+	case *app.CategoryCommand:
+		// 缺字段不能被当成有意撤去分类。
+		required = []string{"project", "domain"}
+	case *app.SampleQuery:
+		// 缺少范围或排除项不能默认为用户要求在所有可读原文中推荐。
+		required = []string{"mode", "count", "after", "before", "conversation", "project", "keyword", "priority", "excluded", "selected", "check"}
+	}
+	for _, name := range required {
+		if fields[name] == nil {
+			fail(w, 400, "invalid")
+			return false
+		}
+	}
+	switch dst.(type) {
+	case *app.BackupCommand, *app.ReviewBackupCommand, *app.Decision, *app.ImportCommand, *app.ReadCommand, *app.RevokeCommand, *app.UploadCommand, *app.DirectoryCommand, *app.CategoryCommand, *app.RestrictCommand, *app.RemoveRuleCommand, *app.SampleQuery:
+		// 修订 0 也必须明确提交，不能把漏传当成同意首次授权。
+		if fields["expectedRevision"] == nil || fields["expectedIdentity"] == nil {
+			fail(w, 400, "invalid")
+			return false
+		}
+	}
+	for _, v := range fields {
+		if v.Kind() == 'n' {
+			fail(w, 400, "invalid")
+			return false
+		}
+	}
+	if json.Unmarshal(data, dst, json.RejectUnknownMembers(true)) != nil {
+		fail(w, 400, "invalid")
+		return false
+	}
+	if !s.authenticated(r) {
+		fail(w, 401, "session_expired")
+		return false
+	}
+	return true
+}
+
+// jobs 只取固定层级的 ID，不把路径片段用于打开文件。
+func (s *Server) jobs(w http.ResponseWriter, r *http.Request) {
+	if s.App == nil {
+		fail(w, 503, "unavailable")
+		return
+	}
+	path := r.URL.Path
+	switch {
+	case path == "/api/jobs" && r.Method == "GET":
+		list, err := s.App.Jobs()
+		businessReply(w, 200, list, err)
+		return
+	case path == "/api/jobs/demo" && r.Method == "POST":
+		var cmd app.DemoCommand
+		if !s.command(w, r, &cmd) {
+			return
+		}
+		job, err := s.App.Submit(r.Context(), cmd)
+		businessReply(w, 202, job, err)
+		return
+	}
+	if suffix, ok := strings.CutPrefix(path, "/api/jobs/"); ok {
+		id, action, extra := strings.Cut(suffix, "/")
+		if r.Method == "GET" && !extra {
+			job, err := s.App.GetJob(id)
+			businessReply(w, 200, job, err)
+			return
+		}
+		if r.Method == "POST" && action == "resume" {
+			var cmd app.ResumeCommand
+			if !s.command(w, r, &cmd) {
+				return
+			}
+			job, err := s.App.Resume(r.Context(), id, cmd)
+			businessReply(w, 200, job, err)
+			return
+		}
+		if r.Method == "POST" && action == "cancel" {
+			var cmd app.CancelCommand
+			if !s.command(w, r, &cmd) {
+				return
+			}
+			job, err := s.App.Cancel(r.Context(), id, cmd)
+			businessReply(w, 200, job, err)
+			return
+		}
+	}
+	fail(w, 404, "missing")
+}
+
+// 只有确认成功才交付业务视图。未知错误不解释为操作未发生，调用者须重新查询。
+func businessReply(w http.ResponseWriter, status int, value any, err error) {
+	switch {
+	case err == nil:
+		reply(w, status, value)
+	case errors.Is(err, app.ErrInvalid):
+		fail(w, 400, "invalid")
+	case errors.Is(err, app.ErrDenied):
+		fail(w, 403, "denied")
+	case errors.Is(err, app.ErrExpired):
+		fail(w, 410, "expired")
+	case errors.Is(err, app.ErrBackingUp):
+		fail(w, 409, "backup_busy")
+	case errors.Is(err, app.ErrScanning):
+		fail(w, 409, "scanning")
+	case errors.Is(err, app.ErrDirectory):
+		fail(w, 503, "directory_unavailable")
+	case errors.Is(err, app.ErrDirectoryLimit):
+		fail(w, 413, "directory_limit")
+	case errors.Is(err, app.ErrUploadLimit):
+		fail(w, 413, "too_large")
+	case errors.Is(err, app.ErrUploadFormat):
+		fail(w, 422, "export_format")
+	case errors.Is(err, app.ErrUploadBusy):
+		fail(w, 409, "upload_busy")
+	case errors.Is(err, app.ErrCapacity):
+		fail(w, 409, "capacity")
+	case errors.Is(err, app.ErrNotFound):
+		fail(w, 404, "missing")
+	case errors.Is(err, app.ErrConflict):
+		fail(w, 409, "conflict")
+	case errors.Is(err, app.ErrIsolated):
+		fail(w, 409, "isolated")
+	default:
+		fail(w, 503, "unavailable")
+	}
+}

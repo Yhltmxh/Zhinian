@@ -44,7 +44,7 @@ def _check_dependencies(path, graph):
         raise ValueError(f"{path} 依赖循环 {' → '.join(exc.args[1])}") from None
 
 
-def _check_architecture(text):
+def architecture_graph(text):
     """按架构第 2 节的表头定位，核对设计中的短包名和直接依赖上限。"""
     header = " | A 允许直接引用的项目包 |\n"
     _require(text.count(header) == 1, ARCHITECTURE, "缺唯一依赖表")
@@ -63,7 +63,7 @@ def _check_architecture(text):
         _require(re.fullmatch(r"无|`\w+`(?:、`\w+`)*", deps), ARCHITECTURE, name, "依赖列格式")
         graph[name] = re.findall(r"`(\w+)`", deps)
     _check_dependencies(ARCHITECTURE, graph)
-    return len(graph)
+    return graph
 
 
 def _prose(path, text):
@@ -197,7 +197,7 @@ def validate(documents):
     rows = re.findall(r"^\| (\d{2}) \|", texts[GUIDE], re.M)
     _require(rows == [f"{i:02}" for i in range(1, 11)], "场景", rows)
 
-    packages = _check_architecture(texts[ARCHITECTURE])
+    packages = len(architecture_graph(texts[ARCHITECTURE]))
     tasks, count = _tasks(texts[PLAN], texts[REQ])
     section = documents[PLAN].partition("\n## 8 ")[2]
     prompt = re.search(r"(?ms)^`{3}text\n(.*?)^`{3}", section)

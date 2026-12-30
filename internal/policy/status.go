@@ -1,0 +1,229 @@
+package policy
+
+import (
+	"context"
+	"slices"
+	"time"
+)
+
+// 一次临时资料接收开始就消费许可。接收期结束前仅可在原进程对本次输入作选择。
+type intake struct {
+	until time.Time
+	used  bool
+}
+
+// Grant 显示仍可撤销的决定及范围大小，不返回请求键、原文指纹和正文。
+type Grant struct {
+	// ID 用于明确选择撤销对象。
+	ID string `json:"id"`
+	// Action 说明这次决定允许的用途。
+	Action Action `json:"action"`
+	// Source 表示许可所属数据源。
+	Source string `json:"source"`
+	// Collection 表示来源下的本地集合。
+	Collection string `json:"collection"`
+	// Count 是覆盖的原文版本数。整库阅读只允许一个库，接收单次输入为 0。
+	Count int `json:"count"`
+	// Time 记录当时的决定时间，不用于选择最新版本。
+	Time time.Time `json:"time"`
+}
+
+// Status 提供在同一修订下取得的权限清单，执行时仍须重新判定。
+type Status struct {
+	// Head 与下一条用户决定一起提交。
+	Head Head `json:"head"`
+	// Grants 按修订倒序列出有效决定，不含被后来阅读决定完全取代的条目。
+	Grants []Grant `json:"grants"`
+	// Restrictions 不属于允许执行的权限，只能通过专门的选样入口处理。
+	Restrictions []Restriction `json:"-"`
+	// 只在进程内关联清单与阅读许可，不能把版本指纹序列化给页面。
+	reads      map[string]string
+	categories map[string]string
+	// 仅由本次选样已核实的历史派生，不能跨修订保留。
+	projectBlocks map[string]string
+}
+
+// ReadGrant 只为清单标注同次快照中生效的阅读许可。读取仍须通过 Acquire。
+func (s Status) ReadGrant(source, collection, record string) string {
+	return s.reads[source+"\x00"+collection+"\x00"+record]
+}
+
+// Status 只读当前权限，过期的接收和失效的阅读许可不进入可操作清单。
+func (p *Policy) Status() (Status, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	d, err := p.load()
+	if err != nil {
+		return Status{}, err
+	}
+	return p.status(d), nil
+}
+
+// 当前修订内重建有效决定。单次备份由签收任务展示和撤销，不列作可继续使用的权限。
+func (p *Policy) status(d decisions) Status {
+	result := Status{Head: p.head(d), reads: make(map[string]string), categories: make(map[string]string)}
+	revoked := map[string]bool{}
+	seen := map[string]bool{}
+	now := p.now()
+	for _, e := range slices.Backward(d.Entries) {
+		c := e.Command
+		if c.Action == Classify {
+			// 空值也是一次决定，不能退回到它之前的分类。
+			id := c.Assignment.Conversation
+			if _, seen := result.categories[id]; !seen {
+				result.categories[id] = c.Assignment.Digest
+			}
+			continue
+		}
+		if c.Action == Backup {
+			continue
+		}
+		if c.Action.ends() {
+			revoked[c.Grant] = true
+			continue
+		}
+		id := d.grantID(c.RequestKey)
+		if c.Action == ArchiveOnly {
+			if !revoked[id] {
+				result.Restrictions = append(result.Restrictions, Restriction{ID: id, Rule: *c.Rule})
+			}
+			continue
+		}
+		count := len(c.Records)
+		if c.Action == Read {
+			// 即使新许可已撤销，也不能重新展示旧许可覆盖同一版本。
+			count = 0
+			for _, record := range c.Records {
+				key := c.Source + "\x00" + c.Collection + "\x00" + record
+				if !seen[key] {
+					seen[key] = true
+					if !revoked[id] {
+						result.reads[key] = id
+					}
+					count++
+				}
+			}
+		}
+		if revoked[id] || c.Action == Read && count == 0 || c.Action == Collect && !now.Before(p.collect[id].until) {
+			continue
+		}
+		result.Grants = append(result.Grants, Grant{ID: id, Action: c.Action, Source: c.Source, Collection: c.Collection, Count: count, Time: e.Time})
+	}
+	return result
+}
+
+// Selection 核对已消费的临时接收许可，返回内存选择的最晚保留时间，不能用于第二次接收。
+func (p *Policy) Selection(id string) (time.Time, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	d, err := p.load()
+	if err != nil {
+		return time.Time{}, err
+	}
+	window := p.collect[id]
+	if window.used && p.now().Before(window.until) && !d.revoked(id) {
+		for _, e := range d.Entries {
+			if e.Command.Action == Collect && d.grantID(e.Command.RequestKey) == id {
+				return window.until, nil
+			}
+		}
+	}
+	return time.Time{}, ErrDenied
+}
+
+// liveSelection 只在短锁内核对本次预检。一个窗口只可产生一个永久保存决定。
+func (p *Policy) liveSelection(d decisions, c LocalCommand) bool {
+	window := p.collect[c.Intake]
+	if !window.used || !p.now().Before(window.until) || d.revoked(c.Intake) {
+		return false
+	}
+	for _, e := range slices.Backward(d.Entries) {
+		past := e.Command
+		if past.Intake == c.Intake {
+			return false
+		}
+		if past.Action == Collect && d.grantID(past.RequestKey) == c.Intake {
+			return past.Source == c.Source && past.Collection == c.Collection
+		}
+	}
+	return false
+}
+
+// AcquireStore 在永久签收前一次核对完整选择和原决定。成功后须在本次提交结束时释放。
+func (p *Policy) AcquireStore(ctx context.Context, grant string, c LocalCommand) (func(), error) {
+	if c.Action != Store {
+		return nil, ErrDenied
+	}
+	p.mu.Lock()
+	if err := ctx.Err(); err != nil {
+		p.mu.Unlock()
+		return nil, err
+	}
+	d, err := p.load()
+	if err != nil {
+		p.mu.Unlock()
+		return nil, err
+	}
+	window := p.collect[c.Intake]
+	if c.Intake != "" && (!window.used || !p.now().Before(window.until) || d.revoked(c.Intake)) {
+		p.mu.Unlock()
+		return nil, ErrDenied
+	}
+	if d.signedStore(grant, c) && !d.revoked(grant) {
+		return p.mu.Unlock, nil
+	}
+	p.mu.Unlock()
+	return nil, ErrDenied
+}
+
+// EndSelection 释放已消费的接收窗口，重交原决定不能再次接收。永久保存和阅读仍由独立决定控制。
+func (p *Policy) EndSelection(id string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.collect[id].used {
+		delete(p.collect, id)
+	}
+}
+
+// RecordedStore 仅供归档核对本次永久保存决定是否确实存在，包含后来已撤销的决定。
+// 返回真不能用于接收、展示原文或执行写入。所有新操作必须通过 Acquire。
+func (p *Policy) RecordedStore(ctx context.Context, want Access) (bool, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	if want.Action != Store {
+		return false, ErrDenied
+	}
+	d, err := p.load()
+	if err != nil {
+		return false, err
+	}
+	for _, e := range d.Entries {
+		c := e.Command
+		if c.Action == Store && c.Source == want.Source && c.Collection == want.Collection && d.grantID(c.RequestKey) == want.Grant {
+			return slices.Contains(c.Records, want.Record), nil
+		}
+	}
+	return false, nil
+}
+
+// SignedStore 仅核实原来是否按这个键、清单、顺序和范围签过保存决定。已撤销的记录仍可用于任务核账。
+// 这项结果不能替代当前许可，实际保存始终重查 Acquire。
+func (p *Policy) SignedStore(grant string, c LocalCommand) (bool, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	d, err := p.load()
+	if err != nil {
+		return false, err
+	}
+	return d.signedStore(grant, c), nil
+}
+
+func (d decisions) signedStore(grant string, c LocalCommand) bool {
+	if c.Action != Store || c.ExpectedRevision >= uint64(len(d.Entries)) || d.grantID(c.RequestKey) != grant {
+		return false
+	}
+	return d.Entries[c.ExpectedRevision].Hash == c.hash()
+}

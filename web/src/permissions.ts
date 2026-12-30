@@ -1,0 +1,174 @@
+/** 本机许可的边界校验。页面不推断授权范围，提交时带回决定当时的策略身份和修订。 */
+import { grantID, count, instant, invalid, record, requestKey } from "./api.ts";
+
+/** 一次用户确认所依据的本机策略状态。 */
+export interface Head {
+  /** 每个数据目录独立，不能在另一个目录使用。 */
+  identity: string;
+  /** 初始修订为 0，也必须随决定提交。 */
+  revision: number;
+}
+
+/** 许可清单仅用于辨认和撤销，不包含可直接使用的令牌或原文。 */
+export interface Grant {
+  /** 对应一次明确授权，撤销时按此编号定位。 */
+  id: string;
+  /** 临时接收、永久保存或本机阅读。 */
+  action: "collect" | "store" | "read";
+  /** 已识别的数据源。 */
+  source: "example" | "chatgpt" | "markdown";
+  /** 限定同源内的集合。 */
+  collection: string;
+  /** 仍被许可覆盖的版本数。整库许可仅覆盖一个根目录。 */
+  count: number;
+  /** 当初确认的时刻。 */
+  time: string;
+}
+
+/** 在同一修订处获取当前有效范围，过期或已撤销的许可不再展示。 */
+export interface Permissions {
+  /** 最新已核对的策略身份和修订。 */
+  head: Head;
+  /** 按授权先后倒序列出。 */
+  grants: Grant[];
+  /** 当前仍可查回的临时导出清单。未收到正文的许可不在其中。 */
+  previews?: string[];
+}
+
+/** 页面只保存本次命令，不在重交时用新查到的修订改写参数。 */
+export interface Decision {
+  /** 原请求重放使用同一键。 */
+  requestKey: string;
+  /** 确认前看到的本机策略身份。 */
+  expectedIdentity: string;
+  /** 确认前看到的修订。 */
+  expectedRevision: number;
+}
+
+/** 从页面已加载的策略快照生成一次新决定，只在用户触发时调用。 */
+export function decision(h: Head): Decision {
+  return {
+    requestKey: requestKey(),
+    expectedIdentity: h.identity,
+    expectedRevision: h.revision,
+  };
+}
+
+/** 私有选项、版本及阅读编号使用小写十六进制，绝不按盘符或路径解释。 */
+export function digest(v: unknown): v is string {
+  return typeof v === "string" && /^[0-9a-f]{64}$/u.test(v);
+}
+
+/** 只有来源与其本机集合同时成立才允许展示。 */
+export function sourceScope(source: unknown, collection: unknown) {
+  if (source === "example" && collection === "sample")
+    return { source, collection } as const;
+  if (
+    source === "chatgpt" &&
+    typeof collection === "string" &&
+    /^set-[1-9][0-9]{0,3}$/u.test(collection)
+  )
+    return { source, collection } as const;
+  return invalid();
+}
+
+/** 许可与原话使用同一集合号，方便撤销前对照。 */
+export function sourceLabel(value: Pick<Grant, "source" | "collection">) {
+  if (value.source === "markdown")
+    return value.collection === "vault"
+      ? "主库全部 Markdown"
+      : "资料库全部 Markdown";
+  return value.source === "example"
+    ? "内置样本"
+    : "ChatGPT · 集合 " + value.collection.slice(4);
+}
+
+function grant(v: unknown): Grant {
+  if (!record(v)) return invalid();
+  const { id, action, source, collection, time } = v;
+  if (
+    !grantID(id) ||
+    (action !== "store" && action !== "read" && action !== "collect") ||
+    !instant(time) ||
+    !count(v.count) ||
+    v.count > 1000 ||
+    (action === "collect") !== (v.count === 0)
+  )
+    return invalid();
+  if (source === "markdown") {
+    if (
+      action !== "read" ||
+      v.count !== 1 ||
+      (collection !== "vault" && collection !== "sources")
+    )
+      return invalid();
+    return { id, action, source, collection, time, count: 1 };
+  }
+  return {
+    id,
+    action,
+    ...sourceScope(source, collection),
+    time,
+    count: v.count,
+  };
+}
+
+/** 确认清单和策略版本相符，避免把不可识别的许可当成可撤销对象。 */
+export function permissions(value: unknown): Permissions {
+  if (!record(value) || !record(value.head) || !Array.isArray(value.grants))
+    return invalid();
+  const { identity, revision } = value.head;
+  if (!digest(identity) || !count(revision) || value.grants.length > revision)
+    return invalid();
+  const grants = value.grants.map(grant);
+  if (new Set(grants.map((g) => g.id)).size !== grants.length) return invalid();
+  const previews = value.previews;
+  if (previews === undefined) return { head: { identity, revision }, grants };
+  if (
+    !Array.isArray(previews) ||
+    previews.length > 2 ||
+    !previews.every(grantID) ||
+    new Set(previews).size !== previews.length ||
+    !previews.every((id) =>
+      grants.some(
+        (g) => g.id === id && g.action === "collect" && g.source === "chatgpt",
+      ),
+    )
+  )
+    return invalid();
+  return { head: { identity, revision }, grants, previews };
+}
+
+/** 按后台相同的本机命名规则核对响应归属，归档任务、备份与许可有独立编号。不能凭此推断已经获准。 */
+export async function expectedID(original: Decision, kind: "G" | "J" | "B") {
+  const identity = kind === "G" ? original.expectedIdentity + "\0" : "";
+  const input = new TextEncoder().encode(
+    identity +
+      "local\0" +
+      (kind === "B" ? "backup\0" : "") +
+      original.requestKey,
+  );
+  const bytes = new Uint8Array(await crypto.subtle.digest("SHA-256", input));
+  return (
+    kind + Array.from(bytes, (n) => n.toString(16).padStart(2, "0")).join("")
+  );
+}
+
+/** 核对授权回执。曾经成功不表明当前仍有效，正文仍须按当前读权重新取得。 */
+export async function receipt(value: unknown, original: Decision) {
+  if (!record(value)) return invalid();
+  const { id, revision, current, revoked } = value;
+  if (
+    !grantID(id) ||
+    !count(revision) ||
+    revision === 0 ||
+    !count(current) ||
+    current < revision ||
+    typeof revoked !== "boolean" ||
+    revision !== original.expectedRevision + 1 ||
+    (revoked && ("grant" in original || current === revision)) ||
+    id !== (await expectedID(original, "G"))
+  )
+    return invalid();
+  return { id, revision, current, revoked };
+}

@@ -1,0 +1,136 @@
+/** 查看和撤销本机决定。只说明生效范围，不在许可面板中展示受限原话。 */
+import { useRef, useState } from "react";
+import { useDecision } from "./LocalDecisions.tsx";
+import { useAction } from "./action.ts";
+import { request, feedback } from "./api.ts";
+import { receipt, sourceLabel, type Permissions } from "./permissions.ts";
+
+/** 设置与归档按同一策略修订同步清单。切换修订时父组件卸载旧的确认表单。 */
+interface GrantsProps {
+  /** 本次页面的短会话。 */
+  token: string;
+  /** 此时仍可操作的许可。 */
+  status: Permissions;
+  /** 配对失效后清空页面。 */
+  expire: () => void;
+  /** 完成或回执不明时重新查询本机状态。 */
+  refresh: (notice: string) => void;
+}
+
+const purpose = { collect: "临时接收", store: "永久保存", read: "本机阅读" };
+const impact = {
+  collect: "本次预检和选择会立即失效。已签收的归档任务不受影响。",
+  store: "依赖此许可的待办不能再保存。已保存的原文和单独获准的阅读不受影响。",
+  read: "该许可覆盖的原文会在工作台锁定。已保存的文件仍保留在本机。",
+};
+
+/** 从当前清单明确选中一个许可，显示撤销后果，再按选中时的修订提交。 */
+export function Grants({ token, status, expire, refresh }: GrantsProps) {
+  const action = useAction(expire);
+  const decide = useDecision();
+  const [confirm, setConfirm] = useState("");
+  const trigger = useRef<HTMLButtonElement | null>(null);
+  const panel = useRef<HTMLParagraphElement>(null);
+  const selected = status.grants.find((g) => g.id === confirm);
+  function clear() {
+    setConfirm("");
+    requestAnimationFrame(() => trigger.current?.focus());
+  }
+  function revoke() {
+    if (!selected) return;
+    const cmd = {
+      ...decide(status.head, "revoke", selected.id),
+      grant: selected.id,
+    };
+    action.submit(
+      async (signal) =>
+        receipt(
+          await request("/api/permissions/revoke", token, cmd, signal),
+          cmd,
+        ),
+      () => refresh("已撤销" + purpose[selected.action] + "许可。"),
+      (err) => refresh(feedback(err) + " 请核对最新许可清单。"),
+    );
+  }
+  return (
+    <section
+      className="panel grants"
+      aria-label="本机权限"
+      onKeyDown={(e) => {
+        if (e.key === "Escape" && !action.pending && selected) clear();
+      }}
+    >
+      <h2>本机权限</h2>
+      {!status.grants.length ? (
+        <p>当前没有有效许可。</p>
+      ) : (
+        <>
+          <p>每次决定只允许一种用途。撤销不会删除已保存的文件。</p>
+          <ul>
+            {status.grants.map((g) => (
+              <li key={g.id}>
+                <div className="row spread">
+                  <div>
+                    <strong>
+                      {purpose[g.action]} · {sourceLabel(g)}
+                      {g.count && g.source !== "markdown"
+                        ? " · " + g.count + " 条"
+                        : ""}
+                    </strong>
+                    {g.source === "markdown" && (
+                      <small>
+                        还包括附件名称和以后新增的文件。请对照归档页的许可编号。
+                      </small>
+                    )}
+                    <small>
+                      {new Date(g.time).toLocaleString("zh-CN", {
+                        hour12: false,
+                      })}{" "}
+                      · 许可 #{g.id.slice(-8)}
+                    </small>
+                  </div>
+                  <button
+                    className="stop"
+                    aria-label={
+                      "撤销" + purpose[g.action] + " #" + g.id.slice(-8)
+                    }
+                    disabled={action.pending || !!selected}
+                    onClick={(e) => {
+                      trigger.current = e.currentTarget;
+                      setConfirm(g.id);
+                      requestAnimationFrame(() => panel.current?.focus());
+                    }}
+                  >
+                    撤销
+                  </button>
+                </div>
+                {g.id === confirm && (
+                  <div className="confirm-revoke">
+                    <p tabIndex={-1} ref={panel}>
+                      {g.source === "markdown"
+                        ? "依赖此许可的扫描将停止，相关清单与原文会隐藏。磁盘文件和单独授权的归档阅读不受影响。"
+                        : impact[g.action]}
+                      未完成的备份可能因撤权而停止。
+                    </p>
+                    <div className="row">
+                      <button disabled={action.pending} onClick={clear}>
+                        保留许可
+                      </button>
+                      <button
+                        className="stop"
+                        disabled={action.pending}
+                        onClick={revoke}
+                      >
+                        {action.pending ? "正在撤销…" : "确认撤销"}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+    </section>
+  );
+}
