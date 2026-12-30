@@ -1,5 +1,4 @@
 /** 根据后台可核实的进度展示备份回执。没有成品证据时不提供成功提示或下载。 */
-import { useLayoutEffect, useRef } from "react";
 import type { BackupJob, BackupPanel } from "./backups.ts";
 
 const date = new Intl.DateTimeFormat("zh-CN", {
@@ -29,8 +28,10 @@ const reasons = {
 interface RecordProps {
   /** 仅包含同一轮核实的可见结果。 */
   panel: BackupPanel;
-  /** 当前页面刚取得或查回的签收，按编号定位一次。 */
+  /** 从消息打开、当前页面刚取得或查回的签收，按编号定位一次。 */
   selected: string;
+  /** 仅当前选中的记录挂载时交给任务页，是否聚焦与持续高亮分开。 */
+  focus: (element: HTMLElement | null) => void;
   /** 只撤销这一份的决定，不移除已有成品。 */
   revoke: (grant: string, id: string) => void;
 }
@@ -38,7 +39,7 @@ interface RecordProps {
 function result(
   j: BackupJob,
   { panel, revoke }: RecordProps,
-  focus?: React.RefObject<HTMLElement | null>,
+  focus?: RecordProps["focus"],
 ) {
   const scope = [
     j.vault && "主库",
@@ -49,7 +50,13 @@ function result(
     .filter(Boolean)
     .join("、");
   return (
-    <article className="backup-result" key={j.id} ref={focus} tabIndex={-1}>
+    <article
+      className="backup-result"
+      key={j.id}
+      ref={focus}
+      tabIndex={-1}
+      aria-current={focus ? "true" : undefined}
+    >
       <div className="row spread">
         <h3>{scope}</h3>
         <span className={j.state === "failed" ? "backup-warning" : "tag"}>
@@ -128,17 +135,18 @@ function result(
 /** 新签收和需处理的进度直接展示。旧记录仍可按原目录号核对。 */
 export function BackupRecords(props: RecordProps) {
   const { jobs, isolated } = props.panel;
-  const focus = useRef<HTMLElement | null>(null);
   const selected = jobs.find((j) => j.id === props.selected)?.id;
-  useLayoutEffect(() => {
-    focus.current?.focus();
-  }, [selected]);
   const visible = (j: BackupJob, i: number) =>
     i === 0 || j.id === selected || "grant" in j || j.review;
   const current = jobs.filter(visible);
   const past = jobs.filter((j, i) => !visible(j, i));
   return (
     <section className="backup-log" aria-label="备份记录">
+      {props.selected && !selected && (
+        <p role="alert">
+          找不到原备份记录，请核对数据目录与签收号。请勿重复提交。
+        </p>
+      )}
       {isolated > 0 && (
         <p role="alert">
           有 {isolated} 份记录无法核实，已隔离。请保留本机记录与原目标。
@@ -152,7 +160,7 @@ export function BackupRecords(props: RecordProps) {
         </p>
       )}
       {current.map((j) =>
-        result(j, props, j.id === selected ? focus : undefined),
+        result(j, props, j.id === selected ? props.focus : undefined),
       )}
       {past.length > 0 && (
         <details>

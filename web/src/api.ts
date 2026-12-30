@@ -203,6 +203,8 @@ export async function request(
       throw new RequestError(
         "无法核实目录或保护记录。请检查挂载位置和文件占用，稍后重试。",
       );
+    if (path === "/api/messages" && res.status === 503)
+      throw new RequestError("暂时无法核实消息。");
     if (path === "/api/backups" && res.status === 503)
       throw new RequestError(
         "暂时无法核实备份记录。请检查存储，必要时重启知年核对。",

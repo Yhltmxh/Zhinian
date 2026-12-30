@@ -9,6 +9,7 @@ import { Sources } from "./sources/Sources.tsx";
 import { Archive } from "./archive/Archive.tsx";
 import type { BackupCommand } from "./tasks/backups.ts";
 import { Tasks } from "./tasks/Tasks.tsx";
+import { Messages } from "./messages/Messages.tsx";
 import { Settings } from "./settings/Settings.tsx";
 import { useStop } from "./settings/Stop.tsx";
 
@@ -111,6 +112,7 @@ const pages = [
   ["sources", "数据源"],
   ["archive", "归档"],
   ["tasks", "任务"],
+  ["messages", "消息中心"],
   ["settings", "设置"],
 ] as const;
 
@@ -189,6 +191,16 @@ function App() {
         <main className="workspace">
           {page === "settings" ? (
             <Settings token={token} expire={expire} stop={stop} />
+          ) : page === "messages" ? (
+            <Messages
+              token={token}
+              expire={expire}
+              open={(item) => {
+                if (item.kind !== "backup") return openTask(item.id);
+                history.pushState({ backup: item.id }, "", "#tasks");
+                setPage("tasks");
+              }}
+            />
           ) : page === "tasks" ? (
             <Tasks
               token={token}

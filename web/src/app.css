@@ -1,4 +1,5 @@
 @import "./archive/samples.css";
+@import "./messages/messages.css";
 
 /* 本机工作台使用系统中文字体，窄窗内容自然折行。 */
 :root {
@@ -537,6 +538,10 @@ small {
   }
 }
 @media (max-width: 520px) {
+  .topbar nav {
+    justify-content: space-between;
+    gap: 5px;
+  }
   .trial .row {
     width: 100%;
     justify-content: space-between;
@@ -1244,6 +1249,10 @@ small {
 }
 .backup-choice {
   margin: 8px 0 18px;
+}
+.backup-result[aria-current] {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
 }
 .backup-choice fieldset {
   min-width: 0;

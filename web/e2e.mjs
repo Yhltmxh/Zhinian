@@ -5,6 +5,13 @@ import {
   extendedExport,
 } from "./export-fixture.mjs";
 import { chromium } from "playwright";
+import { checkMessageFocus } from "./message-focus-e2e.mjs";
+import {
+  checkEmptyMessages,
+  checkMessageTargets,
+  checkBackupMessage,
+  expireMessages,
+} from "./messages-e2e.mjs";
 import {
   checkTaskDisconnect,
   checkTaskRecheck,
@@ -229,6 +236,8 @@ try {
 
   stage = "空实例从设置核对本机状态、失联与重连";
   await checkSettings(page);
+  stage = "消息中心空记录、部分来源不可用与断线重查";
+  await checkEmptyMessages(page);
   stage = "后台试跑和单项取消";
   await page.getByRole("link", { name: "任务", exact: true }).click();
   await page.getByText("还没有任务", { exact: true }).waitFor();
@@ -314,6 +323,8 @@ try {
   stage = "试跑与归档的状态筛选只调整视图，不自动换掉操作对象";
   await reopened.setViewportSize({ width: 320, height: 720 });
   await checkTaskGroups(reopened);
+  stage = "消息只定位原任务和备份，旧记录消失不代选";
+  await checkMessageTargets(reopened);
   await reopened.setViewportSize({ width: 1280, height: 900 });
   assert.equal(await idOf(reopened), first);
   stage = "刷新定位原任务";
@@ -1033,6 +1044,8 @@ try {
       () => document.documentElement.scrollWidth <= innerWidth,
     ),
   );
+  stage = "交错查回签收、重查授权和收起备份均保留最近的选择";
+  await checkMessageFocus(observer, backupId);
   stage = "重新打开备份记录不重发";
   await goTo(observer, "归档");
   await goTo(observer, "任务");
@@ -1712,7 +1725,6 @@ try {
     [0, 0, ""],
   );
 
-  stage = "停服回执不明只提示核对，不重发";
   const another = async () => {
     await promisify(execFile)(executable, args, {
       cwd: root,
@@ -1721,6 +1733,11 @@ try {
     });
     return login();
   };
+  stage = "配对失效后移除消息列表";
+  const expired = await another();
+  await expireMessages(expired, backupId);
+  await expired.close();
+  stage = "停服回执不明只提示核对，不重发";
   const uncertain = await another();
   await checkStop(uncertain, "before");
   await uncertain.close();
@@ -1761,6 +1778,9 @@ try {
   await pick(resumed, stopped).click();
   await stateOf(resumed, "已停止").waitFor();
   assert.equal(submitted, submitsBefore + 1);
+  stage = "重启后从普通消息定位原备份成品";
+  await checkBackupMessage(resumed, backupId);
+  console.log("消息中心空清单、部分不可用、断线、定位、过期和重启核对通过");
   stage = "已接受停服但回执丢失，页面不重发也不宣称成功";
   await checkStop(resumed, "after");
   await confirmExit();

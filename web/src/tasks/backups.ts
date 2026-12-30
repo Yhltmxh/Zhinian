@@ -82,6 +82,11 @@ function reason(value: unknown) {
   }
 }
 
+/** 消息引用和备份回执共用同一编号格式，不能用路径或目录选择号代替。 */
+export function backupID(value: unknown): value is string {
+  return typeof value === "string" && /^B[0-9a-f]{64}$/u.test(value);
+}
+
 /** 每一代的必要字段不同。只有完整的第五代成功回执才显示成品与摘要。 */
 export function backupJob(value: unknown) {
   if (!record(value)) return invalid();
@@ -103,8 +108,7 @@ export function backupJob(value: unknown) {
     size,
   } = value;
   if (
-    typeof id !== "string" ||
-    !/^B[0-9a-f]{64}$/u.test(id) ||
+    !backupID(id) ||
     !digest(target) ||
     typeof vault !== "boolean" ||
     typeof sources !== "boolean" ||

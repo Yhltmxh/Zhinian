@@ -38,7 +38,22 @@ function sameSelection(p: BackupPanel, c: BackupCommand) {
 }
 
 /** 权限、位置或目标一旦失效就撤下旧选择。只对同键且同参的结果解除待核对状态。 */
-export function BackupPane({ token, expire, backup, setBackup }: BackupProps) {
+export function BackupPane({
+  token,
+  expire,
+  backup,
+  setBackup,
+  selected,
+  locate,
+  focus,
+}: BackupProps & {
+  /** 任务页当前定位的备份编号，须先重新查询才能展示。 */
+  selected: string;
+  /** 提交时用空编号登记决定键。收到签收后只定位仍在等待的决定。 */
+  locate: (requestKey: string, id: string) => void;
+  /** 记录首次可见时按任务页的最新选择聚焦。 */
+  focus: (element: HTMLElement | null) => void;
+}) {
   const { status, error, refresh, changed } = usePermissions(token, expire);
   const decide = useDecision();
   const action = useAction(expire);
@@ -46,7 +61,6 @@ export function BackupPane({ token, expire, backup, setBackup }: BackupProps) {
   const [revoking, setRevoking] = useState(false);
   const [ready, setReady] = useState(false);
   const [problem, setProblem] = useState("");
-  const [selected, setSelected] = useState("");
   const [message, setMessage] = useState("");
   const [warning, setWarning] = useState("");
   // 同一修订的正常轮询不能反复中断耗时清单。身份变动或撤权仍须立即废弃在途结果。
@@ -85,7 +99,7 @@ export function BackupPane({ token, expire, backup, setBackup }: BackupProps) {
             await backupReceipt(found, backup);
             if (signal.aborted) return;
             setBackup(null);
-            setSelected(id);
+            locate(backup.requestKey, id);
             setMessage("已查回本次签收 " + id.slice(-8) + "，没有重交。");
             setWarning("");
           }
@@ -113,7 +127,16 @@ export function BackupPane({ token, expire, backup, setBackup }: BackupProps) {
       controller.abort();
       window.clearTimeout(next);
     };
-  }, [token, expire, identity, revision, backup, setBackup, action.pending]);
+  }, [
+    token,
+    expire,
+    identity,
+    revision,
+    backup,
+    setBackup,
+    action.pending,
+    locate,
+  ]);
 
   const panel =
     ready &&
@@ -135,6 +158,7 @@ export function BackupPane({ token, expire, backup, setBackup }: BackupProps) {
     action.submit(
       async (signal) => {
         setRevoking(false);
+        locate(c.requestKey, "");
         setBackup(c);
         setWarning("");
         setMessage("");
@@ -145,7 +169,7 @@ export function BackupPane({ token, expire, backup, setBackup }: BackupProps) {
       },
       (j) => {
         setBackup(null);
-        setSelected(j.id);
+        locate(c.requestKey, j.id);
         setMessage("后台已签收 " + j.id.slice(-8) + "，可关页后再回来查看。");
         changed();
       },
@@ -271,7 +295,12 @@ export function BackupPane({ token, expire, backup, setBackup }: BackupProps) {
         )
       )}
       {panel && !action.pending && (
-        <BackupRecords selected={selected} panel={panel} revoke={revoke} />
+        <BackupRecords
+          selected={selected}
+          panel={panel}
+          revoke={revoke}
+          focus={focus}
+        />
       )}
     </section>
   );

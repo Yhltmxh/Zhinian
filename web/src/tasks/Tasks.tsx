@@ -1,5 +1,5 @@
 /** 展示当前主体的签收记录和逐项进度。只有显式命令才会改变后台任务。 */
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   request,
   requestKey,
@@ -19,6 +19,7 @@ import {
   taskGroup,
 } from "./jobs.ts";
 import { BackupPane, type BackupProps } from "./BackupPane.tsx";
+import { backupID } from "./backups.ts";
 import { useJobs } from "./useJobs.ts";
 
 /** 一次明确的后台试跑决定。 */
@@ -144,10 +145,17 @@ function previousID(): string {
   return record(state) && jobID(state.task) ? state.task : "";
 }
 
+// 只接受本机生成的签收号。历史记录不提供站点地址、路径或操作权限。
+function previousBackup(): string {
+  const state: unknown = history.state;
+  return record(state) && backupID(state.backup) ? state.backup : "";
+}
+
 /** 接单前明确说明本机保存范围。查询或恢复页面不会再次提交任务。 */
 export function Tasks(props: BackupProps) {
   const { token, expire } = props;
-  const [backups, setBackups] = useState(!!props.backup);
+  const [target, setTarget] = useState(previousBackup);
+  const [backups, setBackups] = useState(!!props.backup || !!target);
   const [selected, setSelected] = useState(previousID);
   const [filter, setFilter] = useState<Filter>("all");
   const [slow, setSlow] = useState(true);
@@ -161,6 +169,30 @@ export function Tasks(props: BackupProps) {
   } | null>(null);
   const title = useRef<HTMLHeadingElement>(null);
   const detailTitle = useRef<HTMLHeadingElement>(null);
+  // 定位随用户的最新选择与历史项一起更新。聚焦只执行一次，清单重挂不打断键盘操作。
+  const pendingFocus = useRef(target || selected);
+  const pendingBackup = useRef("");
+  const focusBackup = useCallback(
+    (element: HTMLElement | null) => {
+      if (element && target && pendingFocus.current === target) {
+        pendingFocus.current = "";
+        element.focus();
+      }
+    },
+    [target],
+  );
+  const locateBackup = useCallback((requestKey: string, id: string) => {
+    if (!id) {
+      // 本页明确提交后才等待新编号。跨页查回或后来改选了任务时只提示，不跳转。
+      pendingBackup.current = requestKey;
+    } else {
+      if (pendingBackup.current !== requestKey) return;
+      pendingBackup.current = "";
+    }
+    pendingFocus.current = id;
+    setTarget(id);
+    history.replaceState(id ? { backup: id } : null, "");
+  }, []);
   const action = useAction(expire);
   const { list, error, reload, acknowledge } = useJobs(
     token,
@@ -189,12 +221,20 @@ export function Tasks(props: BackupProps) {
   useEffect(() => {
     if (!selected && currentID) {
       setSelected(currentID);
-      history.replaceState({ task: currentID }, "");
+      if (!target && !pendingBackup.current)
+        history.replaceState({ task: currentID }, "");
     }
-  }, [selected, currentID]);
+    if (currentID && currentID === pendingFocus.current) {
+      pendingFocus.current = "";
+      detailTitle.current?.focus();
+    }
+  }, [selected, currentID, target]);
 
   function select(id: string, group?: Filter) {
     history.replaceState({ task: id }, "");
+    pendingFocus.current = "";
+    pendingBackup.current = "";
+    setTarget("");
     setSelected(id);
     setFilter(group ?? "all");
     setCommandError(null);
@@ -313,7 +353,14 @@ export function Tasks(props: BackupProps) {
           </button>
         </div>
       </div>
-      {backups && <BackupPane {...props} />}
+      {backups && (
+        <BackupPane
+          {...props}
+          selected={target}
+          locate={locateBackup}
+          focus={focusBackup}
+        />
+      )}
       <section className="panel row spread trial">
         <div>
           <h2>
@@ -374,6 +421,9 @@ export function Tasks(props: BackupProps) {
         </p>
       )}
       {!list && !error && <p role="status">正在读取任务…</p>}
+      {list && jobs.length === 0 && selected && (
+        <p role="alert">此前选中的任务暂时不可用，请核对原记录。</p>
+      )}
       {list && jobs.length === 0 && (
         <section className="panel empty">
           <h2>{list.isolated ? "暂无可查看的任务" : "还没有任务"}</h2>
