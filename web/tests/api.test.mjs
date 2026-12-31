@@ -89,3 +89,29 @@ test("旧修订、隔离和保存不明分别提示先核对，拒绝信息不�
   status = 503;
   await assert.rejects(call(), /先.*任务/);
 });
+
+test("词条来源和处理结果区分撤权、检查占用与过期决定，不回显原因正文", async (t) => {
+  let status = 403,
+    error = "private_marker";
+  t.mock.method(globalThis, "fetch", async () =>
+    Response.json({ error, detail: "private_marker" }, { status }),
+  );
+  for (const path of [
+    "check-sources",
+    "review",
+    "read-result",
+    "save-result",
+  ]) {
+    const call = () =>
+      request("/api/ime/" + path, "synthetic", {}, AbortSignal.timeout(1500));
+    status = 403;
+    await assert.rejects(call(), /笔记.*结果.*许可/u);
+    status = 409;
+    for (error of ["scanning", "backup_busy"])
+      await assert.rejects(call(), /检查目录或备份/u);
+    error = "conflict";
+    await assert.rejects(call(), /审阅.*变化.*核对/u);
+    status = 503;
+    await assert.rejects(call(), /无法核实.*来源/u);
+  }
+});

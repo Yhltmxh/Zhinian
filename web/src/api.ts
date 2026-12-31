@@ -220,6 +220,18 @@ export async function request(
       throw new InvalidCandidate(
         "候选不符合规则，请核对拼音或短码和选词范围。",
       );
+    const reviewing =
+      /^\/api\/ime\/(save-result|read-result|review|check-sources)$/u.test(
+        path,
+      );
+    if (reviewing) {
+      if (res.status === 403 || res.status === 410)
+        throw new Rejected(
+          "请核对笔记用途、处理结果和词表许可，再重新选择或读取。",
+        );
+      if (res.status === 503)
+        throw new RequestError("暂时无法核实建议来源，请检查主库和本机存储。");
+    }
     const noteSelection =
       /^\/api\/ime\/(notes|fields|allow-field|materials|candidates)$/u.test(
         path,
@@ -289,7 +301,7 @@ export async function request(
           );
       }
       if (
-        noteSelection &&
+        (noteSelection || reviewing) &&
         record(detail) &&
         (detail.error === "scanning" || detail.error === "backup_busy")
       )
@@ -322,6 +334,8 @@ export async function request(
         throw new Rejected(
           "本机授权记录已达容量上限，仍可查看和撤销原有许可。",
         );
+      if (reviewing)
+        throw new Rejected("审阅决定、来源或版本已变化，请重新核对本批。");
       if (noteSelection)
         throw new Rejected(
           "笔记、位置或许可已变化，或其他检查仍在进行。请稍后重新列出笔记。",

@@ -16,7 +16,8 @@ export interface Grant {
   /** 临时接收、永久保存、本机阅读或单次词表导出。 */
   action: "collect" | "store" | "read" | "export";
   /** 已识别的数据源。 */
-  source: "example" | "chatgpt" | "markdown" | "ime" | "ime-note";
+  source:
+    "example" | "chatgpt" | "markdown" | "ime" | "ime-note" | "ime-result";
   /** 限定同源内的集合。 */
   collection: string;
   /** 仍被许可覆盖的版本数。整库许可仅覆盖一个根目录。 */
@@ -78,6 +79,10 @@ export function sourceScope(source: unknown, collection: unknown) {
 export function sourceLabel(
   value: Pick<Grant, "source" | "collection" | "imeVersion">,
 ) {
+  if (value.source === "ime-result")
+    return (
+      (value.collection === "local" ? "本地挑词" : "模拟建议") + " · 处理结果"
+    );
   if (value.source === "ime-note")
     return "词条用途 · " + (value.collection === "title" ? "标题" : "标签");
   if (value.source === "ime")
@@ -128,6 +133,15 @@ function grant(v: unknown): Grant {
     return { id, action, source, collection, time, count: v.count };
   }
   if (action === "export" || "imeVersion" in v) return invalid();
+  if (source === "ime-result") {
+    if (
+      (action !== "read" && action !== "store") ||
+      v.count !== 1 ||
+      (collection !== "local" && collection !== "sample")
+    )
+      return invalid();
+    return { id, action, source, collection, time, count: 1 };
+  }
   if (source === "ime-note") {
     if (
       action !== "read" ||

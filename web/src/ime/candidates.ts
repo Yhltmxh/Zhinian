@@ -1,5 +1,5 @@
 /** 候选只用已选字段作出处，核对结果严格绑定阅读许可、词表修订和本次改码。 */
-import { count, invalid, nonempty, record } from "../api.ts";
+import { count, grantID, invalid, nonempty, record } from "../api.ts";
 import { digest, type Permissions } from "../permissions.ts";
 import { allowed, type Available, type Materials } from "./notes.ts";
 import { readable, sameHead, type VersionRef } from "./versions.ts";
@@ -97,6 +97,75 @@ function checkedCode(value: unknown): value is string {
   );
 }
 
+// 保存、阅读与字段用途分别核实。未保存或结果中断时不存在可用的结果许可。
+function resultAccess(
+  v: Record<string, unknown>,
+  mode: WordInput["mode"],
+  status: Permissions,
+) {
+  const { saved, interrupted, read, store, revision } = v;
+  function valid(id: unknown, action: "read" | "store"): id is string {
+    return (
+      id === "" ||
+      (grantID(id) &&
+        status.grants.some(
+          (g) =>
+            g.source === "ime-result" &&
+            g.collection === mode &&
+            g.action === action &&
+            g.id === id,
+        ))
+    );
+  }
+  if (
+    typeof saved !== "boolean" ||
+    typeof interrupted !== "boolean" ||
+    !count(revision) ||
+    !valid(read, "read") ||
+    !valid(store, "store") ||
+    (saved && interrupted) ||
+    (!saved && (read || store)) ||
+    (!read && revision !== 0)
+  )
+    return invalid();
+  return { saved, interrupted, read, store, revision };
+}
+
+// 临时凭据只供原候选带入草稿。页面不解签，后台仍须按凭据核对原件与决定。
+function disposition(
+  value: Record<string, unknown>,
+  against: VersionRef,
+  access: ReturnType<typeof resultAccess>,
+  eligible: boolean,
+) {
+  const { state, version, ticket } = value;
+  const { read, store, revision } = access;
+  if (
+    (state !== "pending" &&
+      state !== "held" &&
+      state !== "rejected" &&
+      state !== "adopted") ||
+    (state !== "pending" && (!read || !revision)) ||
+    (state === "adopted"
+      ? !count(version) || version < 1 || version > against.version
+      : "version" in value)
+  )
+    return invalid();
+  const canAdd = !!read && !!store && eligible && state === "pending";
+  if (
+    canAdd
+      ? typeof ticket !== "string" ||
+        !/^[0-9a-f]{64}\.[A-Za-z0-9_-]{1,20480}$/u.test(ticket)
+      : "ticket" in value
+  )
+    return invalid();
+  return {
+    state,
+    ...(typeof ticket === "string" ? { ticket } : {}),
+    ...(count(version) ? { version } : {}),
+  } as const;
+}
+
 // 本地建议只允许用户圈出的原文。列表不能借原件中别处的同名词替换所选片段。
 function candidate(
   value: unknown,
@@ -105,6 +174,7 @@ function candidate(
   index: number,
   total: number,
   compared: boolean,
+  access: ReturnType<typeof resultAccess>,
 ) {
   if (!record(value) || "selected" in value) return invalid();
   const { field, source, text, kind, code, original, polyphonic, relations } =
@@ -146,6 +216,23 @@ function candidate(
           .join(""))
   )
     return invalid();
+  const checked = relations.map((r: unknown) =>
+    relation(
+      r,
+      compared && q.against.version > 0 && !!q.against.read,
+      index,
+      total,
+    ),
+  );
+  const eligible =
+    compared &&
+    !!code &&
+    !checked.some(
+      (r) =>
+        r.reason === "duplicate" ||
+        r.reason === "shortcut" ||
+        r.reason === "cross",
+    );
   return {
     field,
     source,
@@ -154,10 +241,9 @@ function candidate(
     code,
     original,
     polyphonic,
-    relations: relations.map((r: unknown) =>
-      relation(r, compared, index, total),
-    ),
-  };
+    relations: checked,
+    ...disposition(value, q.against, access, eligible),
+  } as const;
 }
 
 // 处理步骤号不含当前许可和临时选择号。逐项对照回显，防止同文不同来源的响应串位。
@@ -216,21 +302,22 @@ export function candidates(
     ) ||
     !Array.isArray(value.items) ||
     value.items.length > 32 ||
-    (mode === "local" && (fields.length !== 1 || value.items.length !== 1)) ||
-    (q.codes && q.codes.length !== value.items.length)
+    (mode === "local" && fields.length !== 1)
   )
     return invalid();
+  const access = resultAccess(value, mode, status);
   const total = value.items.length,
     compared = value.compared;
+  const hidden = access.interrupted || (access.saved && !access.read);
+  if (
+    hidden
+      ? total !== 0
+      : (mode === "local" && total !== 1) ||
+        (q.codes && q.codes.length !== total)
+  )
+    return invalid();
   const items = value.items.map((v: unknown, i: number) =>
-    candidate(
-      v,
-      q,
-      fields,
-      i,
-      total,
-      compared && against.version > 0 && !!against.read,
-    ),
+    candidate(v, q, fields, i, total, compared, access),
   );
   for (const c of items)
     for (const r of c.relations) {
@@ -240,5 +327,13 @@ export function candidates(
           return invalid();
       }
     }
-  return { head: status.head, id: value.id, mode, against, compared, items };
+  return {
+    head: status.head,
+    id: value.id,
+    mode,
+    against,
+    compared,
+    items,
+    ...access,
+  };
 }

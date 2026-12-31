@@ -40,6 +40,7 @@ const conflict = {
 };
 const item = {
   field: 1,
+  state: "pending",
   kind: "phrase",
   source: "PostgreSQL",
   text: "PostgreSQL",
@@ -56,6 +57,11 @@ const result = {
   id: "9".repeat(64),
   against,
   compared: true,
+  saved: false,
+  interrupted: false,
+  revision: 0,
+  read: "",
+  store: "",
   items: [item],
 };
 
@@ -177,4 +183,132 @@ test("尚无保存版时拒绝历史行，拼音提示只能引用词里的单�
     ).items.length,
     1,
   );
+});
+
+const store = "G" + "6".repeat(64),
+  resultRead = "G" + "7".repeat(64);
+const savedStatus = {
+  head: { ...head, revision: 6 },
+  grants: [
+    ...status.grants,
+    ...[store, resultRead].map((id, i) => ({
+      id,
+      source: "ime-result",
+      collection: "local",
+      action: i ? "read" : "store",
+    })),
+  ],
+};
+const held = { ...item, state: "held" };
+const paused = {
+  ...result,
+  head: savedStatus.head,
+  read: resultRead,
+  store,
+  saved: true,
+  revision: 1,
+  items: [held],
+};
+const ticket = "a".repeat(64) + ".ZHJhd3M";
+test("保存和读取结果分别核对，未获阅读许可或保存中断时不得带回原建议", () => {
+  for (const incomplete of [
+    { ...result, saved: true, store },
+    { ...result, interrupted: true },
+  ]) {
+    const value = { ...incomplete, items: [], head: savedStatus.head };
+    const shown = candidates(value, q, opts, savedStatus);
+    assert.equal(shown.saved, value.saved);
+    assert.equal(shown.interrupted, value.interrupted);
+    assert.throws(() =>
+      candidates({ ...value, items: [item] }, q, opts, savedStatus),
+    );
+  }
+});
+test("候选决定与临时票必须同时符合批次许可、状态和冲突", () => {
+  const review = candidates(paused, q, opts, savedStatus);
+  assert.equal(review.revision, 1);
+  assert.equal(review.read, resultRead);
+  assert.equal(review.items[0].state, "held");
+  const pending = { ...item, ticket, relations: [] };
+  const offer = { ...paused, items: [pending] };
+  assert.equal(candidates(offer, q, opts, savedStatus).items[0].ticket, ticket);
+  for (const bad of [
+    { read: store },
+    { store: resultRead },
+    { store: "" },
+    { saved: false },
+    { interrupted: true },
+    { revision: -1 },
+    ...[
+      { ticket: "伪造" },
+      { state: "rejected" },
+      { state: "held" },
+      { state: "accepted" },
+      { state: "adopted", version: 1 },
+      { version: 1 },
+      { relations: [conflict] },
+    ].map((x) => ({ items: [{ ...pending, ...x }] })),
+  ])
+    assert.throws(() => candidates({ ...offer, ...bad }, q, opts, savedStatus));
+  for (const state of ["rejected", "adopted"]) {
+    const decided = {
+      ...item,
+      state,
+      ...(state === "adopted" ? { version: 1 } : {}),
+    };
+    const data = { ...paused, items: [decided] };
+    assert.equal(candidates(data, q, opts, savedStatus).items[0].state, state);
+    assert.throws(() =>
+      candidates({ ...data, revision: 0 }, q, opts, savedStatus),
+    );
+  }
+  assert.throws(() =>
+    candidates(
+      { ...paused, items: [{ ...item, state: "adopted", version: 2 }] },
+      q,
+      opts,
+      savedStatus,
+    ),
+  );
+  assert.throws(() =>
+    candidates({ ...result, items: [pending] }, q, opts, status),
+  );
+});
+
+test("恢复审阅只提交引用和原修订，丢回执时不重发也不伪造成功", async (t) => {
+  const { decideReview } = await import("../src/ime/review.ts");
+  const shown = candidates(paused, q, opts, savedStatus);
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (path, init) => {
+    calls.push({ path, cmd: JSON.parse(init.body) });
+    return Response.json({ requestKey: "f".repeat(32), revision: 2 });
+  });
+  await assert.rejects(
+    decideReview(
+      "test",
+      savedStatus,
+      q,
+      opts,
+      shown,
+      { item: 1, choice: "resume" },
+      () => true,
+      AbortSignal.timeout(2000),
+    ),
+  );
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].path, "/api/ime/review");
+  assert.deepEqual(Object.keys(calls[0].cmd).sort(), [
+    "choice",
+    "id",
+    "item",
+    "mode",
+    "pick",
+    "read",
+    "requestKey",
+    "revision",
+    "selection",
+    "store",
+  ]);
+  assert.equal(calls[0].cmd.revision, 1);
+  assert.ok(!/PostgreSQL|znpg/u.test(JSON.stringify(calls)));
 });
