@@ -50,10 +50,10 @@ func ReadResponse(ctx context.Context, d *local.Data, p *policy.Policy, q Reques
 		return "", policy.Staged{}, ErrConflict
 	}
 	// 只捕获原尝试的摘要和编号，不能让回调在正文撤下后仍持有旧响应。
-	fingerprint := a.Answer
+	fingerprint, checkTurn := a.Answer, q.CheckTurn
 	available := func() bool {
 		stored, e := readAttempt(d, id)
-		return e == nil && stored.State == received && stored.Removal == "" && stored.Answer == fingerprint && stored.Intent.same(c)
+		return e == nil && stored.State == received && stored.Removal == "" && stored.Answer == fingerprint && stored.Intent.same(c) && (checkTurn == nil || checkTurn())
 	}
 	stage, err := p.BindResponseLocked(ctx, plan, c.Job, c.Approval, fingerprint, c.Result, available)
 	if err != nil || !current() {

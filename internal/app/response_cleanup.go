@@ -128,6 +128,15 @@ func (a *App) chatPublished(r chatRecord, out model.Outcome) (bool, error) {
 // 双槽完整不能证明消息属于这轮问答。查重、清理和恢复都要核对本轮的输入及回执。
 // 只在有权续验首代时检查选中的上文。失权或已保存后，清理不能依赖上文可读。
 func (a *App) chatPublishedLocked(r chatRecord, out model.Outcome, active bool) (bool, error) {
+	answer, err := a.turnAnswerLocked(r, active)
+	if err != nil || answer != "" && answer != out.AnswerDigest() {
+		return false, ErrStorage
+	}
+	return answer != "", nil
+}
+
+// 交接前只查签收时固定的本轮和选中上文，不重读未选会话，也不向调用者返回正文。
+func (a *App) turnAnswerLocked(r chatRecord, active bool) (string, error) {
 	var verify func(string) bool
 	if active {
 		verify = func(job string) bool {
@@ -139,11 +148,7 @@ func (a *App) chatPublishedLocked(r chatRecord, out model.Outcome, active bool) 
 			return e == nil && model.ConfirmAnswerLocked(a.data, job, prev.Job.Approval, prev.Result, digest)
 		}
 	}
-	answer, err := chat.AnswerDigest(a.data, r.Session, r.Job.ID, r.Input, r.Step, verify)
-	if err != nil || answer != "" && answer != out.AnswerDigest() {
-		return false, ErrStorage
-	}
-	return answer != "", nil
+	return chat.AnswerDigest(a.data, r.Session, r.Job.ID, r.Input, r.Step, verify)
 }
 
 // 由 model 在提交锁内查重。正式结果和暂存各按原任务核实，不能把等待清理的正文算作可用回答。

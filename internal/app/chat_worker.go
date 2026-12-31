@@ -177,7 +177,25 @@ func (a *App) restoreChat(ctx context.Context, r chatRecord) (model.Request, cha
 		return model.Request{}, chat.Turn{}, ErrConflict
 	}
 	req.Job, req.Approval = r.Job.ID, r.Job.Approval
+	if r.Recipient.Mode == "isolated" {
+		req.CheckTurn = func() bool { return a.originalTurnLocked(r) }
+	}
 	return req, t, nil
+}
+
+// 出队时先重建请求再登记领取。接管和保存时须仍是那一版运行任务及其原始消息。
+// 回调在提交锁内工作，不能获取应用锁，也不能让暂存依据持有原文。
+func (a *App) originalTurnLocked(want chatRecord) bool {
+	if want.Job.State == "queued" {
+		want.Job.Revision++
+		want.Job.State = "running"
+	}
+	r, err := a.readChatJob(want.Job.ID)
+	if err != nil || r != want || r.Job.State != "running" || r.Job.Cancelled {
+		return false
+	}
+	answer, err := a.turnAnswerLocked(r, true)
+	return err == nil && answer == ""
 }
 
 func (a *App) processChat(ctx context.Context, want chatRecord) error {

@@ -27,7 +27,10 @@ type Request struct {
 	Fields []policy.Fragment
 	// Dialogue 非空时只核对有序会话输入，不能同时提供笔记模板或字段。
 	Dialogue *policy.Dialogue
-	// Available 只核实原任务有正式结果或仍可按原权利续验暂存，不读取或交付业务内容。
+	// CheckTurn 由已有本机消息的隔离会话绑定。接管和交付时持提交锁复核原输入与选中上文。
+	// 只核实本机原件，不代替模型入口对批准字节、许可或尝试的核对。
+	CheckTurn func() bool `json:"-"`
+	// Available 只核实原任务有正式结果或仍可按原权利续验暂存，不交付业务内容。
 	// 回调在提交锁内运行，只能查询原记录，不能申请权限或再次获取提交锁。
 	Available func(ResponseRef, Outcome) bool `json:"-"`
 	// loopback 限包内的隔离协议试验，应用层和工作台都不能切换。
@@ -312,6 +315,9 @@ func (q Request) handoff(ctx context.Context, d *local.Data, p *policy.Policy, p
 		}
 		if e = previous.check(g.Retry); e != nil {
 			return nil, e
+		}
+		if q.CheckTurn != nil && !q.CheckTurn() {
+			return nil, ErrConflict
 		}
 		// 登记后仍可换钥或改设置。与撤销共用锁，重读版本并只在最后一次核对通过时移交认证头。
 		current, err := resolveDeepSeek(d, c.Step != policy.Ask, r.Target)

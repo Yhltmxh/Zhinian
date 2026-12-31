@@ -77,6 +77,8 @@ node web/deepseek-e2e.mjs
 
 `TestIsolatedRetryWhileTurnUnavailable` 在问答和理解本句的三个强停时点分别移走原消息。清理后在新会话另批同一句，再问无关问题。各执行一次，旧任务仍待核。放回原消息后只补原进度，三份用量按原尝试核对。
 
+`TestIsolatedChatSourceBeforeTransfer` 在排队、尝试登记和发送意图落稳后，分别换入缺字段的本轮问题、意图原句或已选上文。即使能解出等值输入，九种情况也均须拒绝本次接管。只改未选上文的三组仍可派发。`TestIsolatedSelectedTurnAtCommit` 在取得暂存后、提交前换掉上文，确认不保存。恢复原件后只续验一次，不补发。
+
 `TestIsolatedHistoryUnavailableAfterDelivery` 在追问收到回答时移走首轮消息，另试放回不同的回答。重叠问题暂停签收，无关问题可在另一会话独立完成。原上文恢复后可续验，仅撤派发不影响已有的本机权利。停止、撤暂存、撤读或撤存后清理不等待原上文。分别核对三个原尝试、两代清理和原会话用量。
 
 `TestIsolatedRetrySeparatesBatches` 在词条结果失联后另批，同一请求分别返回原回答、空列表和调换顺序的建议。新批可单独拒存，旧读权和暂缓决定不能落到新批。原件放回后两批可独立核对。`TestStagedWordRechecksContentAtCommit` 另在提交前替换原任务号，必须拒绝写入。
