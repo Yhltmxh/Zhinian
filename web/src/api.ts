@@ -245,6 +245,13 @@ export async function request(
       throw new RequestError("刚刚申请过配对码，请等 5 秒再试。");
     if (res.status === 503 && path === "/api/ticket")
       throw new RequestError("无法显示新配对码，请检查知年启动窗口。");
+    if (path === "/api/chat/prepare" && res.status === 409) {
+      const reason: unknown = await res.json();
+      if (record(reason) && reason.error === "upload_busy")
+        throw new Rejected(
+          "已有整表预览或文件正在上传。请先核对原预览，或等上传结束后在待办中重新接手。",
+        );
+    }
     if (
       [
         "/api/chat/local",
@@ -401,7 +408,11 @@ export async function request(
         throw new Rejected("文件、位置或权限已变化，请重新检查。");
       }
       if (record(detail) && detail.error === "upload_busy") {
-        if (path === "/api/ime/prepare" || path === "/api/ime/preview")
+        if (path === "/api/ime/prepare")
+          throw new Rejected(
+            "草稿仍在。若词典待办正在预览整表，请回原待办完成或取消，也可等预览到期。若正在上传文件，请稍后重试。",
+          );
+        if (path === "/api/ime/preview")
           throw new Rejected(
             "后台正在接收另一批内容。草稿仍在，请稍后重新预览。",
           );
