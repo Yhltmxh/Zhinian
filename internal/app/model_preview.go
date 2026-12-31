@@ -26,6 +26,14 @@ type ModelPreview struct {
 	Approved string `json:"approved"`
 	// Simulation 必须为真，表示没有传输或用量产生。
 	Simulation bool `json:"simulation"`
+	// Offline 仅隔离实例的合成选材允许另行提交离线任务。
+	Offline bool `json:"offline,omitzero"`
+	// Existing 为已有完整回执的任务号，实际使用仍须续验。
+	Existing string `json:"existing,omitzero"`
+	// Pending 表示有重叠尝试，不能派发。
+	Pending bool `json:"pending,omitzero"`
+	// Retry 只在已有明确失败时提供，须提示风险并由用户另行确认。
+	Retry string `json:"retry,omitzero"`
 	// Recipient 只含本批适用的接收方和模型选项。
 	Recipient model.Recipient `json:"recipient"`
 	// Template 是独立的步骤指令，不拼入笔记内容。
@@ -86,7 +94,7 @@ type modelInput struct {
 }
 
 // 先在应用锁外固定一篇笔记，取锁后分别核对目录和用途。
-// 释放句柄前完成处理，回调不能等待用户或执行传输。
+// 回调仅可在放开应用锁后同步交接一次离线请求，等待用户或回复前须先释放原件。
 func (a *App) withModelInput(ctx context.Context, q IMEMaterials, apply func(modelInput) error) error {
 	if len(q.Fields) == 0 || len(q.Fields) > 65 {
 		return ErrInvalid
@@ -124,7 +132,7 @@ func (a *App) withModelInput(ctx context.Context, q IMEMaterials, apply func(mod
 
 func (a *App) withModelPlan(ctx context.Context, q IMEMaterials, apply func(ModelPreview, policy.WordPlan) error) error {
 	return a.withModelInput(ctx, q, func(in modelInput) error {
-		v, plan, err := a.modelPlan(in)
+		v, plan, err := a.modelPlan(ctx, in)
 		if err != nil {
 			return err
 		}
@@ -133,21 +141,38 @@ func (a *App) withModelPlan(ctx context.Context, q IMEMaterials, apply func(Mode
 }
 
 // 只有预览、交付和新决定依赖当下设置。原回执的接收方只能取自当时的决定。
-func (a *App) modelPlan(in modelInput) (ModelPreview, policy.WordPlan, error) {
+func (a *App) modelPlan(ctx context.Context, in modelInput) (ModelPreview, policy.WordPlan, error) {
 	recipient, err := a.simulation.Resolve(a.data)
 	if err != nil {
 		return ModelPreview{}, policy.WordPlan{}, modelError(err)
 	}
-	v := ModelPreview{Head: in.status.Head, Simulation: true, Recipient: recipient, Template: distill.WordTemplate(), selection: in.selection}
-	for i, f := range in.fields {
-		v.Fields = append(v.Fields, policy.Fragment{Ref: "s" + strconv.Itoa(i+1), Field: f.Kind, Text: f.Text})
-	}
+	request := in.request(recipient)
+	v := ModelPreview{Head: in.status.Head, Simulation: true, Recipient: recipient, Template: request.Template, Fields: request.Fields, selection: in.selection}
 	plan, err := in.proof.Bind(v.Fields, v.Template, recipient.Fingerprint())
 	if err != nil {
 		return ModelPreview{}, policy.WordPlan{}, permissionError(err)
+	}
+	if a.sampleFields(in.fields) {
+		if err := a.checkModelHistory(ctx, plan.Evidence(), recipient); err != nil {
+			return ModelPreview{}, policy.WordPlan{}, err
+		}
+		prior, err := request.Previous(ctx, a.data)
+		if err != nil {
+			return ModelPreview{}, policy.WordPlan{}, modelError(err)
+		}
+		v.Offline, v.Existing, v.Pending, v.Retry = true, prior.Job, prior.Pending, prior.Retry
 	}
 	v.Scope = plan.Digest()
 	v.Recorded = in.status.RecordedSimulation(v.Scope)
 	v.head, v.scope = v.Head, v.Scope
 	return v, plan, nil
+}
+
+// 在同一份固定原件上按原顺序取出选择项。队列执行时传签收时的选项，不能再次读取全局默认。
+func (in modelInput) request(r model.Recipient) model.Request {
+	q := model.Request{Recipient: r, Proof: in.proof, Template: distill.WordTemplate()}
+	for i, f := range in.fields {
+		q.Fields = append(q.Fields, policy.Fragment{Ref: "s" + strconv.Itoa(i+1), Field: f.Kind, Text: f.Text})
+	}
+	return q
 }

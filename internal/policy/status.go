@@ -51,6 +51,8 @@ type Status struct {
 	imeLatestRead uint64
 	// 模拟记录只供重新固定原件并核对当前选项后辨认。不会授予传输能力。
 	simulated map[string]Grant
+	// 只认本进程的每份单次派发批准。与演示记录分开判断。
+	offline map[string]OfflinePermit
 	// 本次列举已观察到时钟回拨时，必须重建清单，不能在同次决定中假定时间已经恢复。
 	simulationTime bool
 	// 所有词表导出决定只供应用复核，不在工作台列出路径、来源记录或命令。
@@ -92,7 +94,7 @@ func (p *Policy) Status() (Status, error) {
 
 // 当前修订内重建有效决定。单次备份由签收任务展示和撤销，不列作可继续使用的权限。
 func (p *Policy) status(d decisions) Status {
-	result := Status{Head: p.head(d), simulated: make(map[string]Grant), reads: make(map[string]string), categories: make(map[string]string), imeStores: make(map[string]string), resultStores: make(map[string]string)}
+	result := Status{Head: p.head(d), simulated: make(map[string]Grant), offline: make(map[string]OfflinePermit), reads: make(map[string]string), categories: make(map[string]string), imeStores: make(map[string]string), resultStores: make(map[string]string)}
 	revoked := map[string]bool{}
 	seen := map[string]bool{}
 	now := p.now()
@@ -121,18 +123,22 @@ func (p *Policy) status(d decisions) Status {
 			}
 			continue
 		}
-		if c.Action == Simulate {
+		if c.Action == Simulate || c.Action == Offline {
 			// 同范围只认最近一次决定，撤销和过期都不能让旧决定复活。
 			key := wordScope(c.Simulation.Template, c.Simulation.Recipient, c.Records)
-			if _, seen := result.simulated[key]; seen {
-				continue
+			if c.Action == Simulate {
+				if _, seen := result.simulated[key]; seen {
+					continue
+				}
+				result.simulated[key] = Grant{}
+				if !revoked[id] {
+					result.simulated[key] = Grant{ID: id}
+				}
 			}
 			if revoked[id] {
-				result.simulated[key] = Grant{}
 				continue
 			}
 			// 退出后台即结束模拟。新进程不掌握旧签名依据，历史编号不进可用许可清单。
-			result.simulated[key] = Grant{ID: id}
 			if !result.simulationTime || now.Before(e.Time) || now.Unix() >= c.Simulation.Expires {
 				continue
 			}
@@ -141,7 +147,11 @@ func (p *Policy) status(d decisions) Status {
 				continue
 			}
 			g := Grant{ID: id, Action: c.Action, Source: c.Source, Collection: c.Collection, Count: len(c.Records), Time: e.Time, Expires: c.Simulation.Expires}
-			result.simulated[key] = g
+			if c.Action == Simulate {
+				result.simulated[key] = g
+			} else {
+				result.offline[id] = OfflinePermit{Approval: id, Retry: c.Retry, Job: OfflineJob(c.ExpectedIdentity, c.RequestKey), Step: wordStep, Scope: key, Recipient: c.Simulation.Recipient, expires: c.Simulation.Expires}
+			}
 			result.Grants = append(result.Grants, g)
 			continue
 		}

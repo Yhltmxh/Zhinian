@@ -23,9 +23,12 @@ const purpose = {
   read: "本机阅读",
   export: "单次导出",
   simulate: "模拟批准",
+  offline: "离线派发",
 };
 const exportImpact = "撤销会阻止尚未发布的这次导出。已发布的文件仍会保留。";
 const impact = {
+  offline:
+    "撤销会阻止未接管的离线任务，已接管的请求将尽力停止。仍有权阅读的本地结果可以继续审阅。",
   simulate: "将撤销本次模拟批准。核对记录不包含原文，没有请求需要撤回。",
   export: exportImpact,
   collect: "本次预检和选择会立即失效。已签收的归档任务不受影响。",
@@ -104,18 +107,24 @@ export function Grants({ token, status, action, refresh }: GrantsProps) {
                       g.source !== "ime-result"
                         ? " · " +
                           g.count +
-                          (g.action === "simulate" ? " 项" : " 条")
+                          (g.action === "simulate" || g.action === "offline"
+                            ? " 项"
+                            : " 条")
                         : ""}
                     </strong>
-                    {g.action === "simulate" && g.expires && (
-                      <small>
-                        不能派发。请在词表重新预览以核对范围。后台退出或{" "}
-                        {new Date(g.expires * 1000).toLocaleString("zh-CN", {
-                          hour12: false,
-                        })}{" "}
-                        到期。
-                      </small>
-                    )}
+                    {(g.action === "simulate" || g.action === "offline") &&
+                      g.expires && (
+                        <small>
+                          {g.action === "offline"
+                            ? "仅限本次离线任务。"
+                            : "不能派发。"}
+                          请在词表重新预览以核对范围。后台退出或{" "}
+                          {new Date(g.expires * 1000).toLocaleString("zh-CN", {
+                            hour12: false,
+                          })}{" "}
+                          到期。
+                        </small>
+                      )}
                     {g.source === "markdown" && (
                       <small>
                         还包括附件名称和以后新增的文件。请对照归档页的许可编号。

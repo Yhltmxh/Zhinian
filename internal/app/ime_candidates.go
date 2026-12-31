@@ -14,8 +14,10 @@ import (
 type IMEInput struct {
 	// Selection 在本地挑词时只有该项，模拟建议则含这次使用的所有字段。
 	Selection IMEMaterials `json:"selection"`
-	// Mode 仅允许 local 或隔离实例的 sample。
+	// Mode 允许 local 或隔离实例的 sample、offline。
 	Mode string `json:"mode"`
+	// Task 仅为离线派发所需的原任务号，不代替来源或结果读权。
+	Task string `json:"task,omitzero"`
 	// Pick 仅在本地挑词时提交一个按原文定位的片段。
 	Pick *distill.WordPick `json:"pick,omitzero"`
 }
@@ -101,7 +103,7 @@ type IMECandidates struct {
 	head  policy.Head
 }
 
-// 唯一的模拟输入只在独立试用实例中接受。固定回答直接交给本地校验，不走传输层。
+// 独立试用实例的合成回答。直接演示只做本地校验，离线任务还须核对已落稳的本次回答。
 const exampleAnswer = `[
  {"ref":"s1","kind":"word","text":"重庆银行","code":"chong qing yin hang"},
  {"ref":"s2","kind":"phrase","text":"PostgreSQL","code":"znpg"}
@@ -158,12 +160,29 @@ func (a *App) extractWords(ctx context.Context, s *library.WordSource, status po
 	if err := a.checkFields(ctx, s, status.Head, fields, true); err != nil {
 		return nil, empty, err
 	}
+	if q.Mode != "offline" && q.Task != "" {
+		return nil, empty, ErrInvalid
+	}
 	var raw []byte
 	switch q.Mode {
 	case "local":
 		if q.Pick == nil || len(fields) != 1 {
 			return nil, empty, ErrInvalid
 		}
+	case "offline":
+		if q.Pick != nil || !a.sampleFields(fields) {
+			return nil, empty, ErrDenied
+		}
+		r, err := a.readModel(q.Task)
+		if err != nil || r.Job.State != "waiting_review" {
+			return nil, empty, ErrDenied
+		}
+		proof, err := s.ModelProof(fields)
+		if err != nil {
+			return nil, empty, permissionError(err)
+		}
+		batch, err := a.offlineWords(modelInput{selection: q.Selection, fields: fields, status: status, proof: proof}, r)
+		return fields, batch, err
 	case "sample":
 		if !a.sampleFields(fields) {
 			return nil, empty, ErrDenied
@@ -302,7 +321,7 @@ func (v IMECandidates) matches(now IMECandidates) bool {
 }
 
 func (q IMEInput) same(other IMEInput) bool {
-	return q.Mode == other.Mode && q.Selection.IMENote == other.Selection.IMENote &&
+	return q.Mode == other.Mode && q.Task == other.Task && q.Selection.IMENote == other.Selection.IMENote &&
 		slices.Equal(q.Selection.Fields, other.Selection.Fields) &&
 		(q.Pick == other.Pick || (q.Pick != nil && other.Pick != nil && *q.Pick == *other.Pick))
 }

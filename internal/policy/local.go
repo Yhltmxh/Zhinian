@@ -104,8 +104,10 @@ type LocalCommand struct {
 	Assignment *Assignment `json:"assignment,omitzero"`
 	// Rule 仅限从已读版本设定的始终只归档范围。
 	Rule *Rule `json:"rule,omitzero"`
-	// Simulation 仅保存本机模拟的范围摘要和期限，不含原文或可执行的批准。
+	// Simulation 保存本机演示或单次离线派发的范围摘要和期限，不含原文。
 	Simulation *simulationScope `json:"simulation,omitzero"`
+	// Retry 仅在用户确认已有失败的重复调用风险后关联该组失败证据。
+	Retry string `json:"retry,omitzero"`
 	// Grant 在撤销或移除规则时给出对应的原决定号。
 	Grant string `json:"grant,omitzero"`
 }
@@ -185,6 +187,9 @@ func (c LocalCommand) valid() bool {
 	if !keyPattern.MatchString(c.RequestKey) || c.IMEVersion != 0 && c.Source != "ime" {
 		return false
 	}
+	if c.Retry != "" && (c.Action != Offline || !versionPattern.MatchString(c.Retry)) {
+		return false
+	}
 	if c.Source == "ime-result" && !versionPattern.MatchString(c.WordInput) || c.Source != "ime-result" && c.WordInput != "" {
 		return false
 	}
@@ -194,7 +199,7 @@ func (c LocalCommand) valid() bool {
 	if c.Intake != "" && c.Action != Store {
 		return false
 	}
-	if c.Action == Simulate || c.Simulation != nil {
+	if c.Action == Simulate || c.Action == Offline || c.Simulation != nil {
 		return c.validSimulation()
 	}
 	if c.Action == Export || c.Export != nil {
@@ -225,7 +230,7 @@ func (c LocalCommand) valid() bool {
 	// 一批合格结果一次决定，不能借用词表、临时上传或原件的决定。
 	if c.Source == "ime-result" {
 		return (c.Action == Store || c.Action == Read) && c.Intake == "" && c.Grant == "" &&
-			(c.Collection == "local" || c.Collection == "sample") && len(c.Records) == 1 && versionPattern.MatchString(c.Records[0])
+			(c.Collection == "local" || c.Collection == "sample" || c.Collection == "offline") && len(c.Records) == 1 && versionPattern.MatchString(c.Records[0])
 	}
 	// 单个显式属性的词条用途独立撤销，不能借目录读权或同文本的另一项代替。
 	if c.Source == "ime-note" {
@@ -427,7 +432,7 @@ func (p *Policy) head(d decisions) Head {
 // 保存不明时重交原键原参，返回原修订与最新撤销状态。身份缺失或变更须重新查看并决定，不能换身份重交。
 func (p *Policy) Decide(ctx context.Context, c LocalCommand) (Receipt, bool, error) {
 	// 模拟记录只能在持有原件且复核本进程预览的专门入口建立。
-	if c.Action == Simulate || c.Simulation != nil {
+	if c.Action == Simulate || c.Action == Offline || c.Simulation != nil {
 		return Receipt{}, false, ErrDenied
 	}
 	return p.decide(ctx, c, nil)
@@ -552,7 +557,7 @@ func (p *Policy) decide(ctx context.Context, c LocalCommand, simulation *simulat
 		if err := p.checkPreview(status, simulation.plan, simulation.ticket, p.now()); err != nil {
 			return Receipt{}, false, err
 		}
-		if status.simulated[simulation.scope].Expires != 0 {
+		if c.Action == Simulate && status.simulated[simulation.scope].Expires != 0 {
 			return Receipt{}, false, ErrConflict
 		}
 	}

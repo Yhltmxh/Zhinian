@@ -312,3 +312,25 @@ test("恢复审阅只提交引用和原修订，丢回执时不重发也不伪�
   assert.equal(calls[0].cmd.revision, 1);
   assert.ok(!/PostgreSQL|znpg/u.test(JSON.stringify(calls)));
 });
+
+test("离线回答和修改保留原签收号，不能切换为直接样本", async () => {
+  const { reviewInput } = await import("../src/ime/review.ts");
+  const task = "7".repeat(64);
+  const query = { mode: "offline", task, selection, against, codes: ["znpg"] };
+  const input = { mode: "offline", task, selection };
+  const raw = { ...result, ...input };
+  delete raw.pick;
+  assert.deepEqual(reviewInput(query), input);
+  assert.equal(candidates(raw, query, opts, status).mode, "offline");
+  assert.throws(() =>
+    candidates({ ...raw, task: "b".repeat(64) }, query, opts, status),
+  );
+  assert.throws(() =>
+    candidates(
+      { ...raw, mode: "sample" },
+      { mode: "sample", selection, against },
+      opts,
+      status,
+    ),
+  );
+});

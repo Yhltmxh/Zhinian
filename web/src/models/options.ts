@@ -148,10 +148,34 @@ export async function preview(
   items: Pick<Available, "kind" | "text">[],
   current: Settings,
   grants: Grant[] = [],
+  demo = false,
 ) {
   if (
     !record(value) ||
-    Object.keys(value).length !== 9 ||
+    Object.keys(value).some(
+      (k) =>
+        ![
+          "head",
+          "scope",
+          "ticket",
+          "recorded",
+          "approved",
+          "simulation",
+          "recipient",
+          "template",
+          "fields",
+          "offline",
+          "existing",
+          "pending",
+          "retry",
+        ].includes(k),
+    ) ||
+    ("offline" in value && (!demo || value.offline !== true)) ||
+    (("existing" in value || "pending" in value || "retry" in value) &&
+      !value.offline) ||
+    ("existing" in value && !digest(value.existing)) ||
+    ("pending" in value && value.pending !== true) ||
+    ("retry" in value && !digest(value.retry)) ||
     value.simulation !== true ||
     !sameHead(value.head, head) ||
     !digest(value.scope) ||
@@ -244,6 +268,10 @@ export async function preview(
   return {
     head,
     scope: value.scope,
+    ...(value.offline === true ? { offline: true } : {}),
+    ...(value.pending === true ? { pending: true } : {}),
+    ...(digest(value.existing) ? { existing: value.existing } : {}),
+    ...(digest(value.retry) ? { retry: value.retry } : {}),
     ticket: { seal: ticket.seal, expires },
     approved,
     recorded,

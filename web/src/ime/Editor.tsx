@@ -549,9 +549,11 @@ export function Editor({
                     {entry.origin && (
                       <div className="ime-trace row">
                         <small>
-                          {entry.origin.mode === "sample"
-                            ? "模拟建议"
-                            : "本地挑词"}{" "}
+                          {entry.origin.mode === "offline"
+                            ? "离线模拟建议"
+                            : entry.origin.mode === "sample"
+                              ? "模拟建议"
+                              : "本地挑词"}{" "}
                           · 出处 <bdi>{entry.origin.source}</bdi> · 原文{" "}
                           <bdi>{entry.origin.text}</bdi> ·{" "}
                           {entry.origin.code || "原建议缺码"}

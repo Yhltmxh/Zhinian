@@ -56,6 +56,11 @@ type App struct {
 	simulation model.Simulation
 	// imeDemo 只由隔离试用入口启用，普通工作台无法提交或请求模拟回答。
 	imeDemo bool
+	// transfer 只由隔离试用提供。离线测试可在启动前指定独立的计数替身和对应固定样本。
+	transfer model.Transfer
+	fixture  string
+	// 模型等待期间只留可取消的上下文，不持有提交锁和笔记句柄。
+	inFlight modelFlight
 	// imeActive 只调度当前进程完成签收的单次导出。退出后按原证据核对，禁止重发。
 	imeActive imeSlot
 	// imeHold 仅在异常暂停标记落盘失败时保住本进程已发现的外改限制。

@@ -56,9 +56,10 @@ type NotePart struct {
 }
 
 type partProof struct {
-	read   Access
-	text   string
-	record string
+	read    Access
+	version string
+	text    string
+	record  string
 }
 
 // NoteProof 只在原调用方持有文件期间有效，不能保存到授权记录。
@@ -89,7 +90,7 @@ func ProveNote(pin *local.PinnedMarkdown, dir Access, parts []NotePart) (NotePro
 		if err != nil {
 			return NoteProof{}, ErrDenied
 		}
-		n.parts = append(n.parts, partProof{read: r, text: text, record: sum(b)})
+		n.parts = append(n.parts, partProof{read: r, version: f.Version, text: text, record: sum(b)})
 	}
 	return n, nil
 }
@@ -98,6 +99,7 @@ func ProveNote(pin *local.PinnedMarkdown, dir Access, parts []NotePart) (NotePro
 type WordPlan struct {
 	note      NoteProof
 	template  string
+	step      string
 	recipient string
 }
 
@@ -112,7 +114,7 @@ func (n NoteProof) Bind(fields []Fragment, t WordTemplate, recipient string) (Wo
 			return WordPlan{}, ErrDenied
 		}
 	}
-	return WordPlan{note: n, template: t.original, recipient: recipient}, nil
+	return WordPlan{note: n, template: t.original, step: t.Step, recipient: recipient}, nil
 }
 
 // Digest 固定本机模拟用途、顺序、接收方和选项。未给重试或备用留出范围。
@@ -121,6 +123,15 @@ func (p WordPlan) Digest() string {
 		return ""
 	}
 	return wordScope(p.template, p.recipient, p.records())
+}
+
+// Evidence 按批准顺序返回不随授权和路径变化的版本，供检查未决重叠。它不能代替当前读权。
+func (p WordPlan) Evidence() []string {
+	versions := make([]string, len(p.note.parts))
+	for i, part := range p.note.parts {
+		versions[i] = part.version
+	}
+	return versions
 }
 
 func (p WordPlan) records() []string {

@@ -48,7 +48,7 @@ func (s simulationScope) validAt(now time.Time) bool {
 
 func (c LocalCommand) validSimulation() bool {
 	s := c.Simulation
-	if c.Action != Simulate || s == nil || c.Source != "ime-model" || c.Collection != "dictionary" ||
+	if c.Action != Simulate && c.Action != Offline || s == nil || c.Source != "ime-model" || c.Collection != "dictionary" ||
 		c.Grant != "" || c.Backup != nil || c.Export != nil || c.Assignment != nil || c.Rule != nil ||
 		len(c.Records) == 0 || len(c.Records) > 65 || s.Expires <= 0 || !versionPattern.MatchString(s.Template) ||
 		!versionPattern.MatchString(s.Recipient) || !versionPattern.MatchString(s.Ticket) {
@@ -143,7 +143,14 @@ func (p *Policy) WordReceipt(ctx context.Context, c LocalCommand, n NoteProof, s
 // ApproveWords 只按原预览和重新取得的依据保存模拟决定。先核对同键回执，
 // 新决定必须复核原签名、许可、原件和期限。重启只能查回已落盘的原决定。
 func (p *Policy) ApproveWords(ctx context.Context, c LocalCommand, plan WordPlan, scope string, ticket PreviewSeal) (Receipt, bool, error) {
-	if c.Action != Simulate || c.Simulation != nil || c.Source != "" || c.Collection != "" || len(c.Records) != 0 || !versionPattern.MatchString(ticket.Seal) {
+	if c.Action != Simulate {
+		return Receipt{}, false, ErrDenied
+	}
+	return p.approvePlan(ctx, c, plan, scope, ticket)
+}
+
+func (p *Policy) approvePlan(ctx context.Context, c LocalCommand, plan WordPlan, scope string, ticket PreviewSeal) (Receipt, bool, error) {
+	if c.Simulation != nil || c.Source != "" || c.Collection != "" || len(c.Records) != 0 || !versionPattern.MatchString(ticket.Seal) {
 		return Receipt{}, false, ErrDenied
 	}
 	c.Source, c.Collection = "ime-model", "dictionary"

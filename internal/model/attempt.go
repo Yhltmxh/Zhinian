@@ -1,0 +1,259 @@
+package model
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json/v2"
+	"errors"
+	"reflect"
+	"regexp"
+	"slices"
+	"time"
+
+	"github.com/Yhltmxh/Zhinian/internal/local"
+)
+
+// ErrPending 表示已有重叠的调用尚未查清。不能换批准、换模型或扩批重发。
+var ErrPending = errors.New("请先核对已有模型请求")
+
+const (
+	prepared = "prepared"
+	sending  = "sending"
+	unknown  = "unknown"
+	notSent  = "not_sent"
+	received = "received"
+	limited  = "limited"
+	rejected = "rejected"
+	invalid  = "invalid"
+)
+
+var (
+	digestPattern = regexp.MustCompile("^[a-f0-9]{64}$")
+	stepPattern   = regexp.MustCompile("^[a-z][a-z0-9_.-]{0,63}$")
+)
+
+// 每个任务只签收一个逻辑步骤和一次发送。审批、请求与去重各用自己的证据。
+type intent struct {
+	// Job 是签收号，丢回执后仍按同一编号核对。
+	Job string `json:"job"`
+	// Step 固定业务用途，模型或模板变化不影响未决检查。
+	Step string `json:"step"`
+	// Scope 是原批准所覆盖的完整清单摘要。
+	Scope string `json:"scope"`
+	// Approval 只允许被这一项任务使用。
+	Approval string `json:"approval"`
+	// Recipient 包括服务、账号、模型、技术上限及选项修订的指纹。
+	Recipient string `json:"recipient"`
+	// Service 固定模拟服务主机，用于暂停同一平台的后续请求，不按本地别名判断。
+	Service string `json:"service"`
+	// Model 是用户核对过的模型标识，汇总时不得改用最新设置。
+	Model string `json:"model"`
+	// Request 由调用入口从最终不可变载荷计算，不存请求正文。
+	Request string `json:"request"`
+	// Result 是业务内容与模型策略的复用键，不含易变许可和命令键。
+	Result string `json:"result"`
+	// Retry 绑定本次已获批准的所有重叠失败记录。没有核对风险不能重发。
+	Retry string `json:"retry,omitzero"`
+	// Evidence 是同一步骤可能重叠的来源依据，不含路径、原文和许可。
+	Evidence []string `json:"evidence"`
+}
+
+func hashBytes(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+func (c intent) valid() bool {
+	if c.Retry != "" && !digestPattern.MatchString(c.Retry) {
+		return false
+	}
+	if !stepPattern.MatchString(c.Step) || !modelName.MatchString(c.Model) || len(c.Approval) != 65 || c.Approval[0] != 'G' || len(c.Evidence) == 0 || len(c.Evidence) > 130 {
+		return false
+	}
+	for _, v := range []string{c.Job, c.Scope, c.Approval[1:], c.Recipient, c.Service, c.Request, c.Result} {
+		if !digestPattern.MatchString(v) {
+			return false
+		}
+	}
+	for _, v := range c.Evidence {
+		if !digestPattern.MatchString(v) {
+			return false
+		}
+	}
+	return true
+}
+
+func (c intent) same(other intent) bool { return reflect.DeepEqual(c, other) }
+
+// 已接单但未能核清送达时，不以新接收方、新分段或不同结果键作为安全依据。
+func (c intent) overlaps(other intent) bool {
+	if c.Step != other.Step {
+		return false
+	}
+	if c.Result == other.Result {
+		return true
+	}
+	for _, v := range c.Evidence {
+		if slices.Contains(other.Evidence, v) {
+			return true
+		}
+	}
+	return false
+}
+
+type attempt struct {
+	// Schema 为 1。旧程序不得重写未知代。
+	Schema int `json:"schema"`
+	// ID 与任务一一对应，只作本机核账，不发给服务。
+	ID string `json:"id"`
+	// Simulation 明确隔离离线记录，当前不允许登记真实调用。
+	Simulation bool `json:"simulation"`
+	// Intent 在首次登记后不可变。
+	Intent intent `json:"intent"`
+	// State 记录送达事实，不能据用量反推。
+	State string `json:"state"`
+	// Started 记录首次登记时间，查询时不随重启或补报改变。
+	Started time.Time `json:"started"`
+	// Answer 只允许完整离线回答的摘要。对应字节由随程序交付的固定样本保留。
+	Answer string `json:"answer,omitzero"`
+	// Resumed 仅在用户另批后记下所核对的服务限流记录，完整回答才可解除暂停。
+	Resumed string `json:"resumed,omitzero"`
+	// Failure 在明确失败时才生成，确保先于失败签发的批准不能作为重批。
+	Failure string `json:"failure,omitzero"`
+	// Tokens 只留三个读数，缺失时与已知为零分别处理。
+	Tokens   *reading `json:"tokens,omitzero"`
+	revision uint64
+}
+
+func attemptID(job string) string { return hashBytes([]byte("offline-attempt-v1\x00" + job)) }
+
+func (a attempt) valid() bool {
+	u := a.usage()
+	if u.Input < -2 || u.Output < -2 || u.Total < -3 || a.Started.IsZero() {
+		return false
+	}
+	if a.Resumed != "" && (!digestPattern.MatchString(a.Resumed) || a.Intent.Retry == "") {
+		return false
+	}
+	if a.failed() && !digestPattern.MatchString(a.Failure) || !a.failed() && a.Failure != "" {
+		return false
+	}
+	if a.Schema != 1 || !a.Simulation || !a.Intent.valid() || a.ID != attemptID(a.Intent.Job) {
+		return false
+	}
+	switch a.State {
+	case prepared, notSent:
+		return a.Tokens == nil && a.Answer == ""
+	case sending, unknown, limited, rejected, invalid:
+		return a.Answer == ""
+	case received:
+		return digestPattern.MatchString(a.Answer)
+	}
+	return false
+}
+
+// 记录缺项、未知字段或改名都无法证明已有请求未送达。严格复核规范编码，禁止跳过损坏项另发。
+func readAttempt(d *local.Data, id string) (attempt, error) {
+	s, err := d.ReadSnapshot("attempts", id)
+	var a attempt
+	if err != nil || json.Unmarshal(s.Body, &a, json.RejectUnknownMembers(true)) != nil || !a.valid() || a.ID != id {
+		return attempt{}, ErrStorage
+	}
+	b, err := json.Marshal(a)
+	if err != nil || !bytes.Equal(b, s.Body) {
+		return attempt{}, ErrStorage
+	}
+	a.revision = s.Revision
+	return a, nil
+}
+
+// 调用者持有数据根的提交锁。快照保存错误可能发生在发布后，只能重新查账。
+func writeAttempt(d *local.Data, a attempt) (attempt, error) {
+	if a.failed() && a.Failure == "" {
+		a.Failure = hashBytes([]byte(rand.Text()))
+	}
+	if !a.valid() {
+		return attempt{}, ErrInvalid
+	}
+	b, err := json.Marshal(a)
+	if err != nil {
+		return attempt{}, ErrInvalid
+	}
+	s, err := d.SaveSnapshot("attempts", a.ID, a.revision, b)
+	if err != nil {
+		return attempt{}, ErrStorage
+	}
+	a.revision = s.Revision
+	return a, nil
+}
+
+// 来自已核实的批准清单，独立于待登记的最终请求。仅供模型入口在本次核对期间使用。
+type permission struct {
+	job, approval, step, scope, recipient, model, retry string
+}
+
+// 只有首次成功落盘才返回 true。查回旧记录只能核账，不能继续移交给传输。
+// 查重和发布在同一锁内，即使另一任务换了命令键也不得并发登记重叠步骤。
+func prepare(ctx context.Context, d *local.Data, c intent, grant permission) (attempt, bool, error) {
+	c.Evidence = slices.Clone(c.Evidence)
+	if !c.valid() {
+		return attempt{}, false, ErrInvalid
+	}
+	if grant != (permission{c.Job, c.Approval, c.Step, c.Scope, c.Recipient, c.Model, c.Retry}) {
+		return attempt{}, false, ErrConflict
+	}
+	lock := d.CommitLock()
+	lock.Lock()
+	defer lock.Unlock()
+	if err := ctx.Err(); err != nil {
+		return attempt{}, false, err
+	}
+	prior, previous, err := scan(ctx, d, c)
+	if err != nil {
+		return attempt{}, false, err
+	}
+	if prior.ID != "" {
+		return prior, false, nil
+	}
+	if previous.Job != "" {
+		return attempt{}, false, &Reuse{Job: previous.Job}
+	}
+	if previous.Pending {
+		return attempt{}, false, ErrPending
+	}
+	if previous.Retry != grant.retry && (previous.resolvedRetry == "" || previous.resolvedRetry != grant.retry) {
+		return attempt{}, false, ErrConflict
+	}
+	a, err := writeAttempt(d, attempt{Schema: 1, ID: attemptID(c.Job), Simulation: true, Started: time.Now().UTC(), Intent: c, Resumed: previous.limit, State: prepared})
+	return a, err == nil, err
+}
+
+// 原尝试和状态转移都必须在锁内复核。禁止以迟到的进度覆盖终态。
+func updateAttempt(d *local.Data, a attempt) (attempt, error) {
+	lock := d.CommitLock()
+	lock.Lock()
+	defer lock.Unlock()
+	old, err := readAttempt(d, a.ID)
+	if err != nil {
+		return attempt{}, err
+	}
+	if a.revision != old.revision || !a.Intent.same(old.Intent) || !a.Started.Equal(old.Started) || !transition(old.State, a.State) {
+		return attempt{}, ErrConflict
+	}
+	return writeAttempt(d, a)
+}
+
+func transition(from, to string) bool {
+	switch from {
+	case prepared:
+		return to == sending || to == notSent
+	case sending:
+		return to == unknown || to == received || to == limited || to == rejected || to == invalid
+	case received:
+		return to == invalid
+	}
+	return false
+}

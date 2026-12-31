@@ -65,7 +65,7 @@ function ResultActions({
         <>
           <p>
             加入后仍可撤回。核对两表并保存新版才会采用。
-            {review.mode === "sample"
+            {review.mode !== "local"
               ? "本批每项和副本都要保留两个字段的许可。"
               : "本地挑词和副本都要保留所选字段的许可。"}
           </p>

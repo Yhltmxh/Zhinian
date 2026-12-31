@@ -91,3 +91,30 @@ func TestWordResult(t *testing.T) {
 		t.Fatal("允许覆盖原始结果")
 	}
 }
+
+func TestWordResultOfflineIdentity(t *testing.T) {
+	fields := []WordInput{{Field: "title", Text: "攻略", Evidence: strings.Repeat("a", 64)}}
+	batch, err := ExtractWords(fields, nil, []byte(`[{"ref":"s1","kind":"word","text":"攻略","code":"gong lve"}]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := strings.Repeat("b", 64)
+	off, err := batch.Offline(key)
+	if err != nil || off.Key == batch.Key || off.Record() == batch.Record() || off.result.Mode != "offline" {
+		t.Fatal("套用了本地演示结果", err)
+	}
+	if _, err := off.body(); err != nil {
+		t.Fatal(err)
+	}
+	other, err := batch.Offline(strings.Repeat("c", 64))
+	if err != nil || other.Record() == off.Record() || other.Key == off.Key {
+		t.Fatal("实际选项未进结果键")
+	}
+	if _, err := off.Offline(key); err == nil {
+		t.Fatal("重复套用离线步骤")
+	}
+	batch.Items[0].Text = "改写"
+	if _, err := batch.Offline(key); err == nil {
+		t.Fatal("套用已篡改的模型建议")
+	}
+}

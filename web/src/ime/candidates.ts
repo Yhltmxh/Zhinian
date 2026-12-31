@@ -34,6 +34,10 @@ export type WordInput = {
       /** 只触发后台预置的合成回答。 */
       mode: "sample";
     }
+  | {
+      /** 已派发并由原任务持有的离线模拟结果。 */ mode: "offline";
+      /** 原签收号只供本地按权查回。 */ task: string;
+    }
 );
 
 /** 改码不改变处理步骤或原建议。 */
@@ -265,7 +269,10 @@ function sameInput(value: Record<string, unknown>, q: WordInput) {
         f.id === q.selection.fields[i]?.id &&
         f.grant === q.selection.fields[i]?.grant,
     ) &&
-    (q.mode === "sample"
+    (q.mode === "offline"
+      ? digest(q.task) && value.task === q.task
+      : !("task" in value)) &&
+    (q.mode !== "local"
       ? !("pick" in value)
       : record(pick) &&
         pick.kind === q.pick.kind &&

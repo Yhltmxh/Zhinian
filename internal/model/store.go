@@ -11,11 +11,11 @@ import (
 	"github.com/Yhltmxh/Zhinian/internal/local"
 )
 
-// ErrStorage 表示当前配置无法核实。保留原件，不得按默认选项继续。
-var ErrStorage = errors.New("模型设置需要核对")
+// ErrStorage 表示配置、尝试或回执无法核实。保留原件，不得按默认选项继续。
+var ErrStorage = errors.New("模型记录需要核对")
 
-// ErrConflict 表示保存基于旧修订或复用命令键时改变了参数。
-var ErrConflict = errors.New("模型设置已变化")
+// ErrConflict 表示依据已过期、提交参数改变或批准与尝试不符。
+var ErrConflict = errors.New("模型记录或批准不匹配")
 
 // Change 提交一次完整选择。版本与授权修订独立。
 type Change struct {
