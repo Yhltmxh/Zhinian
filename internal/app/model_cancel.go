@@ -15,7 +15,7 @@ type ModelCancellation struct {
 }
 
 // CancelModel 先落稳用户停止决定，再中断当前等待。已接管的请求仍继续核账。
-// 隔离建议已校验且尚未保存时，此命令明确拒存，后台只做清理。不能撤下已保存的建议。
+// 隔离待审建议仍有暂存且从未批准保存时才可拒存。已批准后即使正式结果暂时失联，也拒绝迟到的拒存。
 // 同键重交只返回现状。此操作不撤销来源、其他任务或本地阅读。
 func (a *App) CancelModel(ctx context.Context, c ModelCancellation) (ModelJob, error) {
 	if a.mode() == "local" {

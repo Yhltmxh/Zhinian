@@ -133,6 +133,17 @@ func (a *App) processModel(ctx context.Context, r modelRecord) error {
 	a.inFlight = modelFlight{}
 	if a.trial != nil {
 		a.notifyCleanup()
+		// 等待笔记或回到任务锁前，清理循环可能已按取消或撤权撤下暂存。
+		// 以原尝试最终状态结算，不能把旧校验结果交成新的待审任务。
+		if (state == "waiting_review" || err != nil) && !a.stopped && ctx.Err() == nil {
+			out, e := model.Lookup(a.data, r.Job.ID, r.Job.Approval, r.Result)
+			if e != nil {
+				return modelError(e)
+			}
+			if out.State == "invalid" {
+				state, err = "invalid", nil
+			}
+		}
 	}
 	if err != nil {
 		return err
@@ -228,6 +239,8 @@ func (a *App) settleModel(ctx context.Context, r *modelRecord, before bool, disp
 		return "not_sent", nil
 	case "received":
 		if r.Recipient.Mode == "isolated" {
+			// 先安排原期限，单篇笔记的定位锁可能被其他任务长期占用。
+			a.notifyCleanup()
 			return a.settleWords(ctx, r, outcome)
 		}
 		// 用后台上下文重新核对本地阅读。只撤销派发不影响仍可核实的完整结果。

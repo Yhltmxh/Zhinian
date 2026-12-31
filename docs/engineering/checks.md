@@ -65,6 +65,8 @@ node web/deepseek-e2e.mjs
 
 `TestIsolatedCleanupWithMissingEvidence` 在收到回答后和正式保存后分别强停。移走任务或会话记录，或在尝试区加入异常目录，包含同名前缀。检查仍有效的暂存不会提前清除，撤权后两代无正文，异常目录未动，核账仍会报告异常。放回原记录后重开两次，已发布的结果可按权查回，未保存的结果不得补造，原尝试和用量不变。`TestIsolatedCleanupAtMissingTaskDeadline` 另验缺失任务时在原截止秒清理。`TestIsolatedCleanupMustUseOriginalPolicy` 验证其他实例不能撤下本实例的有效暂存。
 
+`TestIsolatedCleanupDuringMissingTurn` 移走原消息，仅保留会话任务和尝试。停止、撤读或撤存后即清两代，恢复后再判是否正式保存。`TestIsolatedCleanupBeforeWordPin` 让原任务等在笔记定位锁外，分别取消、撤销暂存或撤销字段用途，放锁前就应清掉两代，放锁后不可转成待审。两组均以只撤派发为对照。
+
 [3C 的真实请求](../roadmap.md#首次真实-api-交付怎样验收)只在另获授权的 Windows 实例逐次进行。自动检查不使用真实凭据，不调用 DeepSeek。离线结果、Windows 实测和平台证据分别记录。
 
 ## 提交与 PR 消息检查

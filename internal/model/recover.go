@@ -41,7 +41,17 @@ func DiscardChat(d *local.Data, job, approval string, out Outcome) error {
 	return err
 }
 
-// ClearResponse 在正式结果已落稳或暂存失权但无法判定发布时清除两代正文。
+// WithdrawUnverified 在原任务已确认取消或本机许可失效、正式结果却无法核对时撤下暂存。
+// 不推断是否已发布，保留原回执和待核标记，由结果所有者复查后结算。
+func WithdrawUnverified(d *local.Data, job, approval string, out Outcome) error {
+	if out.State != received || !out.Staged || out.answer == "" {
+		return ErrConflict
+	}
+	_, err := checkOutcome(d, job, approval, out.Result, "defer", out.answer)
+	return err
+}
+
+// ClearResponse 在正式结果已落稳后清除两代正文。
 // 仅按原回执摘要核对，撤销读权后无需再取正文，不改变送达和用量。
 func ClearResponse(d *local.Data, job, approval string, out Outcome) error {
 	if out.State != received || out.answer == "" {
@@ -72,7 +82,7 @@ func checkOutcomeLocked(d *local.Data, ref ResponseRef, action, detail string) (
 			return Outcome{}, ErrStorage
 		}
 		if len(ids) == 0 {
-			if action == "reject" || action == "release" || action == "discard" {
+			if action == "reject" || action == "release" || action == "discard" || action == "defer" {
 				return Outcome{}, ErrConflict
 			}
 			return Outcome{}, nil
@@ -104,6 +114,11 @@ func checkOutcomeLocked(d *local.Data, ref ResponseRef, action, detail string) (
 		if a.Response != "" {
 			a.NeedsCheck = true
 		}
+	case "defer":
+		if a.Intent.Mode != "isolated" || a.State != received || a.Answer != detail || a.Response == "" {
+			return Outcome{}, ErrConflict
+		}
+		a.NeedsCheck = true
 	case "release", "discard":
 		if !a.Intent.Loopback || a.State != received || a.Answer != detail {
 			return Outcome{}, ErrConflict
@@ -131,7 +146,7 @@ func checkOutcomeLocked(d *local.Data, ref ResponseRef, action, detail string) (
 		return Outcome{}, ErrConflict
 	}
 	// 快照保留相邻两代。撤下正文后再提交一代，若中途停机，恢复只需补写无正文的代次。
-	if a.Response != "" && (action == "release" || action == "reject" || action == "discard" || action == "withdraw") {
+	if a.Response != "" && (action == "release" || action == "reject" || action == "discard" || action == "withdraw" || action == "defer") {
 		a.Response, a.Removal = "", "clearing"
 		a, err = writeAttempt(d, a)
 		if err != nil {

@@ -83,11 +83,11 @@ func (a *App) checkResponses(ctx context.Context) time.Duration {
 	return max(time.Until(next), time.Millisecond)
 }
 
-// 枚举后再进任务锁，避免把刚保存的回答算作丢失。正在交接的本次尝试由原执行者收尾。
+// 枚举只返回已落稳的回执。再进任务锁复核，不能因原执行者还在等待笔记而延长暂存。
 func (a *App) checkResponse(ctx context.Context, ref model.ResponseRef) (int64, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.stopped || ctx.Err() != nil || a.inFlight.approval == ref.Approval {
+	if a.stopped || ctx.Err() != nil {
 		return 0, nil
 	}
 	s, err := a.policy.Status()
@@ -117,15 +117,20 @@ func (a *App) checkPublication(ref model.ResponseRef, s policy.Status) (int64, e
 		if e != nil || r.Step != ref.Step || r.Job.Approval != ref.Approval || r.Result != ref.Result || r.Recipient.Mode != "isolated" {
 			return 0, ErrStorage
 		}
+		lost := r.Job.Cancelled || !out.MayKeep(s, ref.Approval) || !s.ChatIn(r.Session, "isolated") ||
+			s.ChatStore(r.Session) != r.Store || s.ReadGrant("chat", "offline", r.Session) != r.Read
 		saved, e := chat.AnswerSaved(a.data, r.Job.ID)
 		if e != nil {
+			// 原任务能证明停止或会话失权时不等消息恢复。不能据缺失推断没有正式回答。
+			if lost && out.Staged {
+				e = errors.Join(e, model.WithdrawUnverified(a.data, ref.Job, ref.Approval, out))
+			}
 			return 0, e
 		}
 		if saved {
 			return 0, model.ClearResponse(a.data, ref.Job, ref.Approval, out)
 		}
-		if out.NeedsCheck || r.Job.Cancelled || !out.MayKeep(s, ref.Approval) || !s.ChatIn(r.Session, "isolated") ||
-			s.ChatStore(r.Session) != r.Store || s.ReadGrant("chat", "offline", r.Session) != r.Read {
+		if lost {
 			return 0, model.DiscardChat(a.data, ref.Job, ref.Approval, out)
 		}
 	} else {
