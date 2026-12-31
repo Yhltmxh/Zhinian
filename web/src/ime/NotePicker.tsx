@@ -351,7 +351,8 @@ export function NotePicker({ token, access, expire, list, draft }: Props) {
       {open && status && (
         <>
           {failure && <p role="alert">{failure}</p>}
-          {modelNotice && !failure && <p role="status">{modelNotice}</p>}
+          {/* 来源失效不能证明之前的批准未落盘，仍提示用户独立核对。 */}
+          {modelNotice && <p role="status">{modelNotice}</p>}
           {vault === null && (
             <p>
               未连接主库。启动时用 -vault 指定主库目录，或在数据目录下准备 vault

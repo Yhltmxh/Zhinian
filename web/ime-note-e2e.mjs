@@ -1713,8 +1713,54 @@ async function modelDraftConflict({ page, step, pair }) {
   assert.match(await preview.innerText(), /尚未发布的词表导出/u);
 }
 
+async function lostApprovalDuringRevocation({ page, pair, step }) {
+  step("批准已落盘，回执到达前另一页撤销标题用途");
+  await setupModel(page);
+  const other = await pair(true);
+  await link(other, "设置").click();
+  const hold = Promise.withResolvers(),
+    committed = Promise.withResolvers();
+  await page.route(
+    "**" + approvePath,
+    async (route) => {
+      const reply = await route.fetch();
+      committed.resolve(reply.status());
+      await hold.promise;
+      await route.abort();
+    },
+    { times: 1 },
+  );
+  const view = await openModel(page);
+  await check(view, consent).check();
+  try {
+    await button(view, "模拟批准本批").click();
+    assert.equal(await committed.promise, 200);
+    await aheadOfReceipt(other);
+    const grants = other.getByRole("region", { name: "本机权限" });
+    await grants.getByText(/模拟批准 · 词典建议/u).waitFor();
+    const title = grants
+      .getByRole("listitem")
+      .filter({ hasText: "词条用途 · 标题" });
+    await title.getByRole("button", { name: /撤销/u }).click();
+    await button(title, "确认撤销").click();
+    await page.getByText(/请点「重新列出笔记」/u).waitFor();
+  } finally {
+    hold.resolve();
+  }
+  step("失权后保留独立的回执提示，设置仍可撤销模拟批准");
+  await page.getByText(/未收到有效批准回执.*设置/u).waitFor();
+  await page.getByText(/请点「重新列出笔记」/u).waitFor();
+  assert.equal(await view.count(), 0);
+  assert.equal(
+    await page.getByText("重庆银行接口联调", { exact: true }).count(),
+    0,
+  );
+  await other.getByRole("button", { name: /撤销模拟批准/u }).waitFor();
+}
+
 /** 只在新建的临时数据根运行模型设置与本机请求试用。 */
 export async function checkModelFlow(browser, executable) {
+  await instance(browser, executable, lostApprovalDuringRevocation);
   await instance(browser, executable, modelDraftConflict);
   await instance(browser, executable, modelApprovalFlow);
   await instance(browser, executable, modelLostReceipt);
