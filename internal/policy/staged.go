@@ -12,6 +12,9 @@ type Staged struct {
 	available func() bool
 }
 
+// Step 返回原暂存清单中的用途。只供结果所有者选择校验规则，不代替提交前复核。
+func (r Staged) Step() string { return r.plan.Step() }
+
 // BindResponseLocked 只供模型入口在提交锁内移交本次有效暂存。原件需重新固定。
 // 不核对当前派发许可，单独撤销派发不能取消用户已批准的本地处理。
 func (p *Policy) BindResponseLocked(ctx context.Context, plan ModelPlan, job, approval, answer, result string, available func() bool) (Staged, error) {

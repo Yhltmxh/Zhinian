@@ -67,6 +67,8 @@ node web/deepseek-e2e.mjs
 
 `TestIsolatedCleanupDuringMissingTurn` 移走原消息，仅保留会话任务和尝试。停止、撤读或撤存后即清两代，恢复后再判是否正式保存。`TestIsolatedCleanupBeforeWordPin` 让原任务等在笔记定位锁外，分别取消、撤销暂存或撤销字段用途，放锁前就应清掉两代，放锁后不可转成待审。两组均以只撤派发为对照。
 
+`TestIsolatedIntentAtChatCommit` 直接验证会话保存入口。原句要求 `pgdb` 时，改报 `pgda` 或多给对象编号都不能写入。正确建议和澄清可保存，普通问答仍按文本处理。`TestIsolatedInvalidIntentAsPublished` 在异常副本中把错误原答放入第二代，核对待核提示、独立会话继续和暂存清理。恢复首代后不交付错误建议，原用量仍可查。
+
 `TestIsolatedTurnPublicationEvidence` 在问答与理解本句收到完整回答后，换入双槽完整、内容不符的消息。分别核对无关对象、任务、会话、问题、上文、回答、首代输入和缺失字段。原件待核时保留有权暂存并暂停重叠请求。撤权后清除两代，另批须提示风险。放回原件只按原许可结算，异物保持不变。
 
 `TestIsolatedRetryBeforeCleanup` 在清理循环运行前重提原请求。停止、撤销会话读写或撤销暂存的 9 个场景均须先暂停签收。清理后按实际保存情况提示风险。仅撤派发的 3 个对照仍能续验。

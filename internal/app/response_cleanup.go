@@ -135,11 +135,11 @@ func (a *App) chatPublishedLocked(r chatRecord, out model.Outcome, active bool) 
 			if err != nil || prev.Session != r.Session || prev.Seq >= r.Seq || prev.Step != policy.Ask || prev.Recipient.Mode != "isolated" || prev.Job.State != "completed" {
 				return false
 			}
-			digest, e := chat.AnswerDigest(a.data, prev.Session, job, prev.Input, nil)
+			digest, e := chat.AnswerDigest(a.data, prev.Session, job, prev.Input, prev.Step, nil)
 			return e == nil && model.ConfirmAnswerLocked(a.data, job, prev.Job.Approval, prev.Result, digest)
 		}
 	}
-	answer, err := chat.AnswerDigest(a.data, r.Session, r.Job.ID, r.Input, verify)
+	answer, err := chat.AnswerDigest(a.data, r.Session, r.Job.ID, r.Input, r.Step, verify)
 	if err != nil || answer != "" && answer != out.AnswerDigest() {
 		return false, ErrStorage
 	}

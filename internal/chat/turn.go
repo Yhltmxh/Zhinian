@@ -33,10 +33,26 @@ func (r Record) Save(ctx context.Context, d *local.Data, p *policy.Policy, store
 
 // SaveStaged 在同会话首代输入后保存已校验的原回答。原尝试、回答字节与本地权利须在提交时仍相符。
 func (r Record) SaveStaged(ctx context.Context, d *local.Data, p *policy.Policy, store string, stage policy.Staged) error {
-	if r.Answer == "" {
+	if !r.validAnswer(stage.Step()) {
 		return ErrInput
 	}
 	return r.save(ctx, d, p, store, stage)
+}
+
+// 业务校验与回执摘要缺一不可。提交和发布核对都按原用途解释，问答文本不当作指令。
+func (r Record) validAnswer(step string) bool {
+	if !textOK(r.Answer) {
+		return false
+	}
+	switch step {
+	case policy.Ask:
+		return true
+	case policy.Understand:
+		_, err := VerifyObjectIntent(r.Question, r.Answer)
+		return len(r.History) == 0 && err == nil
+	default:
+		return false
+	}
 }
 
 func textDigest(value string) string {
@@ -93,8 +109,9 @@ func (in Input) Digest() string {
 
 // AnswerDigest 只供核对原消息的发布情况。首代输入须与签收时一致，返回空摘要。
 // 第二代只返回本机回答的摘要，调用者还须比对原尝试。此处不交付正文或授予读权。
+// 隔离回答按原 step 验证，空用途只供拒绝迟到的停止决定，不证明业务成功。
 // 仅在原任务还有权续验时传入 verify。首代未补回答时按顺序交给它核实选中的轮次号。
-func AnswerDigest(d *local.Data, session, job, input string, verify func(string) bool) (string, error) {
+func AnswerDigest(d *local.Data, session, job, input, step string, verify func(string) bool) (string, error) {
 	if !digest.MatchString(session) || !digest.MatchString(job) || !digest.MatchString(input) {
 		return "", ErrInput
 	}
@@ -108,6 +125,9 @@ func AnswerDigest(d *local.Data, session, job, input string, verify func(string)
 		return "", local.ErrDamaged
 	}
 	if r.Answer != "" {
+		if step != "" && !r.validAnswer(step) {
+			return "", local.ErrDamaged
+		}
 		return textDigest(r.Answer), nil
 	}
 	if verify != nil {

@@ -97,7 +97,7 @@ func (a *App) CancelChat(ctx context.Context, c ModelCancellation) (ModelJob, er
 		return ModelJob{}, ErrConflict
 	}
 	// 正式回答与进度分开提交。强停后若回答已落稳，只能补进度，不能再接受停止决定。
-	savedAnswer, err := chat.AnswerDigest(a.data, r.Session, r.Job.ID, r.Input, nil)
+	savedAnswer, err := chat.AnswerDigest(a.data, r.Session, r.Job.ID, r.Input, "", nil)
 	if err != nil {
 		return ModelJob{}, chatError(err)
 	}
@@ -403,12 +403,8 @@ func (a *App) verifyChatResponse(ctx context.Context, r chatRecord, out model.Ou
 	if !out.Matches(answer) {
 		return "", ErrStorage
 	}
+	// 由会话保存入口按暂存清单的原用途验证原句。合法回执也可能含有不可用的意图。
 	t.Answer = answer
-	if r.Step == policy.Understand {
-		if _, err = r.intent(t); err != nil {
-			return "invalid", nil
-		}
-	}
 	msg := chat.Record{Session: r.Session, Turn: t}
 	if err = msg.SaveStaged(ctx, a.data, a.policy, r.Store, stage); err != nil {
 		if errors.Is(err, chat.ErrInput) {
