@@ -247,3 +247,12 @@ func receive(d *local.Data, a attempt, r Reply) (Outcome, error) {
 	}
 	return saved.outcome(), nil
 }
+
+// Fixed 只在隔离试用时模拟一次完整接收。无地址解析、外部进程或网络连接。
+func Fixed(content string) Transfer {
+	return func(Recipient, string, func(string) error) func(context.Context) Reply {
+		return func(context.Context) Reply {
+			return Reply{Finish: "stop", Content: content, Usage: `{"prompt_tokens":120,"completion_tokens":30}`}
+		}
+	}
+}

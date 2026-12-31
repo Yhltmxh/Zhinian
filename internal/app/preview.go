@@ -182,6 +182,9 @@ func (a *App) Revoke(ctx context.Context, cmd RevokeCommand) (policy.Receipt, er
 
 // 调用方持有 a.mu。撤销和停服立即清空待选正文，不等待定时器。
 func (a *App) dropPreview(id string) {
+	if a.inFlight.cancel != nil && a.inFlight.includes(id) {
+		a.inFlight.cancel()
+	}
 	if a.upload.grant == id && a.upload.cancel != nil {
 		a.upload.cancel()
 	}

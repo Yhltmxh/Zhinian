@@ -39,7 +39,7 @@ func (a *App) ApproveModel(ctx context.Context, c ModelApproval) (policy.Receipt
 			receipt = r
 			return nil
 		}
-		_, plan, err := a.modelPlan(in)
+		_, plan, err := a.modelPlan(ctx, in)
 		if err != nil {
 			return err
 		}
