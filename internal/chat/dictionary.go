@@ -8,6 +8,8 @@ import (
 
 // Operation 是本机可核对的要求，不能携带模型猜测的内部编号或权限。
 type Operation struct {
+	// Change 仅供核对本轮操作。查询和未解决的歧义不带变更。
+	Change Change `json:"change,omitzero"`
 	// Action 只表达要查询或准备什么。clarify 时不能执行。
 	Action string `json:"action"`
 	// Term 为用户明确指定的查找条件。
@@ -53,6 +55,11 @@ func Recognize(text, mode string) (Operation, error) {
 		return Operation{Action: "export"}, nil
 	case "", "查", "查找", "查询", "有没有", "查一查", "查一下", "查词条", "查词", "按拼音查", "按短码查", "短码", "拼音", "查拼音", "查短码":
 		return clarification, nil
+	}
+	if mode != "query" {
+		if op, ok := editRequest(q); ok {
+			return op, nil
+		}
 	}
 	if m := compareRequest.FindStringSubmatch(q); m != nil {
 		a, ea := strconv.ParseUint(m[1], 10, 53)
