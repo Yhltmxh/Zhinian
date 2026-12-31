@@ -10,6 +10,8 @@ import (
 // 接收草稿时用 s 加来源号前缀和本页临时号区分新增建议行，移除前缀或出处任一项均拒绝。
 // 已存建议沿用原版私有出处，不能用其他候选的凭据换掉。独立手填行不按文字猜测来源。
 type imeDraftRow struct {
+	// edit 只由已签收的本机待办提供，不受页面行号或进程临时票影响。
+	edit string
 	// Row 只把手填和建议共用的词条值交给 ime 校验。出处另由 app 核对。
 	ime.Row
 	origin string
@@ -64,6 +66,15 @@ func (a *App) draftRows(b imeBook, cmd IMEPrepare, grant string, original IMEOpe
 			// 非法手填编号照常交给词表校验器按行定位。
 			if commandKey.MatchString(id) {
 				row.ID = checksum([]byte(grant + "\x00" + id))[:32]
+			}
+		}
+		if input.edit != "" {
+			if !digestID.MatchString(input.edit) || known[id] != "" {
+				return nil, nil, ErrInvalid
+			}
+			row.ID = editRowID(input.edit)
+			if prior[row.ID] || known[row.ID] != "" {
+				return nil, nil, ErrConflict
 			}
 		}
 		if protected {

@@ -75,12 +75,18 @@ func (s IMESave) approval(version uint64, record string) policy.LocalCommand {
 // 防止只还原部分清单而恢复已采用建议，或在重建时丢失受限行号。旧手填记录沿用原命令。
 func (e imeEntry) approval(n uint64) policy.LocalCommand {
 	c := e.Command.approval(n, e.Record)
-	if e.Linked || len(e.Adopted) > 0 || len(e.Derived) > 0 {
+	if e.Command.Edit.ID != "" || e.Linked || len(e.Adopted) > 0 || len(e.Derived) > 0 {
+		// 仅待办附加整份确认。旧手填和已采用版沿用原摘要字节。
+		var confirmed *IMESave
+		if e.Command.Edit.ID != "" {
+			confirmed = &e.Command
+		}
 		raw, err := json.Marshal(struct {
-			Adopted []imeAdoption
-			Derived []string
-			Linked  bool
-		}{e.Adopted, e.Derived, e.Linked})
+			Adopted   []imeAdoption
+			Derived   []string
+			Linked    bool
+			Confirmed *IMESave `json:"confirmed,omitzero"`
+		}{e.Adopted, e.Derived, e.Linked, confirmed})
 		if err != nil {
 			return policy.LocalCommand{}
 		}
@@ -101,7 +107,8 @@ func (b imeBook) protectedIDs() map[string]bool {
 }
 
 func (s IMESave) valid() bool {
-	return commandKey.MatchString(s.RequestKey) && digestID.MatchString(s.ExpectedIdentity) && grantName.MatchString(s.Grant)
+	work := s.Edit == (EditRef{}) && s.Check == "" || s.Edit.valid() && digestID.MatchString(s.Check) && !s.Rebuild
+	return work && commandKey.MatchString(s.RequestKey) && digestID.MatchString(s.ExpectedIdentity) && grantName.MatchString(s.Grant)
 }
 
 // 与权限记录交叉核账，不从可读版本中猜测当前修订。独立标记使整个词表目录丢失也会停写。

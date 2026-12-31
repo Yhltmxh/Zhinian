@@ -32,6 +32,11 @@ type IMEPreview struct {
 }
 
 type imeSelection struct {
+	// edit 和 check 只允许用待办的同一修订和差异保存。手填预览两者都为空。
+	edit  EditRef
+	check string
+	// release 为明确接手时放弃的预览号，同键重交不能更换。
+	release string
 	prepare IMEPrepare
 	head    policy.Head
 	grant   string
@@ -55,7 +60,7 @@ func (a *App) PrepareIME(ctx context.Context, cmd IMEPrepare) (policy.Receipt, e
 	if err != nil {
 		return policy.Receipt{}, err
 	}
-	if a.upload.cancel != nil {
+	if a.upload.cancel != nil || a.imeDraft != nil && a.imeDraft.edit.ID != "" && a.imeDraft.head == b.status.Head {
 		return policy.Receipt{}, ErrUploadBusy
 	}
 	if _, err := b.editRef(cmd); err != nil {
@@ -74,6 +79,12 @@ func (a *App) PrepareIME(ctx context.Context, cmd IMEPrepare) (policy.Receipt, e
 		}
 		return r, nil
 	}
+	a.placeIME(cmd, r)
+	return r, nil
+}
+
+// 临时预览始终只有一份，调用者在持有任务锁时先核对是否允许替换。
+func (a *App) placeIME(cmd IMEPrepare, r policy.Receipt) *imeSelection {
 	a.dropIME()
 	d := &imeSelection{prepare: cmd, head: policy.Head{Identity: cmd.ExpectedIdentity, Revision: r.Revision}, grant: r.ID}
 	a.imeDraft = d
@@ -84,7 +95,7 @@ func (a *App) PrepareIME(ctx context.Context, cmd IMEPrepare) (policy.Receipt, e
 			a.dropIME()
 		}
 	})
-	return r, nil
+	return d
 }
 
 // 由持 a.mu 的撤销、停服、替换或到期处理释放。旧计时器不能清除下一批。

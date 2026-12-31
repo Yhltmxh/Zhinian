@@ -44,6 +44,26 @@ func (a *App) ConfirmDelivery(ctx context.Context, result any) error {
 			return ErrConflict
 		}
 		before = v.Head
+	case DictionaryEdits:
+		current, err := a.listEdits(ctx, v.Session)
+		if err != nil {
+			return err
+		}
+		if !reflect.DeepEqual(current, v) {
+			return ErrConflict
+		}
+		before = v.Head
+	case DictionaryEdit:
+		proof := newIMEProof()
+		defer proof.close()
+		current, err := a.openEdit(ctx, v.EditRef, proof)
+		if err != nil {
+			return err
+		}
+		if !reflect.DeepEqual(current, v) || !proof.valid() {
+			return ErrConflict
+		}
+		before = v.Head
 	case DictionaryView:
 		proof := newIMEProof()
 		defer proof.close()

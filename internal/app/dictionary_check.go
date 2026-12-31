@@ -12,6 +12,8 @@ import (
 
 // 即使页面已持有结果，仍须持续复核来源。凭据不带原句、词面、短码或结果明文。
 type dictionaryCheck struct {
+	// After 绑定原保存回执。
+	After string `json:"after"`
 	// Verb 与 Kind 约束本机后续可提出的修改种类，不保留用户输入的新值。
 	Verb string `json:"verb"`
 	// Kind 是明确指定的词条类型。
@@ -47,7 +49,7 @@ func (a *App) dictionaryWithProof(ctx context.Context, p dictionaryPlan, proof *
 	if err != nil {
 		return DictionaryView{}, err
 	}
-	c := dictionaryCheck{Verb: p.op.Change.Action, Kind: p.op.Change.Kind, Hint: p.hint, Intake: p.intake, Read: p.read, Action: p.op.Action, Match: p.op.Term, From: p.op.From, To: p.op.To, Focus: p.focus, Result: a.dictionaryRef(p, IMERef{}, v)}
+	c := dictionaryCheck{After: p.after, Verb: p.op.Change.Action, Kind: p.op.Change.Kind, Hint: p.hint, Intake: p.intake, Read: p.read, Action: p.op.Action, Match: p.op.Term, From: p.op.From, To: p.op.To, Focus: p.focus, Result: a.dictionaryRef(p, IMERef{}, v)}
 	raw, err := json.Marshal(c)
 	if err != nil || c.Result == "" {
 		return DictionaryView{}, ErrStorage
@@ -63,6 +65,11 @@ func (a *App) dictionaryWithProof(ctx context.Context, p dictionaryPlan, proof *
 func (a *App) ReadDictionary(ctx context.Context, session, check string) (DictionaryView, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	proof := newIMEProof()
+	defer proof.close()
+	return a.recheckDictionary(ctx, session, check, proof)
+}
+func (a *App) recheckDictionary(ctx context.Context, session, check string, proof *imeProof) (DictionaryView, error) {
 	sig, body, ok := strings.Cut(check, ".")
 	if !ok || len(body) > 2048 || !digestID.MatchString(sig) || !digestID.MatchString(session) {
 		return DictionaryView{}, ErrInvalid
@@ -72,11 +79,11 @@ func (a *App) ReadDictionary(ctx context.Context, session, check string) (Dictio
 	if err != nil || json.Unmarshal(raw, &c, json.RejectUnknownMembers(true)) != nil {
 		return DictionaryView{}, ErrInvalid
 	}
-	p := dictionaryPlan{redacted: true, session: session, hint: c.Hint, read: c.Read, intake: c.Intake, focus: c.Focus, op: chat.Operation{Change: chat.Change{Action: c.Verb, Kind: c.Kind}, Action: c.Action, Term: c.Match, From: c.From, To: c.To}}
+	p := dictionaryPlan{after: c.After, redacted: true, session: session, hint: c.Hint, read: c.Read, intake: c.Intake, focus: c.Focus, op: chat.Operation{Change: chat.Change{Action: c.Verb, Kind: c.Kind}, Action: c.Action, Term: c.Match, From: c.From, To: c.To}}
 	if !hmac.Equal([]byte(sig), []byte(a.dictionaryRef(p, IMERef{}, c))) {
 		return DictionaryView{}, ErrDenied
 	}
-	v, err := a.dictionaryView(ctx, p)
+	v, err := a.dictionaryWithProof(ctx, p, proof)
 	if err != nil {
 		return DictionaryView{}, err
 	}

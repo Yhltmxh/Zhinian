@@ -3,11 +3,12 @@ package chat
 import (
 	"regexp"
 	"strings"
+	"unicode/utf8"
 )
 
 // Change 仅表示用户明示的拟改项，未核对对象前不能签收，更不能代替另存授权。
 type Change struct {
-	// Action 为新增、改词面、改编码、排除、恢复、复制或继续审阅。
+	// Action 为新增、改词面、改编码、排除、恢复、复制或继续审阅。已签收后可另发 correct 或 cancel。
 	Action string `json:"action"`
 	// Kind 在新增或指定编码类型时用于区分个人词和快捷短语。
 	Kind string `json:"kind,omitzero"`
@@ -41,7 +42,7 @@ func target(term string, c Change) Operation {
 		return Operation{Action: "focus", Change: c}
 	}
 	name := unquote(term)
-	if name == "" || len(name) > 256 {
+	if name == "" || utf8.RuneCountInString(name) > 256 {
 		return Operation{Action: "clarify"}
 	}
 	return Operation{Action: "find", Term: name, Change: c}

@@ -96,7 +96,7 @@ type LocalCommand struct {
 	Intake string `json:"intake,omitzero"`
 	// IMEVersion 为词表保存、阅读或导出的具体版本。原文范围仍由 Records 绑定。
 	IMEVersion uint64 `json:"imeVersion,omitzero"`
-	// IMEOrigins 仅在保存含建议或副本的版本时绑定非正文索引，防止从清单移除出处。
+	// IMEOrigins 绑定建议、派生行或待办确认的非正文索引，防止从清单篡改出处和回执。
 	IMEOrigins string `json:"imeOrigins,omitzero"`
 	// Export 仅供词表导出，禁止与其他用途混用。
 	Export *IMEExportScope `json:"export,omitzero"`

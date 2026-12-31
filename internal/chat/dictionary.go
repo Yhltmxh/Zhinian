@@ -4,6 +4,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // Operation 是本机可核对的要求，不能携带模型猜测的内部编号或权限。
@@ -75,7 +76,7 @@ func Recognize(text, mode string) (Operation, error) {
 	} else if mode != "query" {
 		return clarification, nil
 	}
-	if len(q) > 256 || strings.ContainsAny(q, "\n\r；;，？?") || q == "" {
+	if utf8.RuneCountInString(q) > 256 || strings.ContainsAny(q, "\n\r；;，？?") || q == "" {
 		return clarification, nil
 	}
 	return Operation{Action: "find", Term: strings.Trim(q, "“”「」\"")}, nil

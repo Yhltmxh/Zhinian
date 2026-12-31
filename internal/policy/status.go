@@ -38,6 +38,8 @@ type Grant struct {
 
 // Status 提供在同一修订下取得的权限清单，执行时仍须重新判定。
 type Status struct {
+	// usedKeys 仅供本地跨业务入口拒绝同键不同决定，不对外披露。
+	usedKeys map[string]bool
 	// Head 与下一条用户决定一起提交。
 	Head Head `json:"head"`
 	// Grants 按修订倒序列出有效决定，不含被后来阅读决定完全取代的条目。
@@ -108,6 +110,7 @@ func (p *Policy) Status() (Status, error) {
 // 当前修订内重建有效决定。单次备份由签收任务展示和撤销，不列作可继续使用的权限。
 func (p *Policy) status(d decisions) Status {
 	result := Status{chatCreated: make(map[string]time.Time), chatStores: make(map[string]string), Head: p.head(d), simulated: make(map[string]Grant), offline: make(map[string]OfflinePermit), reads: make(map[string]string), categories: make(map[string]string), imeStores: make(map[string]string), resultStores: make(map[string]string)}
+	result.usedKeys = make(map[string]bool, len(d.Entries))
 	resultOffset := map[string]int{}
 	revoked := map[string]bool{}
 	seen := map[string]bool{}
@@ -115,6 +118,7 @@ func (p *Policy) status(d decisions) Status {
 	result.simulationTime = p.observeSimulation(now)
 	for _, e := range slices.Backward(d.Entries) {
 		c := e.Command
+		result.usedKeys[c.RequestKey] = true
 		if c.Action == Classify {
 			// 空值也是一次决定，不能退回到它之前的分类。
 			id := c.Assignment.Conversation
@@ -377,3 +381,6 @@ type ResultRef struct {
 
 // ResultRefs 返回每批一次的定位依据。无权读取的项只能用于提示范围不完整。
 func (s Status) ResultRefs() []ResultRef { return slices.Clone(s.resultRefs) }
+
+// HasDecision 只提示当前主体曾使用此键，不授予阅读、重交或保存许可。
+func (s Status) HasDecision(key string) bool { return s.usedKeys[key] }

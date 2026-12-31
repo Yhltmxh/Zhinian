@@ -16,6 +16,8 @@ import (
 
 // DictionaryQuestion 明确发起一次本机查询。只接受原句或本会话已确认的意图建议之一。
 type DictionaryQuestion struct {
+	// After 只在明确按本会话刚保存的待办核对当前行时给出。
+	After string `json:"after,omitzero"`
 	// Session 不能从当前页面或上次查询推断。
 	Session string `json:"session"`
 	// Intake 为本次接收许可。
@@ -122,6 +124,7 @@ type DictionaryView struct {
 }
 
 type dictionaryPlan struct {
+	after                              string
 	redacted                           bool
 	session, intake, read, focus, hint string
 	op                                 chat.Operation
@@ -191,6 +194,10 @@ func (a *App) ReceiveDictionary(ctx context.Context, id, intake string, read fun
 		p.op, err = chat.Recognize(q.Text, q.Mode)
 	}
 	if err != nil {
+		return DictionaryView{}, ErrInvalid
+	}
+	p.after = q.After
+	if p.after != "" && (!digestID.MatchString(p.after) || p.op.Action != "summary" || p.hint != "") {
 		return DictionaryView{}, ErrInvalid
 	}
 	if p.op.Action != "focus" && p.focus != "" {
@@ -321,6 +328,13 @@ func (a *App) inspectDictionary(ctx context.Context, p dictionaryPlan, proof *im
 			return dictionaryUnavailable(v, err)
 		}
 	}
+	after := ""
+	if p.after != "" {
+		after, err = a.afterRow(ctx, b, p)
+		if err != nil {
+			return DictionaryView{}, err
+		}
+	}
 	v.Counts = &DictionaryCounts{}
 	for i, row := range opened.Rows {
 		switch {
@@ -333,7 +347,7 @@ func (a *App) inspectDictionary(ctx context.Context, p dictionaryPlan, proof *im
 		default:
 			v.Counts.ExcludedPhrases++
 		}
-		if op.Action == "focus" && p.focus == a.dictionaryRef(p, base, row.ID) || op.Action == "entries" || op.Action == "conflicts" || op.Action == "find" && a.matchesTerm(p, row.Text, row.Code) {
+		if after == row.ID || op.Action == "focus" && p.focus == a.dictionaryRef(p, base, row.ID) || op.Action == "entries" || op.Action == "conflicts" || op.Action == "find" && a.matchesTerm(p, row.Text, row.Code) {
 			e := DictionaryEntry{Row: row, Ref: a.dictionaryRef(p, base, opened.Rows[i].ID)}
 			for n := range opened.Traces {
 				if opened.Traces[n].Row == row.ID {
