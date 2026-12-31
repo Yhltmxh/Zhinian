@@ -84,7 +84,9 @@ func (p *Policy) observeSimulation(now time.Time) bool {
 
 // 只允许在策略锁内调用。时间、授权、原件和模板须同时有效。
 func (p *Policy) checkPreview(status Status, plan WordPlan, ticket PreviewSeal, now time.Time) error {
-	if !status.simulationTime || !p.observeSimulation(now) || ticket.Expires <= now.Unix() || ticket.Expires > now.Unix()+previewSeconds ||
+	// 即便重建清单时已回拨，也要记住后续观察到的截止时刻，避免下一次重交恢复旧预览。
+	observed := p.observeSimulation(now)
+	if !observed || !status.simulationTime || ticket.Expires <= now.Unix() || ticket.Expires > now.Unix()+previewSeconds ||
 		!hmac.Equal([]byte(ticket.Seal), []byte(p.sealPreview(status.Head, plan.Digest(), ticket.Expires))) {
 		return ErrConflict
 	}

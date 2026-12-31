@@ -389,3 +389,32 @@ func TestWordApprovalDuringClockRecovery(t *testing.T) {
 	}
 	issuePreview(t, p, plan, once.ID)
 }
+
+func TestWordApprovalObservedExpiryDuringClockRecovery(t *testing.T) {
+	p, plan, c := simulationFixture(t)
+	now := time.Now().Add(time.Second)
+	p.now = func() time.Time { return now }
+	ticket := issuePreview(t, p, plan, "")
+	cutoff := time.Unix(ticket.Expires, 0)
+	now = cutoff.Add(-time.Second)
+	if _, err := p.Status(); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	p.now = func() time.Time {
+		calls++
+		switch calls {
+		case 1:
+			return cutoff.Add(-2 * time.Second)
+		case 2:
+			return cutoff
+		default:
+			return now
+		}
+	}
+	for range 2 {
+		if _, fresh, err := p.ApproveWords(t.Context(), c, plan, plan.Digest(), ticket); err == nil || fresh {
+			t.Fatal("已观察到截止时刻，回拨后仍批准了过期的预览")
+		}
+	}
+}
