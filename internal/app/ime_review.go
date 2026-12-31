@@ -163,6 +163,11 @@ func (b imeBook) reviewState(v *IMECandidates, events []imeDecisionRecord) error
 // ReviewIME 在同一次复核中提交暂缓、拒绝或明确恢复。旧修订和同键改参不生效。
 // 未知提交结果可按原键查回。执行时须仍有结果存储、阅读和全部原件用途。
 func (a *App) ReviewIME(ctx context.Context, c IMEReview) (IMEReviewed, error) {
+	return a.reviewIME(ctx, c, nil)
+}
+
+// 对话交来的决定仍走原审阅日志，落盘前额外复核会话和查询时的对照版本。
+func (a *App) reviewIME(ctx context.Context, c IMEReview, scope *reviewScope) (IMEReviewed, error) {
 	if !commandKey.MatchString(c.RequestKey) || !digestID.MatchString(c.ID) || !grantName.MatchString(c.Read) || c.Item < 1 || c.Item > 32 || reviewState(c.Choice) == "" {
 		return IMEReviewed{}, ErrInvalid
 	}
@@ -183,6 +188,11 @@ func (a *App) ReviewIME(ctx context.Context, c IMEReview) (IMEReviewed, error) {
 	}
 	if a.backup != "" {
 		return IMEReviewed{}, ErrBackingUp
+	}
+	if scope != nil {
+		if err = a.checkReviewScope(b, *scope); err != nil {
+			return IMEReviewed{}, err
+		}
 	}
 	if b.status.Head != picked.status.Head {
 		return IMEReviewed{}, ErrConflict

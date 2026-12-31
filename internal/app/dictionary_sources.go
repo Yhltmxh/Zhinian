@@ -188,7 +188,15 @@ func (a *App) candidateFacts(ctx context.Context, b imeBook, v *DictionaryView) 
 					continue
 				}
 			}
-			v.Candidates = append(v.Candidates, DictionaryCandidate{IMECandidate: item, Ref: ref, Item: i + 1, Batch: batch.ID, Mode: r.Mode, Against: prior.Version})
+			var review string
+			if batch.Store != "" && item.State != "adopted" {
+				suggestion := imeSuggestion{IMEInput: batch.IMEInput, ID: batch.ID, Item: i + 1, Read: batch.Read, Store: batch.Store, Against: b.ref(v.Version), Revision: batch.Revision}
+				review = a.reviewToken(v.plan, suggestion)
+				if review == "" {
+					return ErrStorage
+				}
+			}
+			v.Candidates = append(v.Candidates, DictionaryCandidate{Review: review, IMECandidate: item, Ref: ref, Item: i + 1, Batch: batch.ID, Mode: r.Mode, Against: prior.Version})
 		}
 	}
 	return nil

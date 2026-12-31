@@ -62,6 +62,8 @@ type DictionaryEntry struct {
 
 // DictionaryCandidate 只显示原批的事实，不从当前重码推断用户当时的理由。
 type DictionaryCandidate struct {
+	// Review 仅用于明确处理当前建议，不能加入手填草稿或直接保存。
+	Review string `json:"review,omitzero"`
 	// IMECandidate 与词表页采用同一状态和校验结果，不带草稿票。
 	IMECandidate
 	// Ref 绑定原批、顺序、决定修订和当前读权。
@@ -78,6 +80,8 @@ type DictionaryCandidate struct {
 
 // DictionaryView 在当前读权范围内返回本机事实，不含修改、保存或导出许可。
 type DictionaryView struct {
+	// Change 只为首次核对回显本句提出的值。重读时只剩动作和类型。
+	Change chat.Change `json:"change,omitzero"`
 	// Head 是读取时的权限依据。
 	Head policy.Head `json:"head"`
 	// Session 是本次查询的会话号。
@@ -118,6 +122,7 @@ type DictionaryView struct {
 }
 
 type dictionaryPlan struct {
+	redacted                           bool
 	session, intake, read, focus, hint string
 	op                                 chat.Operation
 }
@@ -213,6 +218,9 @@ func (a *App) checkedHint(ctx context.Context, p dictionaryPlan, job string) (ch
 	if err != nil {
 		return chat.Operation{}, ErrInvalid
 	}
+	if h.Action == "code" {
+		return chat.Operation{Action: "focus", Change: chat.Change{Action: "code", Kind: "phrase", Code: h.Value}}, nil
+	}
 	if h.Action == "find" || h.Action == "summary" {
 		return chat.Operation{Action: h.Action, Term: h.Value}, nil
 	}
@@ -260,6 +268,9 @@ func (a *App) inspectDictionary(ctx context.Context, p dictionaryPlan, proof *im
 		}
 		if from.Term != "" {
 			from.Term = a.queryTerm(p, from.Term)
+		}
+		if p.redacted {
+			from.Change.Text, from.Change.Code = "", ""
 		}
 		if op != from {
 			return DictionaryView{}, ErrConflict

@@ -12,6 +12,10 @@ import (
 
 // 即使页面已持有结果，仍须持续复核来源。凭据不带原句、词面、短码或结果明文。
 type dictionaryCheck struct {
+	// Verb 与 Kind 约束本机后续可提出的修改种类，不保留用户输入的新值。
+	Verb string `json:"verb"`
+	// Kind 是明确指定的词条类型。
+	Kind string `json:"kind"`
 	// Hint 只记录需再次核实的意图任务。
 	Hint string `json:"hint"`
 	// Intake 受本次临时许可、进程和到期时间约束。
@@ -43,12 +47,15 @@ func (a *App) dictionaryWithProof(ctx context.Context, p dictionaryPlan, proof *
 	if err != nil {
 		return DictionaryView{}, err
 	}
-	c := dictionaryCheck{Hint: p.hint, Intake: p.intake, Read: p.read, Action: p.op.Action, Match: p.op.Term, From: p.op.From, To: p.op.To, Focus: p.focus, Result: a.dictionaryRef(p, IMERef{}, v)}
+	c := dictionaryCheck{Verb: p.op.Change.Action, Kind: p.op.Change.Kind, Hint: p.hint, Intake: p.intake, Read: p.read, Action: p.op.Action, Match: p.op.Term, From: p.op.From, To: p.op.To, Focus: p.focus, Result: a.dictionaryRef(p, IMERef{}, v)}
 	raw, err := json.Marshal(c)
 	if err != nil || c.Result == "" {
 		return DictionaryView{}, ErrStorage
 	}
 	v.Check = a.dictionaryRef(p, IMERef{}, c) + "." + base64.RawURLEncoding.EncodeToString(raw)
+	if v.Status == "ok" || v.Status == "absent" {
+		v.Change = p.op.Change
+	}
 	return v, nil
 }
 
@@ -65,7 +72,7 @@ func (a *App) ReadDictionary(ctx context.Context, session, check string) (Dictio
 	if err != nil || json.Unmarshal(raw, &c, json.RejectUnknownMembers(true)) != nil {
 		return DictionaryView{}, ErrInvalid
 	}
-	p := dictionaryPlan{session: session, hint: c.Hint, read: c.Read, intake: c.Intake, focus: c.Focus, op: chat.Operation{Action: c.Action, Term: c.Match, From: c.From, To: c.To}}
+	p := dictionaryPlan{redacted: true, session: session, hint: c.Hint, read: c.Read, intake: c.Intake, focus: c.Focus, op: chat.Operation{Change: chat.Change{Action: c.Verb, Kind: c.Kind}, Action: c.Action, Term: c.Match, From: c.From, To: c.To}}
 	if !hmac.Equal([]byte(sig), []byte(a.dictionaryRef(p, IMERef{}, c))) {
 		return DictionaryView{}, ErrDenied
 	}
