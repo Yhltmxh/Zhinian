@@ -66,7 +66,7 @@ func demoWordServer(t *testing.T, base string) (*Server, string) {
 }
 
 // 在隔离演示实例中改第二条短码。只有按权保存成功才会在写回执前通知父进程。
-func saveBeforeWordKill(t *testing.T) {
+func saveBeforeWordKill(t *testing.T, offline bool) {
 	base, err := os.Getwd()
 	if err != nil || !strings.HasPrefix(filepath.Base(base), "ime-1a-interrupt-") {
 		t.Fatal("未使用临时工作区")
@@ -87,6 +87,14 @@ func saveBeforeWordKill(t *testing.T) {
 	archiveAPI(t, s, token, "permissions/directory", app.DirectoryCommand{Decision: basis(t, s, token, "1"), Kind: "vault", ID: places.Vault.ID}, 200, &grant)
 	material := wordSelection(t, s, token, app.IMENoteList{ID: places.Vault.ID, Read: grant.ID})
 	q := app.IMECandidateQuery{IMEInput: app.IMEInput{Mode: "sample", Selection: material}, Against: first}
+	if offline {
+		cmd := offlineRequest(t, s, token, material)
+		var j app.ModelJob
+		archiveAPI(t, s, token, "ime/model-jobs", cmd, 202, &j)
+		startOfflineWorker(t, s)
+		waitOffline(t, s, j.ID)
+		q.Mode, q.Task = "offline", j.ID
+	}
 	v := authorizeResult(t, s, token, q, "78")
 	if len(v.Items) != 2 || v.Items[1].Ticket != "" || v.Items[1].Original != "znpg" {
 		t.Fatal("未先拦截重码")
@@ -132,7 +140,7 @@ func stopWordChild(t *testing.T, base, cache string) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancel()
-	// 两个顶层用例各自从本用例进入子进程，不能由一个场景替另一个触发就绪信号。
+	// 各个顶层用例只从本用例进入子进程，不能由一个场景替另一个触发就绪信号。
 	cmd := exec.CommandContext(ctx, exe, "-test.run=^"+t.Name()+"$")
 	cmd.Dir = base
 	cmd.Env = []string{"ZHINIAN_WORD_STOP=1"}
@@ -172,9 +180,13 @@ func stopWordChild(t *testing.T, base, cache string) {
 	}
 }
 
-func TestIMEWordHardStop(t *testing.T) {
+func TestIMEWordHardStop(t *testing.T) { verifyWordStop(t, false) }
+
+func TestOfflineWordHardStop(t *testing.T) { verifyWordStop(t, true) }
+
+func verifyWordStop(t *testing.T, offline bool) {
 	if os.Getenv("ZHINIAN_WORD_STOP") == "1" {
-		saveBeforeWordKill(t)
+		saveBeforeWordKill(t, offline)
 		return
 	}
 	base, err := os.MkdirTemp(t.TempDir(), "ime-1a-interrupt-")
@@ -215,6 +227,17 @@ func TestIMEWordHardStop(t *testing.T) {
 	archiveAPI(t, s, token, "ime/candidates", app.IMECandidateQuery{IMEInput: r.Input, Against: ref}, 200, &review)
 	if review.Revision != 1 || len(review.Items) != 2 || review.Items[1].State != "adopted" || review.Items[1].Version != 2 || review.Items[1].Ticket != "" || review.Items[0].State != "pending" {
 		t.Fatal("丢失回执后未恢复唯一采用决定")
+	}
+	if offline {
+		if r.Input.Mode != "offline" || r.Input.Task == "" {
+			t.Fatal("重启丢失离线签收号")
+		}
+		waitOffline(t, s, r.Input.Task)
+		var panel app.ModelJobs
+		archiveAPI(t, s, token, "ime/model-jobs", nil, 200, &panel)
+		if panel.Usage.All.Total.Known != "150" || panel.Usage.All.Count != 1 {
+			t.Fatal("恢复改码后重复调用")
+		}
 	}
 	if files, err := os.ReadDir(filepath.Join(base, "output")); err != nil || len(files) > 0 {
 		t.Fatal("保存误触发导出")

@@ -189,12 +189,12 @@ func (a *App) ListModelJobs(ctx context.Context) (ModelJobs, error) {
 	if a.stopped {
 		return ModelJobs{}, ErrStopped
 	}
-	if !a.imeDemo {
-		return ModelJobs{}, nil
-	}
 	h, err := a.policy.Head()
 	if err != nil {
 		return ModelJobs{}, permissionError(err)
+	}
+	if !a.imeDemo {
+		return ModelJobs{Head: h}, nil
 	}
 	list, err := a.modelRecords(ctx)
 	if err != nil {
