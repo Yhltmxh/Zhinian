@@ -5,11 +5,13 @@ import (
 	"encoding/hex"
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/Yhltmxh/Zhinian/internal/chat"
+	"github.com/Yhltmxh/Zhinian/internal/ime"
 )
 
 func editDecision(t *testing.T, a *App) Decision {
@@ -131,6 +133,54 @@ func TestDictionaryWorkContinuesHeldIntoTwoVersions(t *testing.T) {
 	if j, e := a.ListChatJobs(ctx); e != nil || j.Overall.Count != 0 || len(j.Jobs) > 0 {
 		t.Fatal("调用了模型", e)
 	}
+	got := exportDictionaryTrial(t, a, fourth, f.target)
+	if got != handDictionaryTrial(t) || !strings.HasSuffix(got[0], "...\n重庆银行\tchong qing yin hang\t100\n") || !strings.HasSuffix(got[1], "\n知年评估\tznpg\t1\nPostgreSQL\tpgdb\t1\n") {
+		t.Fatal("第 4 版两份成品必须与相同行序的手填词表逐字节相同")
+	}
+	if raw, e := os.ReadFile(f.file); e != nil || string(raw) != dictionaryNote {
+		t.Fatal("合成笔记被改动")
+	}
+	t.Logf("第 4 版个人词 %d 字节、快捷短语 %d 字节，与独立手填样本一致", len(got[0]), len(got[1]))
+}
+
+// 另起全新的资料根，手填相同的四版。原件、行号和待办不同不应影响成品。
+func handDictionaryTrial(t *testing.T) [2]string {
+	t.Helper()
+	a, _, target := exportFixture(t)
+	rows := []ime.Row{{ID: strings.Repeat("8", 32), Kind: "phrase", Text: "知年评估", Code: "znpg", Selected: true}}
+	var ref IMERef
+	for version := uint64(1); version <= 4; version++ {
+		switch version {
+		case 2:
+			rows = append(rows, ime.Row{ID: strings.Repeat("6", 32), Kind: "word", Text: "重庆银行", Code: "chong qing yin hang", Selected: true})
+		case 3:
+			rows = append(rows, ime.Row{ID: strings.Repeat("7", 32), Kind: "phrase", Text: "PostgreSQL", Code: "pgsql", Selected: true})
+		case 4:
+			rows[2].Code = "pgdb"
+		}
+		saveRows(t, a, ref, rows)
+		ref = allowVersion(t, a, version)
+	}
+	return exportDictionaryTrial(t, a, ref, target)
+}
+
+func exportDictionaryTrial(t *testing.T, a *App, ref IMERef, target string) [2]string {
+	t.Helper()
+	_, cmd := exportOffer(t, a, exportQuery(t, a, ref, "first", ""))
+	expectEmptyIME(t, target)
+	dir := filepath.Join(target, finishExport(t, a, cmd).ID)
+	if list, e := os.ReadDir(dir); e != nil || len(list) != 2 {
+		t.Fatal("独立目录内应只有两份词表")
+	}
+	var files [2]string
+	for i, name := range []string{"zhinian.dict.yaml", "zhinian_phrase.txt"} {
+		raw, e := os.ReadFile(filepath.Join(dir, name))
+		if e != nil {
+			t.Fatal("缺少成品")
+		}
+		files[i] = string(raw)
+	}
+	return files
 }
 
 func correctEdit(t *testing.T, a *App, ref EditRef, text, code string) EditRef {
@@ -554,4 +604,51 @@ func TestDictionaryEditIntentRequiresExplicitFocus(t *testing.T) {
 	if err != nil || len(jobs.Jobs) != 1 || jobs.Overall.Count != 1 {
 		t.Fatal("本机更新额外调用了模型", err)
 	}
+}
+
+func TestDictionaryEditParallelReceiptAndStaleBase(t *testing.T) {
+	f := noteFixture(t)
+	a, ctx := f.a, t.Context()
+	session := dictionaryChat(t, a)
+	obsolete := startEdit(t, a, askDictionary(t, a, session, "新增快捷短语 旧待办 短码 jdb"), "")
+	old := editView(t, a, obsolete)
+	next := startEdit(t, a, askDictionary(t, a, session, "新增快捷短语 合成演示 短码 hcys"), "")
+	save := editSave(t, a, editView(t, a, next))
+	var wg sync.WaitGroup
+	var receipts [2]IMESaved
+	ready := make(chan struct{})
+	for i := range receipts {
+		wg.Go(func() {
+			<-ready
+			var err error
+			receipts[i], err = a.SaveIME(ctx, save)
+			if err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	close(ready)
+	wg.Wait()
+	if receipts[0] != receipts[1] || receipts[0].Version != 2 {
+		t.Fatal("同一命令必须查回同一回执")
+	}
+	if current := editView(t, a, obsolete); current.State != "stale" || current.After != nil || current.Check != "" {
+		t.Fatal("其他操作另存新版后，不能继续显示旧差异")
+	}
+	if _, e := a.PrepareDictionaryEdit(ctx, EditPrepare{Decision: editDecision(t, a), EditRef: obsolete, Check: old.Check}); e == nil {
+		t.Fatal("旧修订被接受")
+	}
+	cancel := EditCommand{Decision: editDecision(t, a), EditRef: obsolete, Change: chat.Change{Action: "cancel"}}
+	r, e := a.ChangeDictionary(ctx, cancel)
+	if e != nil || editView(t, a, r).State != "cancelled" {
+		t.Fatal("不能清理失效的待办", e)
+	}
+	if h, e := a.ListIME(ctx); e != nil || h.Revision != 2 {
+		t.Fatal("并发操作写入多版", e)
+	}
+	v := openVersion(t, a, allowVersion(t, a, 2))
+	if len(v.Rows) != 2 || v.Rows[1].Code != "hcys" {
+		t.Fatal("保存夹带了其他待办")
+	}
+	expectEmptyIME(t, f.target)
 }
