@@ -65,13 +65,13 @@ func TestModelApprovalHardStop(t *testing.T) {
 	s, token := demoWordServer(t, base)
 	var v app.ModelPreview
 	archiveAPI(t, s, token, "ime/model-preview", c.Selection, 200, &v)
-	if v.Approved == "" || v.Scope != c.Scope || v.Head.Revision != c.ExpectedRevision+1 || v.Ticket.Seal == c.Ticket.Seal {
+	if v.Recorded == "" || v.Approved != "" || v.Scope != c.Scope || v.Head.Revision != c.ExpectedRevision+1 || v.Ticket.Seal == c.Ticket.Seal {
 		t.Fatal("重启后未能重新核对唯一决定")
 	}
 	var ack policy.Receipt
 	for range 2 {
 		archiveAPI(t, s, token, "ime/model-approve", c, 200, &ack)
-		if ack.ID != v.Approved || ack.Current != v.Head.Revision || ack.Revoked {
+		if ack.ID != v.Recorded || ack.Current != v.Head.Revision || ack.Revoked {
 			t.Fatal("重交原决定产生了额外变更")
 		}
 	}

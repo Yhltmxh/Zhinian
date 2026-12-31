@@ -28,12 +28,9 @@ func (a *App) ApproveModel(ctx context.Context, c ModelApproval) (policy.Receipt
 		return policy.Receipt{}, ErrInvalid
 	}
 	var receipt policy.Receipt
-	err := a.withModelPlan(ctx, c.Selection, func(v ModelPreview, plan policy.WordPlan) error {
-		if c.Scope != v.Scope {
-			return ErrConflict
-		}
+	err := a.withModelPlan(ctx, c.Selection, func(_ ModelPreview, plan policy.WordPlan) error {
 		// 策略先查原键，在同一把锁内对新决定验原修订与原预览，不在此处补填最新值。
-		r, _, err := a.policy.ApproveWords(ctx, c.command(policy.Simulate), plan, c.Ticket)
+		r, _, err := a.policy.ApproveWords(ctx, c.command(policy.Simulate), plan, c.Scope, c.Ticket)
 		if err != nil {
 			return permissionError(err)
 		}

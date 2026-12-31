@@ -37,6 +37,7 @@ type simulationScope struct {
 }
 
 type simulationDecision struct {
+	scope  string
 	plan   WordPlan
 	ticket PreviewSeal
 }
@@ -64,26 +65,27 @@ func (c LocalCommand) validSimulation() bool {
 }
 
 // 每次核对只用策略自己的身份和从原件重建的范围，不能接受页面重算的摘要。
-func (p *Policy) sealPreview(h Head, plan WordPlan, expires int64) string {
+func (p *Policy) sealPreview(h Head, scope string, expires int64) string {
 	mac := hmac.New(sha256.New, []byte(p.simulationKey))
-	raw := strings.Join([]string{"dictionary-preview-v1", h.Identity, strconv.FormatUint(h.Revision, 10), plan.Digest(), strconv.FormatInt(expires, 10)}, "\x00")
+	raw := strings.Join([]string{"dictionary-preview-v1", h.Identity, strconv.FormatUint(h.Revision, 10), scope, strconv.FormatInt(expires, 10)}, "\x00")
 	mac.Write([]byte(raw))
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
 // 本机截止时间以秒计。这里只保护本进程已观察到的到期事实，不将预览写到磁盘。
 func (p *Policy) observeSimulation(now time.Time) bool {
-	if now.Unix() < p.simulationSecond {
+	now = now.UTC()
+	if now.Before(p.simulationTime) {
 		return false
 	}
-	p.simulationSecond = now.Unix()
+	p.simulationTime = now
 	return true
 }
 
 // 只允许在策略锁内调用。时间、授权、原件和模板须同时有效。
 func (p *Policy) checkPreview(status Status, plan WordPlan, ticket PreviewSeal, now time.Time) error {
 	if !p.observeSimulation(now) || ticket.Expires <= now.Unix() || ticket.Expires > now.Unix()+previewSeconds ||
-		!hmac.Equal([]byte(ticket.Seal), []byte(p.sealPreview(status.Head, plan, ticket.Expires))) {
+		!hmac.Equal([]byte(ticket.Seal), []byte(p.sealPreview(status.Head, plan.Digest(), ticket.Expires))) {
 		return ErrConflict
 	}
 	if !plan.Valid(status) {
@@ -112,7 +114,7 @@ func (p *Policy) PreviewWords(ctx context.Context, h Head, plan WordPlan, previo
 	var ticket PreviewSeal
 	if previous == nil {
 		ticket.Expires = now.Unix() + previewSeconds
-		ticket.Seal = p.sealPreview(h, plan, ticket.Expires)
+		ticket.Seal = p.sealPreview(h, plan.Digest(), ticket.Expires)
 	} else {
 		ticket = *previous
 	}
@@ -132,12 +134,28 @@ func (p *Policy) PreviewWords(ctx context.Context, h Head, plan WordPlan, previo
 
 // ApproveWords 只按原预览和重新取得的依据保存模拟决定。先核对同键回执，
 // 新决定必须复核原签名、许可、原件和期限。重启只能查回已落盘的原决定。
-func (p *Policy) ApproveWords(ctx context.Context, c LocalCommand, plan WordPlan, ticket PreviewSeal) (Receipt, bool, error) {
+func (p *Policy) ApproveWords(ctx context.Context, c LocalCommand, plan WordPlan, scope string, ticket PreviewSeal) (Receipt, bool, error) {
 	if c.Action != Simulate || c.Simulation != nil || c.Source != "" || c.Collection != "" || len(c.Records) != 0 || !versionPattern.MatchString(ticket.Seal) {
 		return Receipt{}, false, ErrDenied
 	}
 	c.Source, c.Collection = "ime-model", "dictionary"
 	c.Records = plan.records()
 	c.Simulation = &simulationScope{Template: plan.template, Recipient: plan.recipient, Expires: ticket.Expires, Ticket: sum([]byte(ticket.Seal))}
-	return p.decide(ctx, c, &simulationDecision{plan: plan, ticket: ticket})
+	return p.decide(ctx, c, &simulationDecision{scope: scope, plan: plan, ticket: ticket})
 }
+
+// 同一请求只核对当时的范围与提交参数，不用新配置或新模板替换旧回执。
+// c.Records 仍来自刚固定的笔记，换字段、用途或版本都不会得到相同命令摘要。
+func (s simulationDecision) sameReceipt(c LocalCommand, e entry) bool {
+	old := e.Command.Simulation
+	if old == nil || s.scope != wordScope(old.Template, old.Recipient, e.Command.Records) {
+		return false
+	}
+	copyScope := *c.Simulation
+	copyScope.Recipient, copyScope.Template = old.Recipient, old.Template
+	c.Simulation = &copyScope
+	return c.hash() == e.Hash
+}
+
+// RecordedSimulation 只向相同范围提供最近未撤销的决定号。过期和重启后仅供查账。
+func (s Status) RecordedSimulation(scope string) string { return s.simulated[scope].ID }

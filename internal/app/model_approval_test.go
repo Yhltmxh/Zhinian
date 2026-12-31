@@ -264,11 +264,57 @@ func TestModelApprovalRestartReceipt(t *testing.T) {
 		t.Fatal("重启后不能复核原回执", err)
 	}
 	v, err := a.PreviewModel(ctx, c.Selection)
-	if err != nil || v.Approved != saved.ID {
+	if err != nil || v.Recorded != saved.ID || v.Approved != "" {
 		t.Fatal("重启后未确认原模拟决定", err)
+	}
+	if state, err := a.Permissions(); err != nil || state.Head.Revision != saved.Current {
+		t.Fatal("记录回执时不能额外生成决定")
 	}
 	revokeIME(t, a, saved.ID)
 	if r, err := a.ApproveModel(ctx, c); err != nil || !r.Revoked || r.Current != saved.Current+1 {
 		t.Fatal("重启后撤销失效", err)
+	}
+}
+
+func TestApprovalReceiptAfterSettingsChange(t *testing.T) {
+	f, q, v := setupModelPreview(t)
+	a, ctx := f.a, t.Context()
+	c := modelDecision(t, a, q, v)
+	approved, err := a.ApproveModel(ctx, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	change := modelChange()
+	change.ExpectedRevision, change.RequestKey = 1, secondKey
+	change.Profiles.Global.OutputTokens++
+	if _, err := a.SetModelSettings(ctx, change); err != nil {
+		t.Fatal(err)
+	}
+	current, err := a.PreviewModel(ctx, q)
+	if err != nil || current.Approved != "" || current.Scope == v.Scope {
+		t.Fatal("改选项后继承旧批准", err)
+	}
+	if got, err := a.ApproveModel(ctx, c); err != nil || got != approved {
+		t.Fatal("仅改设置导致原键无法核账", err)
+	}
+	bad := c
+	bad.Scope = current.Scope
+	if _, err := a.ApproveModel(ctx, bad); !errors.Is(err, ErrConflict) {
+		t.Fatal("换范围仍可查回", err)
+	}
+	bad = c
+	bad.Selection.Fields = bad.Selection.Fields[:1]
+	if _, err := a.ApproveModel(ctx, bad); !errors.Is(err, ErrConflict) {
+		t.Fatal("换选择仍可查回", err)
+	}
+	if _, err := a.Revoke(ctx, RevokeCommand{Decision: imeDecision(t, a), Grant: approved.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := a.ApproveModel(ctx, c); err != nil || !r.Revoked || r.Current != approved.Current+1 {
+		t.Fatal("查询撤销状态失败", err)
+	}
+	revokeIME(t, a, q.Fields[0].Grant)
+	if _, err := a.ApproveModel(ctx, c); err == nil {
+		t.Fatal("已无材料用途仍提供回执")
 	}
 }

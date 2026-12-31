@@ -35,8 +35,8 @@ type Policy struct {
 	initial string
 	// 只签本进程展示过的模拟预览，重启失效。不得和策略身份或服务凭据混用。
 	simulationKey string
-	// 在提交锁内记录本进程见过的最新秒。回拨期间暂停模拟决定，不能延长已过期的记录。
-	simulationSecond int64
+	// 在提交锁内记录本进程见过的最新时间。回拨期间暂停模拟决定，不能延长已过期的记录。
+	simulationTime time.Time
 	// 只有本进程新批准的词表导出能开工一次，重启或终结后只保留核账依据。
 	activeExport  string
 	exportStarted bool
@@ -475,7 +475,15 @@ func (p *Policy) decide(ctx context.Context, c LocalCommand, simulation *simulat
 		if e.Command.RequestKey != c.RequestKey {
 			continue
 		}
-		if e.Hash != hash {
+		if simulation != nil {
+			// 原键只核账。模型配置可能已变，按原记录重算命令，仍须核实当下原件与用途。
+			if !simulation.sameReceipt(c, e) {
+				return Receipt{}, false, ErrConflict
+			}
+			if !simulation.plan.Valid(p.status(d)) {
+				return Receipt{}, false, ErrDenied
+			}
+		} else if e.Hash != hash {
 			return Receipt{}, false, ErrConflict
 		}
 		return Receipt{ID: id, Revision: uint64(i) + 1, Current: rev, Revoked: d.revoked(id)}, false, nil
@@ -533,15 +541,21 @@ func (p *Policy) decide(ctx context.Context, c LocalCommand, simulation *simulat
 		id = d.grantID(c.RequestKey)
 	}
 	if simulation != nil {
+		if simulation.scope != simulation.plan.Digest() {
+			return Receipt{}, false, ErrConflict
+		}
 		status := p.status(d)
 		if err := p.checkPreview(status, simulation.plan, simulation.ticket, p.now()); err != nil {
 			return Receipt{}, false, err
 		}
-		if status.simulated[simulation.plan.Digest()].ID != "" {
+		if status.simulated[simulation.scope].Expires != 0 {
 			return Receipt{}, false, ErrConflict
 		}
 	}
 	now := p.now()
+	if simulation != nil && (!p.observeSimulation(now) || !c.Simulation.validAt(now)) {
+		return Receipt{}, false, ErrConflict
+	}
 	d.Entries = append(d.Entries, entry{Command: c, Hash: hash, Time: now.UTC()})
 	b, err := json.Marshal(d)
 	if err != nil {
@@ -557,7 +571,7 @@ func (p *Policy) decide(ctx context.Context, c LocalCommand, simulation *simulat
 	// 编码大快照也可能跨过期限。最后一次核实须早于中止其他在途操作。
 	if simulation != nil {
 		checked := p.now()
-		if !p.observeSimulation(checked) || !c.Simulation.validAt(now) || !c.Simulation.validAt(checked) {
+		if !p.observeSimulation(checked) || !c.Simulation.validAt(checked) {
 			return Receipt{}, false, ErrConflict
 		}
 		if !simulation.plan.note.current() {

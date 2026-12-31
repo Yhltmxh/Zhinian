@@ -78,11 +78,11 @@ func TestWordApprovalSeparateAndIdempotent(t *testing.T) {
 	p, plan, c := simulationFixture(t)
 	ctx := t.Context()
 	ticket := issuePreview(t, p, plan, "")
-	once, fresh, err := p.ApproveWords(ctx, c, plan, ticket)
+	once, fresh, err := p.ApproveWords(ctx, c, plan, plan.Digest(), ticket)
 	if err != nil || !fresh || once.Revision != 3 || once.Current != 3 || once.Revoked {
 		t.Fatal("未记录模拟决定", err)
 	}
-	if r, fresh, err := p.ApproveWords(ctx, c, plan, ticket); err != nil || fresh || r != once {
+	if r, fresh, err := p.ApproveWords(ctx, c, plan, plan.Digest(), ticket); err != nil || fresh || r != once {
 		t.Fatal("重交重复生效", err)
 	}
 	state, err := p.Status()
@@ -115,11 +115,11 @@ func TestWordApprovalSeparateAndIdempotent(t *testing.T) {
 	}
 	changed := ticket
 	changed.Expires++
-	if _, _, err := p.ApproveWords(ctx, c, plan, changed); !errors.Is(err, ErrConflict) {
+	if _, _, err := p.ApproveWords(ctx, c, plan, plan.Digest(), changed); !errors.Is(err, ErrConflict) {
 		t.Fatal("同键改变期限", err)
 	}
 	revoked := approve(t, p, LocalCommand{Action: Revoke, Grant: once.ID, ExpectedRevision: 3, RequestKey: strings.Repeat("4", 32)})
-	if r, fresh, err := p.ApproveWords(ctx, c, plan, ticket); err != nil || fresh || !r.Revoked || r.Current != 4 {
+	if r, fresh, err := p.ApproveWords(ctx, c, plan, plan.Digest(), ticket); err != nil || fresh || !r.Revoked || r.Current != 4 {
 		t.Fatal("重交恢复了撤销的决定", err)
 	}
 	issuePreview(t, p, plan, "")
@@ -143,16 +143,16 @@ func TestWordPreviewExpiryAndReplay(t *testing.T) {
 	if _, _, err := p.PreviewWords(ctx, h, plan, &ticket); err == nil {
 		t.Fatal("过期预览仍能交付")
 	}
-	if _, fresh, err := p.ApproveWords(ctx, c, plan, ticket); err == nil || fresh {
+	if _, fresh, err := p.ApproveWords(ctx, c, plan, plan.Digest(), ticket); err == nil || fresh {
 		t.Fatal("过期后批准")
 	}
 	ticket = issuePreview(t, p, plan, "")
-	once, fresh, err := p.ApproveWords(ctx, c, plan, ticket)
+	once, fresh, err := p.ApproveWords(ctx, c, plan, plan.Digest(), ticket)
 	if err != nil || !fresh {
 		t.Fatal(err)
 	}
 	now = time.Unix(ticket.Expires, 0)
-	if r, fresh, err := p.ApproveWords(ctx, c, plan, ticket); err != nil || fresh || r != once {
+	if r, fresh, err := p.ApproveWords(ctx, c, plan, plan.Digest(), ticket); err != nil || fresh || r != once {
 		t.Fatal("过期后未按原决定核账", err)
 	}
 	issuePreview(t, p, plan, "")
@@ -177,16 +177,16 @@ func TestWordPreviewNoRebinding(t *testing.T) {
 	} {
 		altered, cmd, stamp := plan, c, ticket
 		change(&altered, &cmd, &stamp)
-		if _, fresh, err := p.ApproveWords(ctx, cmd, altered, stamp); err == nil || fresh {
+		if _, fresh, err := p.ApproveWords(ctx, cmd, altered, altered.Digest(), stamp); err == nil || fresh {
 			t.Fatal("接受了旧预览或替换的依据")
 		}
 	}
-	if _, _, err := New(p.data).ApproveWords(ctx, c, plan, ticket); err == nil {
+	if _, _, err := New(p.data).ApproveWords(ctx, c, plan, plan.Digest(), ticket); err == nil {
 		t.Fatal("重启后继续签发旧预览")
 	}
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
-	if _, _, err := p.ApproveWords(cancelled, c, plan, ticket); !errors.Is(err, context.Canceled) {
+	if _, _, err := p.ApproveWords(cancelled, c, plan, plan.Digest(), ticket); !errors.Is(err, context.Canceled) {
 		t.Fatal("取消后仍签发", err)
 	}
 	if h, err := p.Head(); err != nil || h.Revision != 2 {
@@ -195,7 +195,7 @@ func TestWordPreviewNoRebinding(t *testing.T) {
 	if err := plan.note.pin.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := p.ApproveWords(ctx, c, plan, ticket); err == nil {
+	if _, _, err := p.ApproveWords(ctx, c, plan, plan.Digest(), ticket); err == nil {
 		t.Fatal("未持有原件仍批准")
 	}
 }
@@ -246,7 +246,7 @@ func TestWordScopeHoldsActualPinnedVersion(t *testing.T) {
 				if next.Digest() == plan.Digest() {
 					t.Error("实际固定的文件或整份版本未入范围")
 				}
-				if _, fresh, err := p.ApproveWords(ctx, c, next, ticket); err == nil || fresh {
+				if _, fresh, err := p.ApproveWords(ctx, c, next, next.Digest(), ticket); err == nil || fresh {
 					t.Error("更换固定原件后仍沿用旧预览")
 				}
 				return
@@ -263,7 +263,7 @@ func TestWordExpirationBoundary(t *testing.T) {
 			ctx := t.Context()
 			ticket := issuePreview(t, p, plan, "")
 			if mode == "match" || mode == "record" {
-				if _, fresh, err := p.ApproveWords(ctx, c, plan, ticket); err != nil || !fresh {
+				if _, fresh, err := p.ApproveWords(ctx, c, plan, plan.Digest(), ticket); err != nil || !fresh {
 					t.Fatal(err)
 				}
 			}
@@ -282,7 +282,7 @@ func TestWordExpirationBoundary(t *testing.T) {
 			}
 			switch mode {
 			case "approve":
-				if _, fresh, err := p.ApproveWords(ctx, c, plan, ticket); err == nil || fresh {
+				if _, fresh, err := p.ApproveWords(ctx, c, plan, plan.Digest(), ticket); err == nil || fresh {
 					t.Fatal("最后核对已到期仍批准")
 				}
 			case "match":
@@ -294,7 +294,7 @@ func TestWordExpirationBoundary(t *testing.T) {
 					t.Fatal("到期仍可交付")
 				}
 				p.now = func() time.Time { return cutoff.Add(-time.Second) }
-				if _, fresh, err := p.ApproveWords(ctx, c, plan, ticket); err == nil || fresh {
+				if _, fresh, err := p.ApproveWords(ctx, c, plan, plan.Digest(), ticket); err == nil || fresh {
 					t.Fatal("回拨时钟复活已过期的预览")
 				}
 			case "record":
@@ -305,6 +305,60 @@ func TestWordExpirationBoundary(t *testing.T) {
 				if s, err := p.Status(); err != nil || len(s.Grants) != 2 {
 					t.Fatal("回拨时钟复活已过期的记录")
 				}
+			}
+		})
+	}
+}
+
+func TestSimulationObservedTime(t *testing.T) {
+	for _, mode := range []string{"restart", "commit", "same-second"} {
+		t.Run(mode, func(t *testing.T) {
+			p, plan, c := simulationFixture(t)
+			ctx := t.Context()
+			now := time.Unix(time.Now().Unix()+1, 800000000)
+			p.now = func() time.Time { return now }
+			ticket := issuePreview(t, p, plan, "")
+			cutoff := time.Unix(ticket.Expires, 0)
+			if mode == "commit" {
+				calls := 0
+				p.now = func() time.Time {
+					calls++
+					if calls == 3 {
+						return cutoff
+					}
+					return cutoff.Add(-time.Second)
+				}
+				for range 2 {
+					if _, fresh, err := p.ApproveWords(ctx, c, plan, plan.Digest(), ticket); err == nil || fresh {
+						t.Fatal("提交时已到期的预览在回拨后被批准")
+					}
+				}
+				return
+			}
+			r, _, err := p.ApproveWords(ctx, c, plan, plan.Digest(), ticket)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if mode == "same-second" {
+				now = now.Add(-600 * time.Millisecond)
+				h, _ := p.Head()
+				if _, _, err := p.PreviewWords(ctx, h, plan, nil); err == nil {
+					t.Fatal("同秒回拨期间仍允许新批准")
+				}
+				return
+			}
+			now = cutoff
+			if s, err := p.Status(); err != nil || len(s.Grants) != 2 {
+				t.Fatal("未观测到到期")
+			}
+			reopened := New(p.data)
+			reopened.now = func() time.Time { return cutoff.Add(-time.Second) }
+			if s, err := reopened.Status(); err != nil || len(s.Grants) != 2 {
+				t.Fatal("重启回拨后已到期批准再次生效")
+			}
+			issuePreview(t, reopened, plan, "")
+			if old, newDecision, err := reopened.ApproveWords(ctx, c, plan, plan.Digest(), ticket); err != nil || newDecision || old != r {
+				t.Fatal("丢失历史回执", err)
 			}
 		})
 	}

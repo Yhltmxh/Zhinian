@@ -125,8 +125,17 @@ func (p *Policy) status(d decisions) Status {
 			if _, seen := result.simulated[key]; seen {
 				continue
 			}
-			result.simulated[key] = Grant{}
-			if !simulationTime || revoked[id] || now.Before(e.Time) || now.Unix() >= c.Simulation.Expires {
+			if revoked[id] {
+				result.simulated[key] = Grant{}
+				continue
+			}
+			// 退出后台即结束模拟。新进程不掌握旧签名依据，历史编号不进可用许可清单。
+			result.simulated[key] = Grant{ID: id}
+			if !simulationTime || now.Before(e.Time) || now.Unix() >= c.Simulation.Expires {
+				continue
+			}
+			previous := Head{Identity: c.ExpectedIdentity, Revision: c.ExpectedRevision}
+			if sum([]byte(p.sealPreview(previous, key, c.Simulation.Expires))) != c.Simulation.Ticket {
 				continue
 			}
 			g := Grant{ID: id, Action: c.Action, Source: c.Source, Collection: c.Collection, Count: len(c.Records), Time: e.Time, Expires: c.Simulation.Expires}

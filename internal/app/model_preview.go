@@ -19,6 +19,8 @@ type ModelPreview struct {
 	Scope string `json:"scope"`
 	// Ticket 是本机短时核对凭据，不能用于调用服务。
 	Ticket policy.PreviewSeal `json:"ticket"`
+	// Recorded 只标明同范围曾有未撤销的决定，重启或到期后不能据此继续。
+	Recorded string `json:"recorded"`
 	// Approved 只返回仍与当前清单完全一致的模拟决定号，否则为空。
 	Approved string `json:"approved"`
 	// Simulation 必须为真，表示没有传输或用量产生。
@@ -118,6 +120,7 @@ func (a *App) withModelPlan(ctx context.Context, q IMEMaterials, apply func(Mode
 		return permissionError(err)
 	}
 	v.Scope = plan.Digest()
+	v.Recorded = status.RecordedSimulation(v.Scope)
 	v.head, v.scope = v.Head, v.Scope
 	if err := a.checkFields(ctx, s, status.Head, fields, true); err != nil {
 		return err
