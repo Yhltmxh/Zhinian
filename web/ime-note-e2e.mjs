@@ -65,11 +65,15 @@ async function instance(browser, executable, run, simulation = false) {
     },
   );
   const done = once(child, "exit");
-  const lines = createInterface({ input: child.stdout })[
-    Symbol.asyncIterator
-  ]();
+  const stdout = createInterface({ input: child.stdout });
+  const lines = stdout[Symbol.asyncIterator]();
   let stage = "启动",
     bad = false;
+  const markers =
+    /重庆|PostgreSQL|内部样本|正文标记|知年评估|chong qing|znpg|zncs/u;
+  stdout.on("line", (line) => {
+    if (markers.test(line)) bad = true;
+  });
   child.stderr.on("data", () => {
     bad = true;
   });
@@ -87,7 +91,7 @@ async function instance(browser, executable, run, simulation = false) {
       }
       calls.push(u.pathname);
       if (
-        /^\/api\/ime\/(notes|fields|allow-field|materials|candidates)$/u.test(
+        /^\/api\/ime\/(notes|fields|allow-field|materials|candidates|save-result|read-result|review|check-sources)$/u.test(
           u.pathname,
         ) &&
         /重庆|合成编号|PostgreSQL|内部样本/u.test(
@@ -104,16 +108,24 @@ async function instance(browser, executable, run, simulation = false) {
         return send.call(this, message);
       };
     });
+    let nextTicket = 0;
     async function pair(second = false) {
       const page = await context.newPage();
       page.setDefaultTimeout(7000);
+      page.on("console", (m) => {
+        if (markers.test(m.text())) bad = true;
+      });
       page.on("pageerror", () => {
         bad = true;
       });
       await page.goto(base);
       if (second) {
+        // 与正常客户端一样遵守同一后台的五秒配对间隔。
+        if (Date.now() < nextTicket)
+          await page.waitForTimeout(nextTicket - Date.now());
         await button(page, "获取新配对码").click();
         await page.getByText(/新配对码已显示/u).waitFor();
+        nextTicket = Date.now() + 5000;
       }
       const pin = /^配对码 ([A-Z2-7]{8})$/.exec(
         (await lines.next()).value,
@@ -128,19 +140,29 @@ async function instance(browser, executable, run, simulation = false) {
     const step = (name) => {
       stage = name;
     };
-    await run({ page: await pair(), pair, step, file, target, calls });
+    const result = await run({
+      page: await pair(),
+      pair,
+      step,
+      file,
+      target,
+      calls,
+    });
     stage = "隐私与隔离";
     for (const page of context.pages()) {
       assert.ok(
         await page.evaluate(
-          () =>
+          async () =>
             !window.badBroadcast &&
             !localStorage.length &&
-            !sessionStorage.length,
+            !sessionStorage.length &&
+            !(await indexedDB.databases()).length &&
+            !(await caches.keys()).length,
         ),
       );
     }
     assert.ok(!bad);
+    return result;
   } catch (e) {
     const line = /ime-note-e2e\.mjs:(\d+):/u.exec(e.stack ?? "")?.[1];
     console.error("笔记词条浏览器检查失败", stage, e.name, line ?? "");
@@ -450,8 +472,748 @@ async function simulatedCandidates({ page, step, calls, target, file }) {
   }
 }
 
+async function saveAndRead(page) {
+  const list = reviewList(page);
+  await button(list, "允许保存本批结果").press("Enter");
+  await button(list, "允许读取本批结果").waitFor();
+  assert.ok(!/重庆|PostgreSQL/u.test(await list.innerText()));
+  await button(list, "允许读取本批结果").press("Enter");
+  await button(list, "加入候选 1 到草稿").waitFor();
+  return list;
+}
+
+async function trialFiles(root, job) {
+  const path = join(root, job);
+  assert.deepEqual((await readdir(path)).sort(), [
+    "zhinian.dict.yaml",
+    "zhinian_phrase.txt",
+  ]);
+  return Promise.all(
+    ["zhinian.dict.yaml", "zhinian_phrase.txt"].map((name) =>
+      readFile(join(path, name)),
+    ),
+  );
+}
+
+async function signAndRead(page, target, n, last = "") {
+  await labeled(page, "历史版本").selectOption(String(n));
+  await button(page, (last ? "回退导出第 " : "导出第 ") + n + " 版").click();
+  await labeled(page, "部署基准").selectOption(last || "first");
+  await button(page, "预览本次导出").click();
+  const confirm = button(page, "确认导出第 " + n + " 版");
+  await confirm.waitFor();
+  if (last)
+    await page
+      .locator(".ime-export .ime-diff")
+      .getByText(/移除 1/u)
+      .waitFor();
+  assert.equal((await readdir(target)).length, last ? 1 : 0);
+  await confirm.click();
+  await page
+    .getByText("已导出，待手动部署", { exact: true })
+    .first()
+    .waitFor({ timeout: 12000 });
+  const jobs = await readdir(target);
+  assert.equal(jobs.length, last ? 2 : 1);
+  const job = jobs.find((id) => id !== last);
+  assert.ok(/^E[0-9a-f]{64}$/u.test(job));
+  const files = await trialFiles(target, job);
+  await button(page, "返回词表").click();
+  return { job, files };
+}
+
+// 三个路径均从空白根和相同第一版开始，只比较两份正式输出字节。
+async function edition({ page, step, target, calls, file }, mode) {
+  step(mode + " 路径建立首版");
+  await firstVersion(page);
+  if (mode === "手填") {
+    await labeled(page, "词语").fill("重庆银行");
+    await labeled(page, "拼音").fill(phonetics);
+    await labeled(page, "拼音").press("Enter");
+  } else {
+    await begin(page);
+    if (mode === "本地") {
+      const list = await localPick(page);
+      await labeled(list, "候选 1 拼音").fill(phonetics);
+      await button(list, "重新核对").click();
+      await list.getByText("未发现冲突").waitFor();
+    } else {
+      await button(page, "查看模拟建议").click();
+      await reviewList(page)
+        .getByText(/短码重复/u)
+        .waitFor();
+    }
+    step(mode + " 分开确认结果保存与阅读");
+    const list = await saveAndRead(page);
+    assert.equal(await labeled(list, "候选 1 拼音").inputValue(), phonetics);
+    assert.equal(await labeled(page, "第 2 行词语").count(), 0);
+    if (mode === "模拟") {
+      assert.ok(await button(list, "加入候选 2 到草稿").isDisabled());
+      await button(list, "暂缓候选 2").press("Enter");
+      await button(list, "恢复候选 2").waitFor();
+    }
+    step(mode + " 先加入再撤回，不落新版");
+    await button(list, "加入候选 1 到草稿").press("Enter");
+    await labeled(page, "第 2 行词语").waitFor();
+    await button(list, "撤回候选 1").click();
+    await labeled(page, "第 2 行词语").waitFor({ state: "detached" });
+    await button(list, "加入候选 1 到草稿").press("Enter");
+    await labeled(page, "第 2 行词语").waitFor();
+    await page
+      .locator(".ime-editor")
+      .getByText(/重庆银行接口联调/u)
+      .waitFor();
+  }
+  step(mode + " 核对保存前差异");
+  assert.equal(calls.filter((p) => p === "/api/ime/save").length, 1);
+  await button(page, "允许临时接收并预览").click();
+  await page
+    .locator(".ime-output .ime-diff")
+    .getByText(/新增 1.*修改 0.*移除 0.*未变 1/u)
+    .waitFor();
+  await button(page, "允许保存为第 2 版").click();
+  await page.getByText(/已保存第 2 版/u).waitFor();
+  assert.equal(calls.filter((p) => p === "/api/ime/save").length, 2);
+  assert.deepEqual(await readdir(target), []);
+  await button(page, "允许读取并打开第 2 版").click();
+  await labeled(page, "第 2 行词语").waitFor();
+  if (mode !== "手填") {
+    await page
+      .locator(".ime-editor")
+      .getByText(/重庆银行接口联调/u)
+      .waitFor();
+    if (mode === "模拟") {
+      await button(page, "查看模拟建议").click();
+      await reviewList(page)
+        .getByText(/已采用.*第 2 版/u)
+        .waitFor();
+      await button(reviewList(page), "恢复候选 2").waitFor();
+    }
+  }
+  step(mode + " 比较后先导出第二版，再独立回退");
+  await page.getByText("比较保存版", { exact: true }).click();
+  await button(page, "比较到第 2 版").click();
+  await page
+    .locator(".ime-compare .ime-diff")
+    .getByText(/新增 1.*未变 1/u)
+    .waitFor();
+  const two = await signAndRead(page, target, 2);
+  const one = await signAndRead(page, target, 1, two.job);
+  assert.ok(
+    two.files[0]
+      .toString()
+      .endsWith("...\n重庆银行\tchong qing yin hang\t100\n"),
+  );
+  assert.ok(two.files[1].toString().endsWith("\n知年评估\tznpg\t1\n"));
+  assert.ok(one.files[0].toString().endsWith("...\n"));
+  assert.ok(two.files[1].equals(one.files[1]));
+  const kept = await trialFiles(target, two.job);
+  assert.ok(kept.every((file, i) => file.equals(two.files[i])));
+  assert.ok((await readFile(file, "utf8")) === noteText);
+  assert.equal(calls.filter((p) => p === "/api/ime/exports").length, 2);
+  return [...two.files, ...one.files];
+}
+
+async function trial(browser, executable) {
+  const results = [];
+  for (const mode of ["模拟", "本地", "手填"]) {
+    results.push(
+      await instance(
+        browser,
+        executable,
+        (s) => edition(s, mode),
+        mode === "模拟",
+      ),
+    );
+  }
+  for (const result of results)
+    assert.ok(result.every((file, i) => file.equals(results[2][i])));
+  console.log(
+    "三路词表及回退字节一致",
+    results[2].map((f) => f.length).join("/"),
+  );
+}
+
+async function sampleReady(page) {
+  await firstVersion(page);
+  await begin(page);
+  await button(page, "查看模拟建议").click();
+  return saveAndRead(page);
+}
+
+async function closedDraft({ page, file, step, target, calls }) {
+  step("带手填和模拟建议的草稿");
+  const list = await sampleReady(page);
+  await labeled(page, "词语").fill("知年");
+  await labeled(page, "拼音").fill("zhi nian");
+  await labeled(page, "拼音").press("Enter");
+  await button(list, "加入候选 1 到草稿").click();
+  await labeled(page, "第 3 行词语").waitFor();
+  await button(page, "收起选材").click();
+  await button(page, "允许临时接收并预览").click();
+  await button(page, "允许保存为第 2 版").waitFor();
+  step("收起选材后只改正文，隐藏相关整份预览并允许撤回尚未保存的选择");
+  await writeFile(file, noteText + "只改正文\n");
+  await button(page, "撤回待保存的建议").waitFor({ timeout: 6000 });
+  assert.equal(await page.locator(".ime-editor, .ime-output").count(), 0);
+  await button(page, "撤回待保存的建议").click();
+  await labeled(page, "第 2 行词语").waitFor();
+  assert.equal(await labeled(page, "第 2 行词语").inputValue(), "知年");
+  assert.equal(await labeled(page, "第 3 行词语").count(), 0);
+  assert.equal(await button(page, "允许保存为第 2 版").count(), 0);
+  await button(page, "允许临时接收并预览").click();
+  await button(page, "允许保存为第 2 版").waitFor();
+  assert.ok(!/重庆|PostgreSQL/u.test(await page.locator("body").innerText()));
+  assert.equal(calls.filter((p) => p === "/api/ime/save").length, 1);
+  assert.deepEqual(await readdir(target), []);
+}
+
+async function copied(page, step) {
+  step("复制第一条模拟建议，改音后排除原行");
+  const list = await sampleReady(page);
+  await button(list, "加入候选 1 到草稿").click();
+  await button(page, "收起选材").click();
+  await button(page, "复制第 2 行").press("Enter");
+  await labeled(page, "第 3 行拼音").fill("zhong qing yin hang");
+  await check(page, "选用第 2 行").uncheck();
+  await button(page, "允许临时接收并预览").click();
+  await button(page, "允许保存为第 2 版").click();
+  await button(page, "允许读取并打开第 2 版").click();
+  await labeled(page, "第 3 行拼音").waitFor();
+  assert.equal(
+    await labeled(page, "第 3 行拼音").inputValue(),
+    "zhong qing yin hang",
+  );
+  assert.equal(await page.locator(".ime-editor .ime-trace").count(), 2);
+  assert.ok(!(await check(page, "选用第 2 行").isChecked()));
+  assert.equal(await button(page, "移除第 2 行").count(), 0);
+  await page.getByText("比较保存版", { exact: true }).click();
+  await button(page, "比较到第 2 版").click();
+  await page
+    .locator(".ime-compare .ime-diff")
+    .getByText(/新增 1.*未变 1/u)
+    .waitFor();
+}
+
+async function exportPreview(page) {
+  await button(page, "导出第 2 版").click();
+  await labeled(page, "部署基准").selectOption("first");
+  await button(page, "预览本次导出").click();
+  await button(page, "确认导出第 2 版").waitFor();
+}
+
+// 被排除的原建议及其副本均约束整版。查看比较和独立导出时也要核对原件。
+async function sourceLoss({ page, pair, step, file, target, calls }, withdraw) {
+  await copied(page, step);
+  step("另一页独立预览该版");
+  const other = await pair(true);
+  await exportPreview(other);
+  if (withdraw) {
+    step("另页仅撤销第二个标签的词条用途");
+    const settings = await pair(true);
+    await link(settings, "设置").click();
+    const grant = settings
+      .getByRole("listitem")
+      .filter({ hasText: "词条用途 · 标签" })
+      .first();
+    await grant.getByRole("button", { name: /撤销/u }).click();
+    await button(settings, "确认撤销").click();
+  } else {
+    step("笔记只改正文，编辑、比较与导出都要撤下");
+    await writeFile(file, noteText + "变动\n");
+  }
+  await page
+    .getByText(/无法核实.*整版/u)
+    .first()
+    .waitFor({ timeout: 6000 });
+  await other
+    .getByText(/无法核实.*来源/u)
+    .first()
+    .waitFor({ timeout: 6000 });
+  for (const p of [page, other]) {
+    // 每个视图独立复核，分别等待编辑、比较和导出撤下。
+    await p
+      .locator(".ime-editor, .ime-output, .ime-diff")
+      .first()
+      .waitFor({ state: "detached", timeout: 3500 });
+    assert.equal(
+      await p.locator(".ime-editor, .ime-output, .ime-diff").count(),
+      0,
+    );
+    assert.ok(
+      !/重庆|PostgreSQL|zhong qing/u.test(await p.locator("body").innerText()),
+    );
+  }
+  assert.equal(await button(other, "确认导出第 2 版").count(), 0);
+  assert.equal(calls.filter((p) => p === "/api/ime/exports").length, 0);
+  assert.deepEqual(await readdir(target), []);
+  step("失权后仍可从第一版重建");
+  await labeled(page, "历史版本").selectOption("1");
+  await page.getByText("重建词表", { exact: true }).click();
+  page.once("dialog", (d) => d.accept());
+  await button(page, "从第 1 版重建").click();
+  await button(page, "允许临时接收并预览").click();
+  await button(page, "允许重建并保存为第 3 版").click();
+  await page.getByText(/已保存第 3 版/u).waitFor();
+  assert.deepEqual(await readdir(target), []);
+}
+
+async function reopen(page) {
+  await button(page, "从笔记整理").click();
+  await page.getByLabel("选择主库笔记").selectOption({ label: "合成编号.md" });
+  await check(page, "标题 重庆银行接口联调").check();
+  await check(page, "标签 PostgreSQL").check();
+  await button(page, "预览所选文字").click();
+  await button(page, "查看模拟建议").click();
+  return reviewList(page);
+}
+
+async function twoReviews({ page, pair, step, calls, target }) {
+  step("在两页查看尚未批准保存的同一模拟批次");
+  await firstVersion(page);
+  await begin(page);
+  await button(page, "查看模拟建议").click();
+  const list = reviewList(page);
+  await labeled(list, "候选 1 拼音").waitFor();
+  const other = await pair(true);
+  const second = await reopen(other);
+  step("第二页保存而未授阅读，第一页也必须隐藏候选");
+  const refresh = page.waitForResponse(
+    (r) => r.url().endsWith("/api/ime/history") && r.ok(),
+  );
+  await button(second, "允许保存本批结果").click();
+  await button(second, "允许读取本批结果").waitFor();
+  await refresh;
+  await list.waitFor();
+  await list.getByText(/旧建议已隐藏|本批已保存/u).waitFor();
+  assert.ok(!/重庆|PostgreSQL/u.test(await list.innerText()));
+  step("第二页读取后拒绝，第一页查回同一决定");
+  await button(second, "允许读取本批结果").click();
+  await button(second, "拒绝候选 2").click();
+  await second.getByText(/候选 2 · 已拒绝/u).waitFor();
+  await button(list, "重新核对").click();
+  await list.getByText(/候选 2 · 已拒绝/u).waitFor();
+  assert.ok(!/PostgreSQL/u.test(await list.innerText()));
+  await button(page, "查看模拟建议").click();
+  await list.getByText(/候选 2 · 已拒绝/u).waitFor();
+  assert.equal(await labeled(list, "候选 2 短码").count(), 0);
+  await list.getByText(/候选 2 · 已拒绝/u).click();
+  await button(list, "恢复候选 2").click();
+  await labeled(list, "候选 2 短码").waitFor();
+  assert.equal(calls.filter((p) => p === "/api/ime/review").length, 2);
+  assert.deepEqual(await readdir(target), []);
+}
+
+async function invalidEdit({ page, step }) {
+  step("已读的模拟建议手工纠音尚未输完时切页");
+  const list = await sampleReady(page);
+  const code = labeled(list, "候选 1 拼音");
+  await code.fill("chong qing");
+  await page.evaluate(() =>
+    document.dispatchEvent(new Event("visibilitychange")),
+  );
+  step("重核时先恢复仍可阅读的本批，不能因未输完就一直锁死");
+  await list.getByText(/旧建议已隐藏/u).waitFor();
+  await button(list, "重新核对").click();
+  await code.waitFor();
+  assert.equal(await code.inputValue(), "chong qing");
+  assert.ok(await button(list, "加入候选 1 到草稿").isDisabled());
+  await code.fill("zhong qing yin hang");
+  await button(list, "重新核对").click();
+  await list
+    .getByText(/未发现冲突/u)
+    .first()
+    .waitFor();
+  await button(list, "加入候选 1 到草稿").click();
+  assert.equal(
+    await labeled(page, "第 2 行拼音").inputValue(),
+    "zhong qing yin hang",
+  );
+}
+
+async function pendingDraft({ page, step }) {
+  step("草稿复核未完成时不允许反向决定");
+  const list = await sampleReady(page);
+  const hold = Promise.withResolvers();
+  await page.route(
+    "**/api/ime/check-sources",
+    async (route) => {
+      await hold.promise;
+      if (!route.request().failure()) await route.continue();
+    },
+    { times: 1 },
+  );
+  try {
+    const started = page.waitForRequest("**/api/ime/check-sources");
+    await button(list, "加入候选 1 到草稿").click();
+    await started;
+    for (const action of ["拒绝", "暂缓"]) {
+      const b = button(list, action + "候选 1");
+      assert.ok(!(await b.count()) || (await b.isDisabled()));
+    }
+    assert.ok(await labeled(list, "候选 1 拼音").isDisabled());
+  } finally {
+    hold.resolve();
+  }
+  await button(list, "撤回候选 1").click();
+  await button(list, "拒绝候选 1").waitFor();
+}
+
+async function lostSave({ page, step, calls, target }, strip = false) {
+  step("另取副本，改第二条短码并预览");
+  const list = await sampleReady(page);
+  await labeled(list, "候选 2 短码").fill("zncs");
+  await button(list, "重新核对").click();
+  await button(list, "加入候选 2 到草稿").click();
+  await labeled(page, "第 2 行短码").waitFor();
+  await button(page, "收起选材").click();
+  await button(page, "允许临时接收并预览").click();
+  if (!strip) {
+    step("允许保存，实际提交后丢失回执，需要从工作台查版本");
+    await page.route(
+      "**/api/ime/save",
+      async (route) => {
+        const reply = await route.fetch();
+        if (!reply.ok()) return route.fulfill({ response: reply });
+        await route.abort();
+      },
+      { times: 1 },
+    );
+  }
+  await button(page, "允许保存为第 2 版").click();
+  // 回执不明时保留原选择，需要在版本清单显式选择最新提交。
+  if (!strip) await labeled(page, "历史版本").selectOption("2");
+  await button(page, "允许读取并打开第 2 版").waitFor();
+  if (!strip) {
+    await page.locator(".ime-unavailable").waitFor();
+    await page.getByText(/请先核对版本清单.*未自动重试/u).waitFor();
+    page.once("dialog", (d) => d.accept());
+  } else {
+    step("初次读版回执缺失出处但授权清单标明有来源，不能按手填显示");
+    await page.route(
+      "**/api/ime/open",
+      async (route) => {
+        const response = await route.fetch();
+        const value = await response.json();
+        delete value.traces;
+        await route.fulfill({ response, json: value });
+      },
+      { times: 1 },
+    );
+  }
+  await button(page, "允许读取并打开第 2 版").click();
+  if (strip) {
+    await page
+      .getByText(/无法核实.*整版/u)
+      .first()
+      .waitFor();
+    assert.equal(await page.locator(".ime-editor").count(), 0);
+    await button(page, "打开第 2 版").click();
+  }
+  await button(page, "快捷短语").click();
+  assert.equal(await labeled(page, "第 2 行短码").inputValue(), "zncs");
+  await page
+    .locator(".ime-trace")
+    .getByText(/模拟建议.*PostgreSQL.*znpg/u)
+    .waitFor();
+  assert.equal(await labeled(page, "历史版本").locator("option").count(), 2);
+  assert.deepEqual(await readdir(target), []);
+  assert.equal(calls.filter((p) => p === "/api/ime/exports").length, 0);
+}
+
+async function stalePreview({ page, pair, step }, silent = false) {
+  step("两页打开同批，第一条加入草稿并预览");
+  const list = await sampleReady(page);
+  const other = await pair(true);
+  const another = await reopen(other);
+  await button(list, "加入候选 1 到草稿").click();
+  await button(page, "允许临时接收并预览").click();
+  await button(page, "允许保存为第 2 版").waitFor();
+  await button(another, "重新核对").click();
+  if (silent) {
+    await button(page, "收起选材").click();
+    await other.evaluate(() => {
+      BroadcastChannel.prototype.postMessage = () => {};
+    });
+  }
+  step("另一页暂缓第二条，旧保存确认需要重做，仍保留第一条草稿");
+  await button(another, "暂缓候选 2").click();
+  await button(another, "恢复候选 2").waitFor();
+  if (silent)
+    await button(page, "允许保存为第 2 版").waitFor({
+      state: "detached",
+      timeout: 6000,
+    });
+  await labeled(page, "第 2 行词语").waitFor();
+  assert.equal(await button(page, "允许保存为第 2 版").count(), 0);
+  await button(page, "允许临时接收并预览").click();
+  await button(page, "允许保存为第 2 版").waitFor();
+}
+
+async function missedBroadcast({ page, pair, step }) {
+  step("第二个会话不广播，第一会话仍须核对后台审阅修订");
+  const list = await sampleReady(page);
+  const other = await pair(true);
+  await other.evaluate(() => {
+    BroadcastChannel.prototype.postMessage = () => {};
+  });
+  const another = await reopen(other);
+  await button(another, "拒绝候选 2").click();
+  await another.getByText(/候选 2 · 已拒绝/u).waitFor();
+  await list.getByText(/旧建议已隐藏/u).waitFor({ timeout: 6000 });
+  await button(list, "重新核对").click();
+  await list.getByText(/候选 2 · 已拒绝/u).waitFor();
+}
+
+// 命令到达后台后丢掉回执。页面只能重新查询，不重交原决定。
+async function lostDecision({ page, step, calls, target }) {
+  step("丢失结果保存回执后只查询");
+  await firstVersion(page);
+  await begin(page);
+  await button(page, "查看模拟建议").click();
+  const list = reviewList(page);
+  async function lose(endpoint, action) {
+    let count = 0;
+    await page.route("**/api/ime/" + endpoint, async (route) => {
+      count++;
+      const response = await route.fetch();
+      if (!response.ok()) return route.fulfill({ response });
+      await route.abort();
+    });
+    await button(list, action).click();
+    await list.getByText(/未自动重发/u).waitFor();
+    assert.ok(!/重庆|PostgreSQL/u.test(await list.innerText()));
+    await button(list, "重新核对").click();
+    await list.getByText(/未自动重发/u).waitFor({ state: "hidden" });
+    assert.equal(count, 1);
+  }
+  await lose("save-result", "允许保存本批结果");
+  await button(list, "允许读取本批结果").click();
+  step("丢失拒绝回执后查回原决定");
+  await lose("review", "拒绝候选 2");
+  await list.getByText(/候选 2 · 已拒绝/u).waitFor();
+  assert.ok(!/PostgreSQL/u.test(await list.innerText()));
+  assert.equal(calls.filter((p) => p === "/api/ime/save").length, 1);
+  assert.deepEqual(await readdir(target), []);
+}
+
+async function conflictInEditor({ page, step, calls }) {
+  step("改短码后加入短语表，再改回重码时不能沿用手填保留选项");
+  const list = await sampleReady(page);
+  await labeled(list, "候选 2 短码").fill("zncs");
+  await button(list, "重新核对").click();
+  await button(list, "加入候选 2 到草稿").click();
+  await labeled(page, "第 2 行短码").fill("znpg");
+  await check(page, "选用第 2 行").uncheck();
+  assert.ok(await button(page, "允许临时接收并预览").isDisabled());
+  await check(page, "选用第 2 行").check();
+  await button(page, "允许临时接收并预览").click();
+  await page.getByText(/建议行与现有编码冲突/u).waitFor();
+  assert.ok(await button(page, "允许保存为第 2 版").isDisabled());
+  assert.equal(await check(page, "保留已核对的短码冲突").count(), 0);
+  await labeled(page, "第 2 行短码").fill("zncs");
+  await button(page, "允许临时接收并预览").click();
+  await button(page, "允许保存为第 2 版").waitFor();
+  assert.ok(await button(page, "允许保存为第 2 版").isEnabled());
+  assert.equal(calls.filter((p) => p === "/api/ime/save").length, 1);
+}
+
+async function closeAfterReceipt({ page, pair, step, target }) {
+  step("核对已保存的带来源版本");
+  const list = await sampleReady(page);
+  await button(list, "加入候选 1 到草稿").click();
+  await button(page, "允许临时接收并预览").click();
+  await button(page, "允许保存为第 2 版").click();
+  await button(page, "允许读取并打开第 2 版").click();
+  await labeled(page, "第 2 行词语").waitFor();
+  await exportPreview(page);
+  const other = await pair(true);
+  let sends = 0;
+  const observe = (r) => {
+    if (r.url().endsWith("/api/ime/exports")) sends++;
+  };
+  page.on("request", observe);
+  other.on("request", observe);
+  step("后台已经签收，回执到达页面前关页");
+  const arrived = Promise.withResolvers(),
+    close = Promise.withResolvers();
+  await page.route("**/api/ime/exports", async (route) => {
+    const response = await route.fetch();
+    if (response.status() !== 202) arrived.reject(new Error("未签收"));
+    else arrived.resolve((await response.json()).id);
+    await close.promise;
+    if (!page.isClosed()) await route.abort();
+  });
+  const timer = setTimeout(() => arrived.reject(new Error("核实超时")), 10000);
+  let id;
+  try {
+    await button(page, "确认导出第 2 版").click();
+    id = await arrived.promise;
+    assert.ok(/^E[0-9a-f]{64}$/u.test(id));
+    await page.close();
+  } finally {
+    close.resolve();
+    clearTimeout(timer);
+  }
+  step("在任务按原编号查回导出，不追加签收");
+  await link(other, "任务").click();
+  await button(other, "词表导出").click();
+  const jobs = other.getByRole("region", { name: "词表导出", exact: true });
+  await jobs
+    .getByText("已导出，待手动部署", { exact: true })
+    .waitFor({ timeout: 12000 });
+  assert.ok(
+    (await jobs.locator(".ime-receipt code").first().textContent()) === id,
+  );
+  assert.equal(sends, 1);
+  assert.equal((await readdir(target)).length, 1);
+  const files = await trialFiles(target, id);
+  assert.ok(
+    files[0].toString().endsWith("重庆银行\tchong qing yin hang\t100\n"),
+  );
+  assert.ok(files[1].toString().endsWith("知年评估\tznpg\t1\n"));
+}
+
+async function keyboardDraft({ page, step }) {
+  step("小窗放大后，在两表间按候选编号跳回对应草稿");
+  const list = await sampleReady(page);
+  await page.setViewportSize({ width: 360, height: 760 });
+  await page.evaluate(() => {
+    document.documentElement.style.fontSize = "125%";
+  });
+  await button(list, "加入候选 1 到草稿").press("Enter");
+  await labeled(page, "第 2 行词语").waitFor();
+  await button(page, "快捷短语").click();
+  await button(list, "查看候选 1 草稿").press("Enter");
+  await page.waitForFunction(() => document.activeElement?.id === "ime-2-text");
+  assert.ok(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  );
+  assert.equal(await labeled(page, "第 2 行词语").inputValue(), "重庆银行");
+  await check(page, "选用第 2 行").uncheck();
+  assert.ok(await button(page, "允许临时接收并预览").isDisabled());
+  const dirty = page.getByText(/未保存 · 仅本页/u);
+  await dirty.waitFor();
+  await button(list, "撤回候选 1").press("Enter");
+  await labeled(page, "第 2 行词语").waitFor({ state: "detached" });
+  // 编辑器通知外壳撤销离页提示在行移除后的下一次渲染。
+  await dirty.waitFor({ state: "detached", timeout: 1000 });
+  assert.equal(await dirty.count(), 0);
+}
+
+// 授权已生效、回执仍在途中，字段轮询先看见新修订。不能把它当作原件失联。
+async function slowGrant({ page, step }) {
+  step("普通本地挑词，先补音再保存结果");
+  await firstVersion(page);
+  await begin(page);
+  const list = await localPick(page);
+  await labeled(list, "候选 1 拼音").fill(phonetics);
+  await button(list, "重新核对").click();
+  await list.getByText(/未发现冲突/u).waitFor();
+  step("结果保存回执迟于字段权限变动");
+  const saved = Promise.withResolvers(),
+    release = Promise.withResolvers();
+  await page.route(
+    "**/api/ime/save-result",
+    async (route) => {
+      const response = await route.fetch();
+      saved.resolve(response.ok());
+      await release.promise;
+      await route.fulfill({ response });
+    },
+    { times: 1 },
+  );
+  // 紧接一次正常权限轮询发出，保证字段先于下一次权限查询返回。
+  await page.waitForResponse(
+    (r) => r.url().endsWith("/api/permissions") && r.ok(),
+  );
+  const timer = setTimeout(() => saved.reject(new Error()), 6000);
+  try {
+    await button(list, "允许保存本批结果").click();
+    assert.ok(await saved.promise);
+    await page.waitForResponse(
+      (r) => r.url().endsWith("/api/ime/fields") && r.ok(),
+    );
+  } finally {
+    clearTimeout(timer);
+    release.resolve();
+  }
+  const read = button(list, "允许读取本批结果");
+  await read
+    .or(list.getByText(/旧建议已隐藏/u))
+    .first()
+    .waitFor();
+  if (!(await read.isVisible())) await button(list, "重新核对").click();
+  await read.click();
+  const code = labeled(list, "候选 1 拼音");
+  await code.waitFor();
+  assert.equal(await code.inputValue(), phonetics);
+}
+
+async function heldEdit({ page, step }, lost = false) {
+  step("本页已核实的改码在暂缓后切页，恢复审阅仍保留");
+  const list = await sampleReady(page);
+  const code = labeled(list, "候选 2 短码");
+  await code.fill("zncs");
+  await button(list, "重新核对").click();
+  if (lost) {
+    step("已改码并暂缓，丢失决定回执后仍须保留最后核实的本页短码");
+    await page.route(
+      "**/api/ime/review",
+      async (route) => {
+        const response = await route.fetch();
+        if (!response.ok()) return route.fulfill({ response });
+        await route.abort();
+      },
+      { times: 1 },
+    );
+  }
+  await button(list, "暂缓候选 2").click();
+  if (lost) await list.getByText(/未自动重发/u).waitFor();
+  else {
+    await button(list, "恢复候选 2").waitFor();
+    await page.evaluate(() =>
+      document.dispatchEvent(new Event("visibilitychange")),
+    );
+  }
+  await list.getByText(/旧建议已隐藏/u).waitFor();
+  await button(list, "重新核对").click();
+  await code.waitFor();
+  assert.equal(await code.inputValue(), "zncs");
+  if (await button(list, "恢复候选 2").isDisabled())
+    await button(list, "重新核对").click();
+  await button(list, "恢复候选 2").click();
+  await button(list, "加入候选 2 到草稿").waitFor();
+  assert.equal(await code.inputValue(), "zncs");
+  await list.getByText(/原建议.*znpg/u).waitFor();
+}
+
 /** 普通实例只提供本地挑词，模拟回答限独立启动的试用副本。 */
 export async function checkNotes(browser, executable) {
+  for (const test of [
+    heldEdit,
+    (s) => heldEdit(s, true),
+    keyboardDraft,
+    lostDecision,
+    conflictInEditor,
+    closeAfterReceipt,
+    pendingDraft,
+    stalePreview,
+    (s) => stalePreview(s, true),
+    missedBroadcast,
+    lostSave,
+    (s) => lostSave(s, true),
+  ])
+    await instance(browser, executable, test, true);
+  await instance(browser, executable, twoReviews, true);
+  await instance(browser, executable, invalidEdit, true);
+  await instance(browser, executable, closedDraft, true);
+  for (const revoke of [false, true])
+    await instance(browser, executable, (s) => sourceLoss(s, revoke), true);
+  await trial(browser, executable);
+  await instance(browser, executable, slowGrant);
   await instance(browser, executable, localCandidates);
   await instance(browser, executable, simulatedCandidates, true);
   await instance(browser, executable, lostDirectory);
