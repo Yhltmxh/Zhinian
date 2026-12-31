@@ -61,19 +61,20 @@ func TestRecipientRechecksCredentials(t *testing.T) {
 			if err != nil || global.Override || global.Profile != c.Profiles.Global || global.Fingerprint() == bound || old.Matches(s.binding) {
 				t.Fatal("切换账号或默认模型后沿用旧凭据")
 			}
-			if err := filepath.WalkDir(path, func(file string, entry os.DirEntry, err error) error {
-				if err != nil || entry.IsDir() {
-					return err
-				}
-				raw, err := os.ReadFile(file)
-				if bytes.Contains(raw, []byte("ZHINIAN-OFFLINE-")) || strings.Contains(entry.Name(), "credential") {
-					t.Fatal("数据或日志中出现合成凭据")
-				}
-				return err
-			}); err != nil {
-				t.Fatal(err)
-			}
 		})
+	}
+	// Windows 对实例锁文件禁止共享读取，须关闭两个实例后再扫描整个目录。
+	if err := filepath.WalkDir(path, func(file string, entry os.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		raw, err := os.ReadFile(file)
+		if bytes.Contains(raw, []byte("ZHINIAN-OFFLINE-")) || strings.Contains(entry.Name(), "credential") {
+			t.Fatal("数据或日志中出现合成凭据")
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
 
