@@ -59,7 +59,7 @@ type dialogueProof struct {
 
 // Bind 绑定消息角色、顺序、引用、用途与接收方。仅保留摘要，禁止调用者修改底层切片影响原清单。
 func (q Dialogue) Bind(recipient string) (ModelPlan, error) {
-	if q.Step == Understand && (len(q.History) != 0 || q.Template != "intent-v1") {
+	if q.Step == Understand && (len(q.History) != 0 || q.Template != "intent-v1" && q.Template != "intent-v2") {
 		return ModelPlan{}, ErrDenied
 	}
 	if (q.Step != Ask && q.Step != Understand) || q.Template == "" || !versionPattern.MatchString(q.Version) || !versionPattern.MatchString(q.Session) || !versionPattern.MatchString(recipient) || q.Store == "" || q.Read == "" || len(q.History) > 32 || len(q.Messages) != 2+2*len(q.History) {

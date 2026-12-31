@@ -97,6 +97,8 @@ func ProveNote(pin *local.PinnedMarkdown, dir Access, parts []NotePart) (NotePro
 
 // ModelPlan 是已对照本批数据的临时依据。核对范围不代表授权。
 type ModelPlan struct {
+	// isolated 只适用于独立核准了暂存和单次回环交接的请求，不能套用旧演示批准。
+	isolated  bool
 	dialogue  *dialogueProof
 	note      NoteProof
 	template  string
@@ -185,6 +187,16 @@ func (n NoteProof) current() bool {
 // Empty 报告是否完全没有笔记依据，防止混用不同用途的输入。
 func (n NoteProof) Empty() bool {
 	return n.pin == nil && len(n.parts) == 0 && n.version == "" && n.directory == (Access{})
+}
+
+// Isolated 绑定第三阶段的协议版本和最终字节，暂存许可须独立核对。
+func (p ModelPlan) Isolated(request string) ModelPlan {
+	if p.Digest() == "" || !versionPattern.MatchString(request) || p.isolated {
+		return ModelPlan{}
+	}
+	p.template = sum([]byte("deepseek-isolated-v1\x00" + p.template + "\x00" + request))
+	p.isolated = true
+	return p
 }
 
 // Loopback 将已核实的输入限定于本机协议试验的确切请求。即便字节相同，

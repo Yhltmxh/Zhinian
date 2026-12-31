@@ -136,6 +136,9 @@ func (p *Policy) BackupHistory(ctx context.Context, permit BackupPermit) ([]byte
 		// 撤销只有原决定号。按时间顺序一并剔除引用，避免旧备份泄露会话、词表许可。
 		if c.Source == "chat" || c.Source == "ime" || c.Source == "ime-note" || c.Source == "ime-result" || c.Action == Simulate || c.Action == Offline || excluded[c.Grant] {
 			excluded[d.grantID(c.RequestKey)] = true
+			if c.Simulation != nil && c.Simulation.Stage {
+				excluded[ResponseGrant(d.grantID(c.RequestKey))] = true
+			}
 			continue
 		}
 		history = append(history, pastDecision{ID: d.grantID(c.RequestKey), Time: e.Time, Action: c.Action, Source: c.Source, Collection: c.Collection, Records: c.Records, Assignment: c.Assignment, Rule: c.Rule, Backup: c.Backup, Intake: c.Intake, Grant: c.Grant})

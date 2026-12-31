@@ -38,11 +38,22 @@ func (p OfflinePermit) Current() bool { return p.current != nil && p.current() }
 
 // ApproveOffline 只接受本批预览明确提交的离线派发决定。重交核账不续期。
 func (p *Policy) ApproveOffline(ctx context.Context, c LocalCommand, plan ModelPlan, scope string, ticket PreviewSeal) (Receipt, bool, error) {
-	if c.Action != Offline || (plan.dialogue == nil && plan.step != wordStep) {
+	if plan.isolated || c.Action != Offline || (plan.dialogue == nil && plan.step != wordStep) {
 		return Receipt{}, false, ErrDenied
 	}
 	return p.approvePlan(ctx, c, plan, scope, ticket)
 }
+
+// ApproveIsolated 仅在分别同意单次本机派发与响应暂存后核准当前预览。
+func (p *Policy) ApproveIsolated(ctx context.Context, c LocalCommand, plan ModelPlan, scope string, ticket PreviewSeal, stage bool) (Receipt, bool, error) {
+	if !stage || !plan.isolated || c.Action != Offline || plan.dialogue == nil && plan.step != wordStep {
+		return Receipt{}, false, ErrDenied
+	}
+	return p.approvePlan(ctx, c, plan, scope, ticket)
+}
+
+// ResponseGrant 由原派发决定定位独立可撤销的临时许可，不代表该许可已签发。
+func ResponseGrant(approval string) string { return "G" + sum([]byte("response-v1\x00"+approval)) }
 
 // AcquireOffline 与撤销共用提交锁。持锁者仅可复核并同步移交一次不可变请求，等待前须释放。
 // 重启、到期、原件变化或撤权后均不能取得旧许可。
@@ -73,7 +84,7 @@ func (p *Policy) offlinePermit(ctx context.Context, grant string, plan ModelPlan
 	}
 	status := p.status(d)
 	permit, ok := status.offline[grant]
-	if !ok || permit.Step != plan.step || permit.Scope != plan.Digest() || !plan.Valid(status) {
+	if !ok || permit.Step != plan.step || permit.Scope != plan.Digest() || !plan.Valid(status) || plan.isolated && !status.CanStage(grant, plan.Digest()) {
 		return OfflinePermit{}, ErrDenied
 	}
 	now := p.now()
@@ -83,9 +94,14 @@ func (p *Policy) offlinePermit(ctx context.Context, grant string, plan ModelPlan
 	return permit, ctx.Err()
 }
 
+// CanStage 只供查询和清理时核对同次批准的范围与期限。实际使用仍须锁内核对原读权。
+func (s Status) CanStage(approval, scope string) bool {
+	return scope != "" && s.responses[approval] == scope
+}
+
 // AcquireResponse 在隔离回执落盘前复核原来的会话保存和阅读或字段用途许可。
 // 接管后只撤销派发不追溯已发请求。此时已释放笔记原件，业务续验时还须重新固定来源。
-func (p *Policy) AcquireResponse(ctx context.Context, plan ModelPlan) (func(), error) {
+func (p *Policy) AcquireResponse(ctx context.Context, approval string, plan ModelPlan) (func(), error) {
 	p.mu.Lock()
 	if err := ctx.Err(); err != nil {
 		p.mu.Unlock()
@@ -96,7 +112,8 @@ func (p *Policy) AcquireResponse(ctx context.Context, plan ModelPlan) (func(), e
 		p.mu.Unlock()
 		return nil, err
 	}
-	if !plan.canUse(p.status(d)) {
+	status := p.status(d)
+	if !plan.canUse(status) || plan.isolated && !status.CanStage(approval, plan.Digest()) {
 		p.mu.Unlock()
 		return nil, ErrDenied
 	}

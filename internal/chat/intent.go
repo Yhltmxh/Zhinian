@@ -31,6 +31,20 @@ func Understand(base policy.Dialogue, in Input, available int) (policy.Dialogue,
 	return base, nil
 }
 
+// UnderstandObject 为隔离协议提供单句意图和独立的 JSON 示例，不带上文或本机对象。
+func UnderstandObject(base policy.Dialogue, in Input, available int) (policy.Dialogue, error) {
+	q, err := Understand(base, in, available)
+	if err != nil {
+		return policy.Dialogue{}, err
+	}
+	q.Template = "intent-v2"
+	q.Messages[0].Content += ` 仅返回 JSON。示例：{"action":"code","value":"demo"}。否定、多个新值或新旧不清时返回 {"action":"clarify"}。`
+	if !policy.MessagesFit(q.Messages, available) {
+		return policy.Dialogue{}, ErrLength
+	}
+	return q, nil
+}
+
 var (
 	intentCode = regexp.MustCompile(`^(?:刚那条的|这条的|把它的|把刚才的|把)?(?:短码|简码)(?:我想换一个[，, ]*就用|换成|改成|改为|设为)\s*([a-z0-9]+)\s*(?:吧)?[。！!]?$`)
 	intentFind = regexp.MustCompile(`^(?:查一下|查找|查一查|有没有|查)\s*([\p{L}\p{N}_.+-]{1,64})[？?。]?$`)

@@ -65,6 +65,8 @@ type Status struct {
 	simulated map[string]Grant
 	// 只认本进程的每份单次派发批准。与演示记录分开判断。
 	offline map[string]OfflinePermit
+	// responses 按派发号查临时范围，重启后只用于原尝试，不能获得派发权。
+	responses map[string]string
 	// 本次列举已观察到时钟回拨时，必须重建清单，不能在同次决定中假定时间已经恢复。
 	simulationTime bool
 	// 所有词表导出决定只供应用复核，不在工作台列出路径、来源记录或命令。
@@ -110,6 +112,7 @@ func (p *Policy) Status() (Status, error) {
 // 当前修订内重建有效决定。单次备份由签收任务展示和撤销，不列作可继续使用的权限。
 func (p *Policy) status(d decisions) Status {
 	result := Status{chatCreated: make(map[string]time.Time), chatStores: make(map[string]string), Head: p.head(d), simulated: make(map[string]Grant), offline: make(map[string]OfflinePermit), reads: make(map[string]string), categories: make(map[string]string), imeStores: make(map[string]string), resultStores: make(map[string]string)}
+	result.responses = make(map[string]string)
 	result.usedKeys = make(map[string]bool, len(d.Entries))
 	resultOffset := map[string]int{}
 	revoked := map[string]bool{}
@@ -152,6 +155,15 @@ func (p *Policy) status(d decisions) Status {
 				if !revoked[id] {
 					result.simulated[key] = Grant{ID: id}
 				}
+			}
+			// 是否允许取回本机暂存只看原许可、用途和时间，不能要求仍有外发权或沿用旧进程的发送许可。
+			if c.Simulation.Stage && !revoked[ResponseGrant(id)] && result.simulationTime && !now.Before(e.Time) && now.Unix() < c.Simulation.Expires {
+				step := wordStep
+				if c.Source == "chat-model" {
+					step = c.Collection
+				}
+				result.responses[id] = key
+				result.Grants = append(result.Grants, Grant{ID: ResponseGrant(id), Action: Store, Source: "model-response", Collection: step, Count: 1, Time: e.Time, Expires: c.Simulation.Expires})
 			}
 			if revoked[id] {
 				continue

@@ -40,7 +40,7 @@ type payload struct {
 }
 
 func (q Request) freeze() (policy.ModelPlan, string, error) {
-	if !q.Recipient.Profile.valid() || q.Recipient.Revision == 0 {
+	if !q.Recipient.Valid() || q.loopback && q.Recipient.Mode != "" {
 		return policy.ModelPlan{}, "", ErrInvalid
 	}
 	if q.Dialogue != nil {
@@ -48,6 +48,9 @@ func (q Request) freeze() (policy.ModelPlan, string, error) {
 			return policy.ModelPlan{}, "", ErrInvalid
 		}
 		x := *q.Dialogue
+		if q.Recipient.Mode != "" && (x.Step == policy.Ask && x.Template != "ask-v1" || x.Step == policy.Understand && x.Template != "intent-v2") {
+			return policy.ModelPlan{}, "", ErrInvalid
+		}
 		if x.Step == policy.Ask && q.Recipient.Override {
 			return policy.ModelPlan{}, "", ErrInvalid
 		}
@@ -64,7 +67,10 @@ func (q Request) freeze() (policy.ModelPlan, string, error) {
 	if err != nil {
 		return policy.ModelPlan{}, "", err
 	}
-	if q.loopback {
+	if q.Recipient.Mode != "" && (q.Template.Step != "dictionary.suggest" || q.Template.Version != "2") {
+		return policy.ModelPlan{}, "", ErrInvalid
+	}
+	if q.loopback || q.Recipient.Mode != "" {
 		fields, err := json.Marshal(q.Fields)
 		if err != nil {
 			return policy.ModelPlan{}, "", ErrInvalid
@@ -81,6 +87,12 @@ func (q Request) freeze() (policy.ModelPlan, string, error) {
 	return plan, string(b), nil
 }
 
+// Plan 只返回按实际协议编码后冻结的清单。业务层不接收认证头或自行编码待发报文。
+func (q Request) Plan() (policy.ModelPlan, error) {
+	plan, _, err := q.freeze()
+	return plan, err
+}
+
 // ResultKey 核准全部实参后按实际选项和证据版本查复用。改回同一配置仍须另验当前授权。
 func (q Request) ResultKey() (string, error) {
 	plan, body, err := q.freeze()
@@ -93,7 +105,10 @@ func (q Request) ResultKey() (string, error) {
 func (q Request) resultKey(plan policy.ModelPlan, body string) (string, error) {
 	// 问答按实际会话和轮次复用回执。两个独立提问即使文字相同，也不能复用回答。
 	var key []any
-	if plan.Step() == policy.Ask || plan.Step() == policy.Understand {
+	if q.Recipient.Mode != "" && plan.Step() == "dictionary.suggest" {
+		// 接收端重启不改变同一模型和同版字段的业务结果，凭据和用途变更则不得借用。
+		key = []any{"deepseek-words-v1", q.Recipient.Mode, q.Recipient.Profile, q.Recipient.KeyVersion, plan.Evidence(), q.Template, body}
+	} else if plan.Step() == policy.Ask || plan.Step() == policy.Understand {
 		key = []any{"offline-chat-v1", plan.Digest(), body}
 	} else {
 		// 协议请求只有指令和编号字段，不能从正文恢复模板用途与版本。
@@ -112,6 +127,8 @@ func (q Request) resultKey(plan policy.ModelPlan, body string) (string, error) {
 
 // Reply 是一次离线模拟的最小回应。原始协议报文和凭据不得传给业务层。
 type Reply struct {
+	// 仅协议适配处可用。编号只保留摘要，原因只允许本机枚举。
+	responseID, requestID, reason string
 	// Finish 仅 stop 表示完整，limit 和 refused 是明确拒绝，timeout 不能证明送达。
 	Finish string
 	// Content 限固定样本或隔离接收端核实过的单条文本。
@@ -127,9 +144,11 @@ type Transport interface {
 }
 
 type delivery struct {
-	recipient Recipient
-	body      string
-	late      func(string) error
+	// credential 只交给绑定的单次回环传输，固定回答永远得不到此字段。
+	credential string
+	recipient  Recipient
+	body       string
+	late       func(string) error
 }
 
 // Transfer 仅作进程内离线替身。回调由本次尝试绑定，不能自行指定任务或覆盖结果。
@@ -146,6 +165,10 @@ func matchesTransport(send Transport, loopback bool, r Recipient) bool {
 		return false
 	}
 	target, valid := send.destination()
+	if r.Mode != "" {
+		_, isTrial := send.(*Trial)
+		return r.Mode == "isolated" && isTrial && valid && r.Target == target
+	}
 	if loopback {
 		return valid && target != "" && target == r.Profile.Endpoint
 	}
@@ -192,7 +215,7 @@ func call(ctx context.Context, d *local.Data, p *policy.Policy, q Request, send 
 	if err != nil {
 		return nil, err
 	}
-	c := intent{Loopback: q.loopback, Job: q.Job, Step: plan.Step(), Scope: plan.Digest(), Approval: q.Approval, Recipient: q.Recipient.Fingerprint(), Model: q.Recipient.Profile.Name, Service: q.Recipient.service(), Request: hashBytes([]byte(body)), Result: result, Evidence: plan.Evidence()}
+	c := intent{Mode: q.Recipient.Mode, Loopback: q.loopback || q.Recipient.Mode == "isolated", Job: q.Job, Step: plan.Step(), Scope: plan.Digest(), Approval: q.Approval, Recipient: q.Recipient.Fingerprint(), Model: q.Recipient.Profile.Name, Service: q.Recipient.service(), Request: hashBytes([]byte(body)), Result: result, Evidence: plan.Evidence()}
 	grant, release, err := p.AcquireOffline(ctx, q.Approval, plan)
 	if err != nil {
 		return nil, err
@@ -235,6 +258,7 @@ func call(ctx context.Context, d *local.Data, p *policy.Policy, q Request, send 
 			var reply Reply
 			if work != nil {
 				reply = work(wait)
+				work = nil // 等待回执只需结果，勿让重复查询继续持有认证值。
 			}
 			out, failure = receive(wait, d, p, plan, a, reply)
 		})
@@ -259,7 +283,21 @@ func handoff(ctx context.Context, d *local.Data, p *policy.Policy, plan policy.M
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return send.accept(delivery{r, body, func(raw string) error { return supplement(d, c, []byte(raw)) }}), nil
+	msg := delivery{recipient: r, body: body, late: func(raw string) error { return supplement(d, c, []byte(raw)) }}
+	if r.Mode == "isolated" {
+		// 登记后仍可换钥或改设置。与撤销共用锁，重读版本并只在最后一次核对通过时移交认证头。
+		current, err := resolveDeepSeek(d, c.Step != policy.Ask, r.Target)
+		if err != nil || current != r {
+			return nil, ErrConflict
+		}
+		if err = d.WithKey(r.slot(), r.Profile.accountID(), r.KeyVersion, func(key string) { msg.credential = key }); err != nil {
+			return nil, ErrConflict
+		}
+		if ctx.Err() != nil || !g.Current() {
+			return nil, ErrConflict
+		}
+	}
+	return send.accept(msg), nil
 }
 
 // 发送意图已经落盘，恢复代码没有这份现场证据。禁止从其他入口回退状态。
@@ -286,7 +324,7 @@ func receive(ctx context.Context, d *local.Data, p *policy.Policy, plan policy.M
 	var release func()
 	if a.Intent.Loopback && r.Finish == "stop" {
 		var err error
-		release, err = p.AcquireResponse(ctx, plan)
+		release, err = p.AcquireResponse(ctx, a.Intent.Approval, plan)
 		if err != nil {
 			// 撤权后仍需核算已发生的传输，不保存正文。
 			r.Content, r.Finish = "", "malformed"
@@ -308,6 +346,9 @@ func receive(ctx context.Context, d *local.Data, p *policy.Policy, plan policy.M
 	a = stored
 	u = a.usage().merge(u)
 	a.Tokens = &u
+	if a.Intent.Mode == "isolated" {
+		a.ResponseID, a.RequestID, a.Reason = r.responseID, r.requestID, r.reason
+	}
 	switch r.Finish {
 	case "stop":
 		if len(r.Content) > 64<<10 || !utf8.ValidString(r.Content) {

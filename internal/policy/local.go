@@ -277,7 +277,11 @@ func (d decisions) revoked(id string) bool {
 
 func (d decisions) canRevoke(id string, action Action) bool {
 	for _, e := range d.Entries {
-		if d.grantID(e.Command.RequestKey) == id {
+		approval := d.grantID(e.Command.RequestKey)
+		if e.Command.Simulation != nil && e.Command.Simulation.Stage && ResponseGrant(approval) == id {
+			return action == Revoke && !d.revoked(id)
+		}
+		if approval == id {
 			return action.canEnd(e.Command.Action) && !d.revoked(id)
 		}
 	}
@@ -366,6 +370,14 @@ func (p *Policy) load() (decisions, error) {
 				return decisions{}, ErrUnverified
 			}
 			active[c.Grant] = ""
+		}
+		if c.Simulation != nil && c.Simulation.Stage {
+			// 同一份签收原子保存两个许可。两种撤销各消耗一次依据，不能撤销一项后连带丢失另一项。
+			response := ResponseGrant(id)
+			if _, duplicate := active[response]; duplicate {
+				return decisions{}, ErrUnverified
+			}
+			active[response] = Store
 		}
 		active[id] = c.Action
 	}

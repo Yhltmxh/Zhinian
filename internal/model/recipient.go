@@ -15,14 +15,31 @@ type Simulation struct {
 	credential *local.DemoCredential
 }
 
-// Recipient 只含供用户核对的服务身份和选项。没有传输入口或凭据引用。
+// Recipient 绑定服务、模式与可核对的配置，不含密钥或测试地址。
 type Recipient struct {
+	// Mode 缺省仍为旧版固定回答。local 仅供配置和预览，isolated 只核对本机传输。
+	Mode string `json:"mode,omitzero"`
+	// KeyVersion 是可失效的随机版本，不能恢复任何密钥片段。
+	KeyVersion string `json:"keyVersion,omitzero"`
+	// Target 仅在隔离试验绑定启动时生成的回环接收端身份。
+	Target string `json:"target,omitzero"`
 	// Revision 绑定当前设置，即使改回旧值也须重看预览。
 	Revision uint64 `json:"revision"`
 	// Override 为真表示整组选项来自词典专用配置。
 	Override bool `json:"override"`
 	// Profile 为本批唯一接收方，不重试、不切备用。
 	Profile Profile `json:"profile"`
+}
+
+// Valid 验证已登记的配置与模式组合，不表示当前凭据或审批仍有效。
+func (r Recipient) Valid() bool {
+	if r.Revision == 0 || !r.Profile.valid() {
+		return false
+	}
+	if r.Mode == "" {
+		return r.KeyVersion == "" && r.Target == ""
+	}
+	return r.Profile.DeepSeek() && digestPattern.MatchString(r.KeyVersion) && (r.Mode == "local" && r.Target == "" || r.Mode == "isolated" && digestPattern.MatchString(r.Target))
 }
 
 // Fingerprint 固定设置来源、修订和所有模型选项。该摘要本身不代表授权。

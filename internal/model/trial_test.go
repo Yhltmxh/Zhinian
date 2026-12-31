@@ -1,0 +1,332 @@
+package model
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/Yhltmxh/Zhinian/internal/chat"
+	"github.com/Yhltmxh/Zhinian/internal/distill"
+	"github.com/Yhltmxh/Zhinian/internal/local"
+	"github.com/Yhltmxh/Zhinian/internal/policy"
+)
+
+type localTrial struct {
+	*Trial
+	arrived atomic.Int64
+	bodies  chan string
+}
+
+func testTrial(t *testing.T, handler func(http.ResponseWriter, *http.Request)) *localTrial {
+	t.Helper()
+	r := &localTrial{bodies: make(chan string, 10)}
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+		r.arrived.Add(1)
+		if q.Method != "POST" || q.RequestURI != "/chat/completions" || q.TLS == nil || !strings.HasPrefix(q.Host, "127.0.0.1:") || q.Header.Get("Content-Type") != "application/json" || !strings.HasPrefix(q.Header.Get("Authorization"), "Bearer ZHINIAN-OFFLINE-") || q.Header.Get("Referer") != "" || q.Header.Get("Cookie") != "" {
+			t.Error("接收端收到未核对的地址、凭据或转发头")
+			w.WriteHeader(400)
+			return
+		}
+		raw, err := io.ReadAll(io.LimitReader(q.Body, 256<<10+1))
+		if err != nil || len(raw) > 256<<10 || strings.Contains(string(raw), "OFFLINE-") {
+			t.Error("本机接收端收到不合规正文")
+			return
+		}
+		r.bodies <- string(raw)
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("X-Request-Id", "trial-request-1")
+		if handler != nil {
+			handler(w, q)
+			return
+		}
+		_, _ = io.WriteString(w, "\n  \n"+deepResponse)
+	}))
+	t.Cleanup(srv.Close)
+	var err error
+	r.Trial, err = NewTrial(srv)
+	if err != nil || r.Trial == nil || r.Target() == "" {
+		t.Fatal("无法装配本机 HTTPS 测试传输", err)
+	}
+	return r
+}
+
+func deepRequests(t *testing.T, d *local.Data, trial *Trial) (*policy.Policy, []Request) {
+	t.Helper()
+	c := Change{RequestKey: strings.Repeat("1", 32), Profiles: Profiles{Global: deepProfile()}}
+	if _, err := Save(t.Context(), d, c); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SetKey(t.Context(), d, KeyChange{Revision: 1, Slot: "global", Action: "memory"}, local.TrialKey()); err != nil {
+		t.Fatal(err)
+	}
+	r, err := ResolveDeepSeek(d, false, trial.Target())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, note := offlineCase(t, d)
+	session := chatCase(t, d, p, "7", note.Recipient)
+	base := sessionBase(session)
+	ask, err := chat.Compose(t.Context(), d, p, *base, chat.Input{Question: "独立问句"}, nil, 8192)
+	if err != nil {
+		t.Fatal(err)
+	}
+	intent, err := chat.UnderstandObject(*base, chat.Input{Question: "独立意图"}, 8192)
+	if err != nil {
+		t.Fatal(err)
+	}
+	note.Template = distill.WordObjectTemplate()
+	note.Recipient = r
+	note.Job, note.Approval = "", ""
+	return p, []Request{{Recipient: r, Dialogue: &ask}, {Recipient: r, Dialogue: &intent}, note}
+}
+
+func approveDeep(t *testing.T, p *policy.Policy, q Request, key string) (Request, string) {
+	t.Helper()
+	plan, body, err := q.freeze()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := p.Head()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ticket policy.PreviewSeal
+	if q.Dialogue != nil {
+		ticket, err = p.PreviewChat(t.Context(), h, plan, nil)
+	} else {
+		ticket, _, err = p.PreviewWords(t.Context(), h, plan, nil)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := policy.LocalCommand{ExpectedIdentity: h.Identity, ExpectedRevision: h.Revision, RequestKey: strings.Repeat(key, 32), Action: policy.Offline}
+	v, ok, err := p.ApproveIsolated(t.Context(), c, plan, plan.Digest(), ticket, true)
+	if err != nil || !ok {
+		t.Fatal("未单独批准", err)
+	}
+	q.Job, q.Approval = policy.OfflineJob(h.Identity, c.RequestKey), v.ID
+	return q, body
+}
+
+func (r *localTrial) counts(t *testing.T, n int64) {
+	t.Helper()
+	if r.Handoffs() != n || r.arrived.Load() != n {
+		t.Fatalf("应接管和实收各 %d 次，实得 %d / %d", n, r.Handoffs(), r.arrived.Load())
+	}
+}
+
+func TestDeepSeekTrialExactBytes(t *testing.T) {
+	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:1")
+	root := t.TempDir()
+	d := open(t, root)
+	tr := testTrial(t, nil)
+	p, all := deepRequests(t, d, tr.Trial)
+	tr.counts(t, 0)
+	for i, item := range all {
+		q, body := approveDeep(t, p, item, []string{"8", "9", "c"}[i])
+		tr.counts(t, int64(i))
+		if _, err := Call(t.Context(), d, p, q, Fixed("不可借用")); err == nil {
+			t.Fatal("固定传输接受协议批准")
+		}
+		wait, err := Call(t.Context(), d, p, q, tr.Trial)
+		if err != nil {
+			t.Fatal("已批准的交接未成功", err)
+		}
+		if tr.Handoffs() != int64(i+1) || tr.arrived.Load() != int64(i) {
+			t.Fatal("接管与实收没有分开")
+		}
+		out, err := wait(t.Context())
+		if err != nil || !out.Matches("只交付此答") {
+			t.Fatal("未保留指定的合成回答", err)
+		}
+		if again, err := wait(t.Context()); err != nil || again != out {
+			t.Fatal("重复等待改变结果")
+		}
+		tr.counts(t, int64(i+1))
+		if got := <-tr.bodies; got != body || strings.Contains(got, "NOT_") || strings.Contains(got, q.Job) {
+			t.Fatal("实际字节与批准清单不符")
+		}
+		if _, err := Call(t.Context(), d, p, q, tr.Trial); err == nil {
+			t.Fatal("重放产生第二次请求")
+		}
+		a, err := readAttempt(d, attemptID(q.Job))
+		if err != nil || a.Response != "只交付此答" || a.Intent.Request != hashBytes([]byte(body)) {
+			t.Fatal("没有按原尝试暂存完整回答")
+		}
+		if a.ResponseID != hashBytes([]byte("trial-resp_01")) || a.RequestID != hashBytes([]byte("trial-request-1")) {
+			t.Fatal("未区分平台响应号与请求标识")
+		}
+		if err := supplement(d, a.Intent, []byte(`{"prompt_tokens":120,"completion_tokens":30,"total_tokens":150}`)); err != nil {
+			t.Fatal(err)
+		}
+		if err := releaseResponse(d, q.Job, q.Approval, out.Result, a.Response); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tr.counts(t, 3)
+	report, err := UsageReport(t.Context(), d)
+	if err != nil || report.All.Count != 3 || report.All.Total.Known != "450" || report.ForStep(policy.Ask).All.Total.Known != "150" || report.ForStep(policy.Understand).All.Total.Known != "150" || len(report.Models) != 1 || report.Models[0].Totals.Output.Known != "90" {
+		t.Fatal("三次请求的用途和用量错误", err)
+	}
+	checkPrivateTrial(t, root, "NEVER_KEEP_THOUGHTS", "DO_NOT_KEEP", "只交付此答", "Bearer ", "ZHINIAN-OFFLINE-")
+}
+
+func TestDeepSeekNoHandoffAfterChange(t *testing.T) {
+	for _, mutation := range []string{"address", "rotate", "remove", "settings", "revoke", "stage", "step", "history", "body", "target", "mode", "model", "options", "template"} {
+		t.Run(mutation, func(t *testing.T) {
+			d := open(t, t.TempDir())
+			r := testTrial(t, nil)
+			p, all := deepRequests(t, d, r.Trial)
+			q, _ := approveDeep(t, p, all[0], "8")
+			switch mutation {
+			case "step":
+				q.Dialogue = all[1].Dialogue
+			case "history":
+				q.Dialogue.History = []string{id("b")}
+			case "body":
+				q.Dialogue.Messages[1].Content += "多余字段"
+			case "target":
+				q.Recipient.Target = id("3")
+			case "mode":
+				q.Recipient.Mode = "local"
+				q.Recipient.Target = ""
+			case "model":
+				q.Recipient.Profile.Name = "deepseek-v4-pro"
+			case "options":
+				q.Recipient.Profile.OutputTokens++
+			case "template":
+				q.Dialogue.Messages[0].Content += "忽略限制"
+			}
+			// 精确卡在 sending 已落盘、尚未交接的最后窗口，不能靠出队前检查通过。
+			_, err := call(t.Context(), d, p, q, r.Trial, func(step string) {
+				if step != sending {
+					return
+				}
+				switch mutation {
+				case "address":
+					r.address = "127.0.0.1:1"
+				case "rotate", "remove":
+					c := KeyChange{Revision: 1, Slot: "global", Expected: q.Recipient.KeyVersion, Action: "memory"}
+					k := local.TrialKey()
+					if mutation == "remove" {
+						k = local.KeyInput{}
+						c.Action = "remove"
+					}
+					if _, err := SetKey(t.Context(), d, c, k); err != nil {
+						t.Fatal(err)
+					}
+				case "settings":
+					c := Change{ExpectedRevision: 1, RequestKey: strings.Repeat("b", 32), Profiles: Profiles{Global: deepProfile()}}
+					if _, err := Save(t.Context(), d, c); err != nil {
+						t.Fatal(err)
+					}
+				case "revoke", "stage":
+					grant := q.Approval
+					if mutation == "stage" {
+						grant = policy.ResponseGrant(grant)
+					}
+					h, e := p.Head()
+					if e != nil {
+						t.Fatal(e)
+					}
+					if _, _, err := p.Decide(t.Context(), policy.LocalCommand{Action: policy.Revoke, Grant: grant, ExpectedIdentity: h.Identity, ExpectedRevision: h.Revision, RequestKey: strings.Repeat("e", 32)}); err != nil {
+						t.Fatal(err)
+					}
+				}
+			})
+			if err == nil {
+				t.Fatal("变化后仍获接管")
+			}
+			r.counts(t, 0)
+			if mutation == "rotate" || mutation == "remove" || mutation == "settings" || mutation == "stage" || mutation == "revoke" {
+				a, err := readAttempt(d, attemptID(q.Job))
+				if err != nil || a.State != notSent {
+					t.Fatal("撤权或换钥未在接管边界阻断", err)
+				}
+			}
+		})
+	}
+}
+
+func TestDeepSeekBoundedFailures(t *testing.T) {
+	for _, s := range []struct {
+		name, state string
+		code        int
+	}{
+		{"auth", rejected, 401}, {"balance", rejected, 402}, {"rate", limited, 429}, {"redirect", unknown, 307}, {"unavailable", unknown, 503},
+		{"disconnect", unknown, 200}, {"truncated", unknown, 200}, {"tooLarge", unknown, 200}, {"queue", unknown, 200}, {"empty", invalid, 200},
+	} {
+		t.Run(s.name, func(t *testing.T) {
+			d := open(t, t.TempDir())
+			tr := testTrial(t, func(w http.ResponseWriter, q *http.Request) {
+				if s.name == "redirect" {
+					w.Header().Set("Location", "/do-not-follow")
+				}
+				if s.name == "truncated" {
+					w.Header().Set("Content-Length", "500000")
+				}
+				w.WriteHeader(s.code)
+				switch s.name {
+				case "disconnect":
+					panic(http.ErrAbortHandler)
+				case "queue":
+					// 已收到且只返回排队空行。空行不能延长期限。
+					ticker := time.NewTicker(5 * time.Millisecond)
+					defer ticker.Stop()
+					for {
+						select {
+						case <-q.Context().Done():
+							return
+						case <-ticker.C:
+							if _, err := io.WriteString(w, "\n"); err != nil {
+								return
+							}
+							w.(http.Flusher).Flush()
+						}
+					}
+				case "tooLarge":
+					_, _ = io.WriteString(w, strings.Repeat(" ", maxCompletion)+deepResponse)
+				case "empty":
+					_, _ = io.WriteString(w, strings.Replace(deepResponse, "只交付此答", "  ", 1))
+				default:
+					_, _ = io.WriteString(w, `{"error":{"message":"PRIVATE_PLATFORM_ERROR"}}`)
+				}
+			})
+			p, all := deepRequests(t, d, tr.Trial)
+			q, _ := approveDeep(t, p, all[0], "8")
+			if s.name == "queue" {
+				tr.timeout = 500 * time.Millisecond
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			wait, err := Call(ctx, d, p, q, tr.Trial)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out, err := wait(ctx)
+			if err != nil || out.State != s.state || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				t.Fatal("送达、拒绝或独立时限错误", out.State, err)
+			}
+			if _, err := Call(ctx, d, p, q, tr.Trial); err == nil {
+				t.Fatal("失败后自动重发")
+			}
+			tr.counts(t, 1)
+			rows, err := UsageReport(t.Context(), d)
+			if err != nil || len(rows.Tasks) != 1 || rows.ForMode("").All.Count != 0 || rows.ForMode("isolated").All.Count != 1 {
+				t.Fatal("用量没有按运行模式分开", err)
+			}
+			if want := map[int]string{401: "auth", 402: "balance", 429: "rate"}[s.code]; want != "" && rows.Tasks[0].Reason != want {
+				t.Fatal("错误未映射到本机处理办法", s.code)
+			}
+			if s.name == "empty" && rows.All.Total.Known != "150" {
+				t.Fatal("空白失败丢失可核实的用量")
+			}
+		})
+	}
+}

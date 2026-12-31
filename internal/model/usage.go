@@ -207,6 +207,8 @@ type TaskUsage struct {
 	Started time.Time `json:"started"`
 	// State 描述传输证据，不能代替业务完成状态。
 	State string `json:"state"`
+	// Reason 只给出本机核实的下一步原因，不含服务返回的说明。
+	Reason string `json:"reason,omitzero"`
 	// ModelUsage 是单任务的读数，不应与模型汇总相加。
 	ModelUsage
 }
@@ -258,6 +260,17 @@ func (t TaskUsage) Belongs(step, approval, result string) bool {
 	return t.step == step && t.approval == approval && t.result == result
 }
 
+// ForMode 从同批尝试中仅统计指定模式，空值指旧版演示。
+func (r Report) ForMode(mode string) Report {
+	var rows []attempt
+	for _, a := range r.rows {
+		if a.Intent.Mode == mode {
+			rows = append(rows, a)
+		}
+	}
+	return summarize(rows)
+}
+
 // ForStep 从同一批已核对的尝试生成一种用途的任务与模型合计。
 func (r Report) ForStep(step string) Report {
 	var rows []attempt
@@ -274,7 +287,7 @@ func summarize(rows []attempt) Report {
 	groups := make(map[string]Totals)
 	for _, a := range rows {
 		name := a.Intent.Model
-		t := TaskUsage{step: a.Intent.Step, approval: a.Intent.Approval, result: a.Intent.Result, Job: a.Intent.Job, Attempt: a.ID, Started: a.Started, State: a.State}
+		t := TaskUsage{Reason: a.Reason, step: a.Intent.Step, approval: a.Intent.Approval, result: a.Intent.Result, Job: a.Intent.Job, Attempt: a.ID, Started: a.Started, State: a.State}
 		t.Model = name
 		t.Totals.add(a)
 		result.Tasks = append(result.Tasks, t)

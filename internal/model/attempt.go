@@ -37,6 +37,8 @@ var (
 
 // 每个任务只签收一个逻辑步骤和一次发送。审批、请求与去重各用自己的证据。
 type intent struct {
+	// Mode 在第三阶段只允许 isolated。缺省仍是旧版合成试验。
+	Mode string `json:"mode,omitzero"`
 	// Loopback 只指本机合成协议试验。缺省仍为进程内固定回答。
 	Loopback bool `json:"loopback,omitzero"`
 	// Job 是签收号，丢回执后仍按同一编号核对。
@@ -69,6 +71,9 @@ func hashBytes(b []byte) string {
 }
 
 func (c intent) valid() bool {
+	if c.Mode != "" && (c.Mode != "isolated" || !c.Loopback) {
+		return false
+	}
 	if c.Retry != "" && !digestPattern.MatchString(c.Retry) {
 		return false
 	}
@@ -119,6 +124,12 @@ type attempt struct {
 	State string `json:"state"`
 	// Started 记录首次登记时间，查询时不随重启或补报改变。
 	Started time.Time `json:"started"`
+	// ResponseID 只存经校验的响应编号的摘要，不向调用者返回原值。
+	ResponseID string `json:"responseID,omitzero"`
+	// RequestID 单独关联平台的请求标识摘要，缺失或不合格时为空。
+	RequestID string `json:"requestID,omitzero"`
+	// Reason 为本机归类的失败原因，禁止使用服务错误文本。
+	Reason string `json:"reason,omitzero"`
 	// Response 仅隔离协议试验暂存已收到的合成纯文本。凭据、扩展和原报文不落盘。
 	Response string `json:"response,omitzero"`
 	// Removal 仅用于协议暂存。第一代清除时留下标志，第二代覆盖旧槽才算完成。
@@ -137,6 +148,25 @@ type attempt struct {
 func attemptID(job string) string { return hashBytes([]byte("offline-attempt-v1\x00" + job)) }
 
 func (a attempt) valid() bool {
+	if a.ResponseID != "" && !digestPattern.MatchString(a.ResponseID) || a.RequestID != "" && !digestPattern.MatchString(a.RequestID) {
+		return false
+	}
+	if (a.ResponseID != "" || a.RequestID != "" || a.Reason != "") && a.Intent.Mode != "isolated" {
+		return false
+	}
+	switch a.Reason {
+	case "auth", "balance":
+		if a.State != rejected {
+			return false
+		}
+	case "rate":
+		if a.State != limited {
+			return false
+		}
+	case "":
+	default:
+		return false
+	}
 	u := a.usage()
 	if u.Input < -2 || u.Output < -2 || u.Total < -3 || a.Started.IsZero() {
 		return false

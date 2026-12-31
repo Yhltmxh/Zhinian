@@ -81,7 +81,7 @@ func Save(ctx context.Context, data *local.Data, c Change) (Settings, error) {
 		v := *c.Profiles.Dictionary
 		c.Profiles.Dictionary = &v
 	}
-	if !c.valid() {
+	if !c.valid() || !c.Profiles.selectable() {
 		return Settings{}, ErrInvalid
 	}
 	lock := data.CommitLock()
