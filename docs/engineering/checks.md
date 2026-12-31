@@ -71,6 +71,8 @@ node web/deepseek-e2e.mjs
 
 `TestIsolatedRetryDuringMissingTurn` 和 `TestIsolatedRetryDuringMissingResult` 共 11 例。分别移走消息、在批准保存后中断、在正式发布后移走结果。换会话或凭据不能免除风险确认。待核状态随原结果恢复解除，旧批准失效。另批的新尝试要分开核账、保存和阅读。`TestIsolatedRetryRechecksPublicationAtHandoff` 另在写入 `sending` 后移走或放回正式结果。两种情况均须零新增接管与实收，新尝试记为未发。
 
+`TestIsolatedRetryWhileTurnUnavailable` 在问答和理解本句的三个强停时点分别移走原消息。清理后在新会话另批同一句，再问无关问题。各执行一次，旧任务仍待核。放回原消息后只补原进度，三份用量按原尝试核对。
+
 [3C 的真实请求](../roadmap.md#首次真实-api-交付怎样验收)只在另获授权的 Windows 实例逐次进行。自动检查不使用真实凭据，不调用 DeepSeek。离线结果、Windows 实测和平台证据分别记录。
 
 ## 提交与 PR 消息检查

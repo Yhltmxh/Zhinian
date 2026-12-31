@@ -13,10 +13,15 @@ import (
 	"github.com/Yhltmxh/Zhinian/internal/policy"
 )
 
-// 本组一份合成副本只做一次请求。连同旧槽逐字检查，不只看当前快照的状态字段。
 func checkCleared(t *testing.T, root string) {
 	t.Helper()
-	slots := 0
+	checkClearedAttempts(t, root, 1)
+}
+
+// 按实际尝试分别检查新旧两槽和其他临时文件，不能让一笔的清理掩盖另一笔。
+func checkClearedAttempts(t *testing.T, root string, attempts int) {
+	t.Helper()
+	slots := make(map[string]int)
 	err := filepath.WalkDir(filepath.Join(root, "private", "attempts"), func(path string, item os.DirEntry, err error) error {
 		if err != nil || item.IsDir() {
 			return err
@@ -31,12 +36,17 @@ func checkCleared(t *testing.T, root string) {
 			}
 		}
 		if item.Name() == "1.json" || item.Name() == "0.json" {
-			slots++
+			slots[filepath.Dir(path)]++
 		}
 		return nil
 	})
-	if err != nil || slots != 2 {
-		t.Fatal("未完整核对两代尝试")
+	if err != nil || len(slots) != attempts {
+		t.Fatal("未完整核对每次尝试")
+	}
+	for _, n := range slots {
+		if n != 2 {
+			t.Fatal("缺少尝试快照的一代")
+		}
 	}
 }
 

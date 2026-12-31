@@ -324,6 +324,12 @@ func (a *App) processChat(ctx context.Context, want chatRecord) error {
 // 持应用锁先核对已落稳的原消息，再续验暂存。清理两代之后才更新任务，
 // 中断后只核对已有正式回答，不能从已撤下的暂存或演示样本补造内容。
 func (a *App) finishIsolatedChat(ctx context.Context, r chatRecord, out model.Outcome) error {
+	// 已按原尝试确认送达。消息暂不可核时保留原进度，清理循环仍按期撤下暂存。
+	// 下次只复查原任务，不重发。其他任务仍须分别通过核账、查重和接管前复核。
+	if _, err := chat.AnswerSaved(a.data, r.Job.ID); err != nil {
+		a.notifyCleanup()
+		return ctx.Err()
+	}
 	state, err := a.verifyChatResponse(ctx, r, out)
 	switch {
 	case ctx.Err() != nil:
