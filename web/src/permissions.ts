@@ -250,15 +250,47 @@ function grant(v: unknown): Grant {
   };
 }
 
+// 单次任务的派发和暂存共用一次修订。只有用途、签收时刻和到期时间都匹配时才能合并计数。
+// 两项独立失效，重启后还可能只剩暂存。这里的计数只检查清单，不用于授权。
+function grantRevisions(grants: Grant[]) {
+  const key = (g: Grant) =>
+    [
+      g.source === "ime-model" ? "dictionary.suggest" : g.collection,
+      g.time,
+      g.expires,
+    ].join("|");
+  const sends = new Map<string, number>();
+  for (const g of grants)
+    if (g.action === "offline") sends.set(key(g), (sends.get(key(g)) ?? 0) + 1);
+  let revisions = grants.length;
+  for (const g of grants)
+    if (g.source === "model-response") {
+      const available = sends.get(key(g)) ?? 0;
+      if (available) {
+        sends.set(key(g), available - 1);
+        revisions--;
+      }
+    }
+  return revisions;
+}
+
 /** 确认清单和策略版本相符，避免把不可识别的许可当成可撤销对象。 */
 export function permissions(value: unknown): Permissions {
   if (!record(value) || !record(value.head) || !Array.isArray(value.grants))
     return invalid();
   const { identity, revision } = value.head;
-  if (!digest(identity) || !count(revision) || value.grants.length > revision)
+  if (
+    !digest(identity) ||
+    !count(revision) ||
+    value.grants.length > 2 * revision
+  )
     return invalid();
   const grants = value.grants.map(grant);
-  if (new Set(grants.map((g) => g.id)).size !== grants.length) return invalid();
+  if (
+    grantRevisions(grants) > revision ||
+    new Set(grants.map((g) => g.id)).size !== grants.length
+  )
+    return invalid();
   const previews = value.previews;
   if (previews === undefined) return { head: { identity, revision }, grants };
   if (
