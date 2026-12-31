@@ -214,7 +214,7 @@ func (a *App) chatTurns(ctx context.Context, id string) (ChatView, error) {
 		if r.Job.State != "completed" {
 			turn.Answer = ""
 		}
-		entry := ChatEntry{Turn: turn, Task: r.Job, Step: r.Step, Recipient: r.Recipient}
+		entry := ChatEntry{Turn: turn, Task: r.Job, Step: r.Step, Recipient: r.Recipient.ForHistory()}
 		if r.Step == policy.Understand && r.Job.State == "completed" {
 			proposal, e := chat.VerifyIntent(turn.Question, turn.Answer)
 			if e != nil {

@@ -185,6 +185,13 @@ test("三种用途按同一时点核账，不能漏项、重复或混入任务�
   };
   assert.equal(conversation(view, id).turns[0].answer, "原回答");
   assert.throws(() => conversation(view, id, "isolated"));
+  const older = structuredClone(view);
+  older.turns[0].recipient.profile.account = "SK-测试组";
+  older.turns[0].recipient.profile.provider = "Bearer 合成";
+  const original = conversation(older, id);
+  assert.equal(original.turns[0].answer, "原回答");
+  assert.doesNotMatch(JSON.stringify(original), /SK-测试组|Bearer 合成/u);
+  assert.throws(() => conversation(older, id, "local"));
   const other = "b".repeat(64);
   const doubled = {
     ...total,

@@ -25,14 +25,13 @@ export interface Profiles {
 /** 未设置时修订为零，随后只使用最新设置。 */
 export interface Settings {
   /** 独立于策略修订。 */ revision: number;
-  /** 从未配置时为空。 */ profiles: Profiles | null;
+  /** 首次设置前为空。旧设置不适用时仅保留修订供重配。 */ profiles: Profiles | null;
 }
 
 function alias(v: unknown): v is string {
   return (
     typeof v === "string" &&
     v.trim() === v &&
-    !/^(?:sk-|zhinian-offline-|bearer )/iu.test(v) &&
     /^[\p{L}\p{N}][\p{L}\p{N} _.-]{0,63}$/u.test(v)
   );
 }
@@ -93,13 +92,18 @@ function storedProfile(v: unknown): v is Profile {
   );
 }
 
+const sensitive = (name: string) =>
+  /^(?:sk-|zhinian-offline-|bearer )/iu.test(name);
+
 /** 新提交只接受固定 DeepSeek 选项或完整的离线示例。 */
 export function profile(v: unknown): v is Profile {
   return (
     storedProfile(v) &&
+    !sensitive(v.account) &&
+    !sensitive(v.provider) &&
     (v.provider !== "DeepSeek"
       ? /^https:\/\/[^/:]+\.invalid(?::\d+)?(?:\/|$)/u.test(v.endpoint) &&
-        !/^(?:sk-|zhinian-offline-)/iu.test(v.name)
+        !sensitive(v.name)
       : v.endpoint === deepSeek.endpoint &&
         (v.name === deepSeek.name || v.name === "deepseek-v4-pro") &&
         v.contextTokens <= 1000000 &&
@@ -120,7 +124,8 @@ function parseSettings(value: unknown, stored: boolean): Settings {
   )
     return invalid();
   const { revision, profiles } = value;
-  if (revision === 0 && profiles === null) return { revision, profiles };
+  if ((revision === 0 || stored) && profiles === null)
+    return { revision, profiles };
   if (
     !revision ||
     !record(profiles) ||
@@ -201,7 +206,16 @@ export function recipient(v: unknown, dictionary: boolean, mode: Mode) {
   };
   if (!mode) {
     if (Object.keys(v).length !== 3) return invalid();
-    return base;
+    // 兼容旧服务返回的合法离线别名。疑似凭据不得进入页面或派发选项。
+    const p = v.profile;
+    return {
+      ...base,
+      profile: {
+        ...p,
+        provider: sensitive(p.provider) ? "旧服务商已隐藏" : p.provider,
+        account: sensitive(p.account) ? "旧别名已隐藏" : p.account,
+      },
+    };
   }
   if (
     v.mode !== mode ||

@@ -260,3 +260,30 @@ func TestHistoryReconcilesOriginalRecipientBeforeFiltering(t *testing.T) {
 		t.Fatal("把原尝试记到了另一接收方", err)
 	}
 }
+
+func TestOldChatAliasesMaskedAfterReconciliation(t *testing.T) {
+	a := chatDemo(t, t.TempDir())
+	id := setupChat(t, a)
+	ctx := t.Context()
+	j, err := a.SubmitChat(ctx, chatSend(t, a, id, "3", "旧版签收问题", 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := a.readChatJob(j.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 模拟旧格式中尚未接管的签收。原接收方指纹在任务内保持不变，只有交付的别名需隐藏。
+	r.Recipient.Profile.Account, r.Recipient.Profile.Provider = "SK-测试组", "Bearer 合成"
+	if _, err = a.saveChatJob(r, "not_sent"); err != nil {
+		t.Fatal(err)
+	}
+	view, err := a.ChatTurns(ctx, id)
+	if err != nil || len(view.Turns) != 1 || view.Turns[0].Question != "旧版签收问题" || a.ConfirmDelivery(ctx, view) != nil {
+		t.Fatal("无法交付旧会话", err)
+	}
+	ensureOmitted(t, view, "SK-测试组", "Bearer 合成")
+	if original, e := a.readChatJob(j.ID); e != nil || original.Recipient != r.Recipient {
+		t.Fatal("交付时改写了历史", e)
+	}
+}

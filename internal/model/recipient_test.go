@@ -93,3 +93,48 @@ func TestRecipientBindsAllOptions(t *testing.T) {
 		}
 	}
 }
+
+func TestOldAliasesReadOnlyRevision(t *testing.T) {
+	for _, field := range []string{"global", "dictionary", "provider", "model"} {
+		t.Run(field, func(t *testing.T) {
+			d := open(t, t.TempDir())
+			c := command()
+			switch field {
+			case "global":
+				c.Profiles.Global.Account = "SK-测试组"
+			case "dictionary":
+				c.Profiles.Dictionary.Account = "ZHINIAN-OFFLINE-TEST"
+			case "provider":
+				c.Profiles.Global.Provider = "Bearer 旧示例"
+			case "model":
+				c.Profiles.Global.Name = "sk-sample"
+			}
+			if !c.valid() {
+				t.Fatal("这个样本不符合旧版语法")
+			}
+			raw, err := json.Marshal(record{Schema: 1, Change: c})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = d.SaveSnapshot("settings", "models", 0, raw); err != nil {
+				t.Fatal(err)
+			}
+			got, err := Load(d)
+			if err != nil || got.Revision != 1 || got.Profiles != nil {
+				t.Fatal("旧配置没有单独保留修订供重配", err)
+			}
+			var demo Simulation
+			if _, err = demo.ResolveChat(d); err == nil {
+				t.Fatal("旧别名进入新预览")
+			}
+			if _, err = Save(t.Context(), d, c); err != ErrInvalid {
+				t.Fatal("接受了旧别名的新提交", err)
+			}
+			next := command()
+			next.RequestKey, next.ExpectedRevision = strings.Repeat("c", 32), 1
+			if v, e := Save(t.Context(), d, next); e != nil || v.Revision != 2 || v.Profiles == nil {
+				t.Fatal("无法重配", e)
+			}
+		})
+	}
+}

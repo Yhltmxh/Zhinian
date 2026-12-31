@@ -348,3 +348,21 @@ test("旧版同名离线配置可以重配，不能据此新建 DeepSeek 许可"
     assert.throws(() => recipient(target, false, "local"));
   }
 });
+
+test("疑似敏感别名的旧设置只保留修订，不能重新提交", async () => {
+  const { modelQuery } = await import("../src/models/options.ts");
+  const safe = { revision: 2, profiles: null };
+  assert.deepEqual(modelQuery.parse(safe), safe);
+  for (const change of [
+    { account: "SK-测试组" },
+    { provider: "Bearer 合成" },
+    { account: "ZHINIAN-OFFLINE-XXXX" },
+  ]) {
+    const old = {
+      revision: 2,
+      profiles: { global: { ...profile, ...change }, dictionary: null },
+    };
+    assert.deepEqual(modelQuery.parse(old), safe);
+    assert.throws(() => settings(old));
+  }
+});

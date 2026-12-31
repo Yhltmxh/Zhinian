@@ -31,7 +31,7 @@ type Change struct {
 type Settings struct {
 	// Revision 初次保存前为零，此后每次保存递增。
 	Revision uint64 `json:"revision"`
-	// Profiles 仅首次设置前为空。
+	// Profiles 首次设置前为空。旧版设置不符合本轮选项时也只提供原修订用于重新配置。
 	Profiles *Profiles `json:"profiles"`
 }
 
@@ -71,6 +71,10 @@ func current(data *local.Data) (Settings, string, error) {
 // Load 从当前数据目录读本地设置，不接触远端或凭据。
 func Load(data *local.Data) (Settings, error) {
 	v, _, err := current(data)
+	// 旧版可填写本轮不接受的别名和端点。保留原修订供用户重配，不能回显或当作新预览的接收方。
+	if v.Profiles != nil && !v.Profiles.selectable() {
+		v.Profiles = nil
+	}
 	return v, err
 }
 

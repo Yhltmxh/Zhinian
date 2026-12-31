@@ -42,6 +42,20 @@ func (r Recipient) Valid() bool {
 	return r.Profile.DeepSeek() && digestPattern.MatchString(r.KeyVersion) && (r.Mode == "local" && r.Target == "" || r.Mode == "isolated" && digestPattern.MatchString(r.Target))
 }
 
+// ForHistory 仅生成历史展示副本。旧演示接受过与凭据前缀相同的别名，不能回显到工作台。
+// 请求、许可和回执的归属仍按未修改的原值核对。
+func (r Recipient) ForHistory() Recipient {
+	if r.Mode == "" {
+		if secretAlias(r.Profile.Provider) {
+			r.Profile.Provider = "旧服务商已隐藏"
+		}
+		if secretAlias(r.Profile.Account) {
+			r.Profile.Account = "旧别名已隐藏"
+		}
+	}
+	return r
+}
+
 // Fingerprint 固定设置来源、修订和所有模型选项。该摘要本身不代表授权。
 func (r Recipient) Fingerprint() string {
 	b, err := json.Marshal(r)
