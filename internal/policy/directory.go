@@ -31,3 +31,30 @@ func (p *Policy) watch(ctx context.Context) (context.Context, func(), error) {
 		p.mu.Unlock()
 	}, nil
 }
+
+// AcquireReads 在同一修订下复核一组具名读权。只用于已完成读取和解析后的短交接。
+// 调用方在移交或放弃时立即释放，不得持锁再调用其他策略入口。
+func (p *Policy) AcquireReads(ctx context.Context, h Head, wants []Access) (func(), error) {
+	p.mu.Lock()
+	if err := ctx.Err(); err != nil {
+		p.mu.Unlock()
+		return nil, err
+	}
+	d, err := p.load()
+	if err != nil {
+		p.mu.Unlock()
+		return nil, err
+	}
+	status := p.status(d)
+	if status.Head != h || len(wants) == 0 {
+		p.mu.Unlock()
+		return nil, ErrDenied
+	}
+	for _, w := range wants {
+		if w.Action != Read || w.Grant == "" || w.Record == "" || status.ReadGrant(w.Source, w.Collection, w.Record) != w.Grant {
+			p.mu.Unlock()
+			return nil, ErrDenied
+		}
+	}
+	return p.mu.Unlock, nil
+}

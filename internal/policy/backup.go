@@ -134,7 +134,7 @@ func (p *Policy) BackupHistory(ctx context.Context, permit BackupPermit) ([]byte
 		}
 		c := e.Command
 		// 撤销只有原决定号。按时间顺序一并剔除引用，避免旧备份泄露词表许可。
-		if c.Source == "ime" || excluded[c.Grant] {
+		if c.Source == "ime" || c.Source == "ime-note" || excluded[c.Grant] {
 			excluded[d.grantID(c.RequestKey)] = true
 			continue
 		}

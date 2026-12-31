@@ -58,7 +58,7 @@ const (
 	Collect Action = "collect"
 	// Store 只允许保存选定的本地原文。
 	Store Action = "store"
-	// Read 只供本机浏览选定原文版本或检查单个明确授权的库目录。
+	// Read 按来源、集合和记录分开核对本机阅读、主库检查或单个字段的词条用途。
 	Read Action = "read"
 	// Backup 仅授权单次备份到指定目录。两库和归档原文仍各需对应读权。
 	Backup Action = "backup"
@@ -82,7 +82,7 @@ type LocalCommand struct {
 	Source string `json:"source,omitzero"`
 	// Collection 用稳定本地集合标识排除跨账号复用。撤销时不传。
 	Collection string `json:"collection,omitzero"`
-	// Records 是选定原文版本的摘要或单个库根的身份，采集与撤销时为空。
+	// Records 绑定原文版本、库根身份或单项词条用途的文件版本、字段位置和字节摘要。采集与撤销时为空。
 	Records []string `json:"records,omitzero"`
 	// Intake 是从预检发起永久保存时消费过的接收许可，重交不能更换清单。
 	Intake string `json:"intake,omitzero"`
@@ -202,6 +202,10 @@ func (c LocalCommand) valid() bool {
 			return len(c.Records) == 0 && c.IMEVersion == 0
 		}
 		return c.IMEVersion > 0 && len(c.Records) == 1 && versionPattern.MatchString(c.Records[0]) && (c.Action == Store && c.Intake != "" || c.Action == Read)
+	}
+	// 单个显式属性的词条用途独立撤销，不能借目录读权或同文本的另一项代替。
+	if c.Source == "ime-note" {
+		return c.Action == Read && c.Grant == "" && (c.Collection == "title" || c.Collection == "tag") && len(c.Records) == 1 && versionPattern.MatchString(c.Records[0])
 	}
 	if c.Source == "markdown" {
 		return c.Action == Read && c.Grant == "" && (c.Collection == "vault" || c.Collection == "sources") &&
@@ -535,7 +539,7 @@ func (p *Policy) authorize(ctx context.Context, want Access) error {
 	if want.Source == "ime" && (want.Action == Store || want.Grant == "") {
 		return ErrDenied
 	}
-	if (want.Action != Collect && want.Action != Store && want.Action != Read) || want.Source == "markdown" && want.Grant == "" {
+	if (want.Action != Collect && want.Action != Store && want.Action != Read) || (want.Source == "markdown" || want.Source == "ime-note") && want.Grant == "" {
 		return ErrDenied
 	}
 	if err := ctx.Err(); err != nil {
