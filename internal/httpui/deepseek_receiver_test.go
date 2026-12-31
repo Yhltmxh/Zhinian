@@ -53,7 +53,7 @@ func sampleResponse(name string) localAnswer {
 		return localAnswer{2, 123, 19, askSystem, []string{walk, receivedWalk, askB}, ride}
 	case "intent":
 		return localAnswer{3, 143, 23, intentSystem, []string{codeRequest}, codeAnswer}
-	case "words", "decline":
+	case "words", "decline", "visibility":
 		return localAnswer{4, 173, 47, wordsSystem, []string{noteSelection}, noteAnswer}
 	case "start-go", "close", "cancel", "lost", "http":
 		return localAnswer{5, 89, 10, askSystem, []string{goQuestion}, goReply}

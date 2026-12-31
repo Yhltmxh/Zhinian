@@ -275,3 +275,46 @@ func TestIsolatedWordAfterReceipt(t *testing.T) {
 		})
 	}
 }
+
+func TestIsolatedWordCountRequiresRead(t *testing.T) {
+	for _, tc := range []struct{ name, answer string }{
+		{"empty", `{"candidates":[]}`}, {"two", trialObject},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := trialNoteCase(t, tc.answer)
+			ctx, a := t.Context(), f.a
+			j, _ := f.receive(t)
+			v := f.pending(t, j)
+			for _, state := range []string{"pending", "saved", "revoked"} {
+				switch state {
+				case "saved":
+					if _, e := a.SaveIMEResult(ctx, IMEResultPermit{Decision: imeDecision(t, a), ID: v.ID, IMEInput: v.IMEInput}); e != nil {
+						t.Fatal(e)
+					}
+				case "revoked":
+					read, e := a.AllowIMEResult(ctx, IMEResultPermit{Decision: imeDecision(t, a), ID: v.ID, IMEInput: v.IMEInput})
+					if e != nil {
+						t.Fatal(e)
+					}
+					revokeIME(t, a, read.ID)
+				}
+				for _, n := range []int{1, 2, 3} {
+					// 传入格式正确但不属于本批的许可，响应不能反映序号是否存在。
+					c := reviewCmd(v, n, "hold", "b")
+					c.Read = f.base.Read
+					if _, err := a.ReviewIME(ctx, c); err != ErrDenied {
+						t.Error("审阅在读权核对前暴露候选条数", state, n, err)
+					}
+					q := IMECandidateQuery{IMEInput: v.IMEInput, Against: f.base, Codes: make([]string, n)}
+					if got, err := a.IMECandidates(ctx, q); err != nil || len(got.Items) != 0 {
+						t.Error("未获准阅读时按编码数量区分候选", state, n, err)
+					}
+				}
+			}
+			if events, err := a.reviewLog(); err != nil || len(events) != 0 {
+				t.Fatal("没有读权也保存了决定")
+			}
+			f.replies.check(t, f.wire, 1)
+		})
+	}
+}

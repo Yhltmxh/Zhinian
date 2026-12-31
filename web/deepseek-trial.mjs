@@ -38,7 +38,9 @@ export async function withSample(executable, run) {
     await mkdir(profile);
     const target = join(root, "output");
     async function launch(sample, work) {
-      const fields = ["words", "decline", "empty"].includes(sample);
+      const fields = ["words", "decline", "empty", "visibility"].includes(
+        sample,
+      );
       const src = join(root, "vault", "合成编号.md");
       if (fields) {
         await mkdir(join(root, "vault"));

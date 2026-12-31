@@ -524,7 +524,30 @@ async function wordsFlow(c, name) {
     assert.ok(!(await list.innerText()).includes("原回答只暂存至"));
     await button(list, "允许读取本批结果").click();
     assert.equal(posts.filter((p) => p === "/api/ime/save-result").length, 1);
-    if (name === "empty") {
+    if (name === "visibility") {
+      step("另页撤销本批阅读后同时隐藏条数和内容");
+      await list.getByText(/短码重复/u).waitFor();
+      const heading = list.getByRole("heading", { level: 3 });
+      assert.match(await heading.innerText(), /2 项/u);
+      const other = await c.pair(true);
+      await link(other, "设置").click();
+      const grant = other
+        .getByRole("listitem")
+        .filter({ hasText: "离线派发建议 · 处理结果" })
+        .filter({ hasText: "本机阅读" });
+      await grant.getByRole("button", { name: /撤销/u }).click();
+      await button(other, "确认撤销").click();
+      await list.getByText(/旧建议已隐藏/u).waitFor();
+      await hidden();
+      step("重新核对后另准阅读，恢复同一批两项建议");
+      await button(list, "重新核对").click();
+      await button(list, "允许读取本批结果").waitFor();
+      await hidden();
+      await button(list, "允许读取本批结果").click();
+      await list.getByText(/短码重复/u).waitFor();
+      assert.match(await heading.innerText(), /2 项/u);
+      assert.equal(await list.getByRole("article").count(), 2);
+    } else if (name === "empty") {
       await list.getByText("本次没有建议。", { exact: true }).waitFor();
       assert.equal(await list.getByRole("article").count(), 0);
     } else {
@@ -768,6 +791,7 @@ export async function checkDeepSeek(browser, part = "all") {
       "intent",
       "words",
       "edges",
+      "visibility",
       "other",
       "cross",
       "stop",
@@ -793,6 +817,12 @@ export async function checkDeepSeek(browser, part = "all") {
     if (part === "all")
       console.log(
         "四次正常样本合计输入 540、输出 100、共 640 Token，以下复验单独计数",
+      );
+    if (part === "all" || part === "visibility")
+      await withSample(exe, (launch) =>
+        workbench(browser, launch, "visibility", (c) =>
+          wordsFlow(c, "visibility"),
+        ),
       );
     if (part === "all" || part === "edges") {
       for (const name of ["empty", "decline"])

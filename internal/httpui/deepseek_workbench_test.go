@@ -35,7 +35,7 @@ func TestDeepSeekWorkbench(t *testing.T) {
 		}
 		root = dir
 		switch sample {
-		case "words", "empty", "decline":
+		case "words", "empty", "decline", "visibility":
 			vault = filepath.Join(root, "vault")
 			output = filepath.Join(root, "output")
 		case "intent", "other", "manual":
@@ -225,19 +225,19 @@ func checkWorkbench(t *testing.T, a *app.App, d *local.Data, sample string) {
 		if err != nil || v.Gap || len(v.Jobs) != 1 || v.Jobs[0].Task.State != "unknown" || !v.Jobs[0].Task.Cancelled || v.Overall.Count != 1 || v.Overall.Uncertain != 1 || v.Overall.Total.Missing != 1 {
 			t.Fatal("停止后没有保留原尝试与未知用量")
 		}
-	case "empty", "decline":
+	case "empty", "decline", "visibility":
 		v, err := a.ListModelJobs(t.Context())
 		if err != nil || v.Gap || len(v.Jobs) != 1 || len(v.Usage.Tasks) != 1 {
 			t.Fatal("不能核实唯一请求")
 		}
-		if sample == "empty" {
+		if sample == "empty" || sample == "visibility" {
 			checkUsage(t, v.Usage.Tasks[0], sampleResponse(sample))
 		} else if v.Jobs[0].State != "invalid" || v.Usage.Tasks[0].Reason != "declined" || v.Usage.All.Total.Known != "220" {
 			t.Fatal("未拒存或丢失用量")
 		}
 	}
 	want := 0
-	if sample == "words" || sample == "empty" {
+	if sample == "words" || sample == "empty" || sample == "visibility" {
 		want = 1
 	}
 	if ids, e := d.SnapshotIDs("results"); e != nil || len(ids) != want {

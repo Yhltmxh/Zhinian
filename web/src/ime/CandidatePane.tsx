@@ -205,7 +205,7 @@ export function CandidatePane(
               : shown.review.mode === "sample"
                 ? "模拟建议 · 固定回答"
                 : "本地挑词 · 待审"}{" "}
-            {shown.review.items.length > 0
+            {!restricted && shown.review.items.length > 0
               ? " · " + shown.review.items.length + " 项"
               : ""}
           </h3>

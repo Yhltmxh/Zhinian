@@ -843,6 +843,8 @@ async function offlineVisibility({ page, pair, step, file, posts }) {
   const list = reviewList(page),
     code = labeled(list, "候选 2 短码");
   await code.fill("zncs");
+  const heading = list.getByRole("heading", { level: 3 });
+  assert.match(await heading.innerText(), /2 项/u);
   for (const edited of [false, true]) {
     step(edited ? "清单失联时另改原件" : "清单恢复须先查原件再恢复改码");
     await page.route("**" + dispatchPath, (route) => route.abort(), {
@@ -876,6 +878,7 @@ async function offlineVisibility({ page, pair, step, file, posts }) {
       assert.equal(await code.inputValue(), "zncs");
     } else {
       await list.getByText(/旧建议已隐藏/u).waitFor();
+      assert.doesNotMatch(await heading.innerText(), /\d+ 项/u);
       assert.equal(await code.count(), 0);
     }
   }
