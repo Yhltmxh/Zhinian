@@ -24,6 +24,21 @@ func open(t *testing.T, path string) *local.Data {
 	return d
 }
 
+// 重启前后是同一用例的两个步骤。离开每一步时先归还实例锁。
+func withModelData(t *testing.T, path string, step func(*local.Data)) {
+	t.Helper()
+	d, err := local.OpenData(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := d.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	step(d)
+}
+
 func command() Change {
 	special := sampleProfile()
 	special.Name = "words-v2"
@@ -34,8 +49,7 @@ func TestSettingsReopen(t *testing.T) {
 	path := t.TempDir()
 	c := command()
 	for i := 0; i < 2; i++ {
-		t.Run(string(rune('a'+i)), func(t *testing.T) {
-			d := open(t, path)
+		withModelData(t, path, func(d *local.Data) {
 			got, err := Load(d)
 			if i == 0 {
 				if err != nil || got.Revision != 0 || got.Profiles != nil {

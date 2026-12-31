@@ -29,7 +29,7 @@ func TestInvalidProfileNeverFallsBack(t *testing.T) {
 		func(p *Profile) { p.OutputTokens = 0 }, func(p *Profile) { p.OutputTokens = p.ContextTokens },
 		func(p *Profile) { p.ContextTokens = 1 << 26 },
 	}
-	for _, bad := range []string{"http://one.invalid/v1", "https://user:pass@api.invalid/v1", "https://one.invalid/v1?key=marker", "https://one.invalid/v1?", "https://one.invalid/v1#", "https://one.invalid/a/../b", "https://one.invalid:0/v1", "https://one.invalid:65536/v1", "https://one.invalid/a%2fb", "https:///v1", "https://bad..invalid", "file:///tmp/test", "https://one.invalid\\bad", "https://-bad.invalid/v1"} {
+	for _, bad := range []string{"http://one.invalid/v1", "https://user:pass@api.invalid/v1", "https://one.invalid/v1?key=marker", "https://one.invalid/v1?", "https://one.invalid/v1#", "https://one.invalid/a/../b", "https://one.invalid:0/v1", "https://one.invalid:65536/v1", "https://one.invalid/a%2fb", "https:///v1", "https://bad..invalid", "file:///tmp/test", "https://one.invalid\\bad", "https://-bad.invalid/v1", "https://[api.example.invalid]/v1", "https://[127.0.0.1]/v1"} {
 		setters = append(setters, func(p *Profile) { p.Endpoint = bad })
 	}
 	for i, change := range setters {

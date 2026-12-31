@@ -10,8 +10,9 @@ import (
 
 // Simulation 只持有当前进程最近核对的合成凭据。由应用锁串行访问，不能写入配置。
 type Simulation struct {
-	binding    string
-	credential local.DemoCredential
+	binding string
+	// 递归打印非导出值字段会绕过 String，间接持有以免诊断展开凭据。
+	credential *local.DemoCredential
 }
 
 // Recipient 只含供用户核对的服务身份和选项。没有传输入口或凭据引用。
@@ -54,9 +55,9 @@ func (s *Simulation) Resolve(data *local.Data) (Recipient, error) {
 		if err != nil {
 			return Recipient{}, ErrStorage
 		}
-		s.binding, s.credential = binding, credential
+		s.binding, s.credential = binding, &credential
 	}
-	if !s.credential.Matches(binding) {
+	if s.credential == nil || !s.credential.Matches(binding) {
 		return Recipient{}, ErrStorage
 	}
 	return r, nil

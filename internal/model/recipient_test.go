@@ -3,6 +3,7 @@ package model
 import (
 	"bytes"
 	"encoding/json/v2"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,9 +17,8 @@ func TestRecipientRechecksCredentials(t *testing.T) {
 	var first local.DemoCredential
 	var bound string
 	for _, phase := range []string{"configure", "restart"} {
-		t.Run(phase, func(t *testing.T) {
+		withModelData(t, path, func(d *local.Data) {
 			var s Simulation
-			d := open(t, path)
 			c := command()
 			if phase == "configure" {
 				if _, err := s.Resolve(d); err != ErrInvalid {
@@ -32,14 +32,18 @@ func TestRecipientRechecksCredentials(t *testing.T) {
 			if err != nil || v.Revision != 1 || !v.Override || v.Profile != *c.Profiles.Dictionary || len(v.Fingerprint()) != 64 {
 				t.Fatal("词典接收方错误", err)
 			}
+			nested := struct{ preview Simulation }{s}
+			if strings.Contains(fmt.Sprintf("%v %+v %#v %#v", s, s, &s, nested), "ZHINIAN-OFFLINE-") {
+				t.Fatal("诊断泄露嵌套的合成值")
+			}
 			if !s.credential.Matches(s.binding) {
 				t.Fatal("缺少临时凭据")
 			}
 			if phase == "configure" {
-				first, bound = s.credential, v.Fingerprint()
+				first, bound = *s.credential, v.Fingerprint()
 				return
 			}
-			if first == s.credential || bound != v.Fingerprint() {
+			if first == *s.credential || bound != v.Fingerprint() {
 				t.Fatal("进程重启后复用了合成凭据或丢失设置")
 			}
 			raw, err := json.Marshal(v)
