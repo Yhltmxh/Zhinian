@@ -35,7 +35,7 @@ func TestDeepSeekWorkbench(t *testing.T) {
 		}
 		root = dir
 		switch sample {
-		case "words", "empty", "decline", "visibility":
+		case "words", "empty", "decline", "visibility", "candidate":
 			vault = filepath.Join(root, "vault")
 			output = filepath.Join(root, "output")
 		case "intent", "other", "manual":
@@ -225,6 +225,24 @@ func checkWorkbench(t *testing.T, a *app.App, d *local.Data, sample string) {
 		if err != nil || v.Gap || len(v.Jobs) != 1 || v.Jobs[0].Task.State != "unknown" || !v.Jobs[0].Task.Cancelled || v.Overall.Count != 1 || v.Overall.Uncertain != 1 || v.Overall.Total.Missing != 1 {
 			t.Fatal("停止后没有保留原尝试与未知用量")
 		}
+	case "candidate":
+		list, e := a.ListChats(t.Context())
+		if e != nil || len(list.Sessions) != 1 {
+			t.Fatal("未找到候选改码会话")
+		}
+		turns, e := a.ChatTurns(t.Context(), list.Sessions[0].ID)
+		if e != nil || len(turns.Turns) != 1 || len(turns.Usage.Tasks) != 1 || a.ConfirmDelivery(t.Context(), turns) != nil {
+			t.Fatal("无法按会话核对候选改码")
+		}
+		row := turns.Turns[0]
+		if row.Question != codeRequest || row.Hint == nil || row.Hint.Action != "code" || row.Hint.Value != "pgdb" || row.Task.State != "completed" {
+			t.Fatal("改码建议与原句不符")
+		}
+		checkUsage(t, turns.Usage.Tasks[0], sampleResponse(sample))
+		versions, e := a.ListIME(t.Context())
+		if e != nil || versions.Revision != 1 {
+			t.Fatal("核对候选时写入了词典")
+		}
 	case "empty", "decline", "visibility":
 		v, err := a.ListModelJobs(t.Context())
 		if err != nil || v.Gap || len(v.Jobs) != 1 || len(v.Usage.Tasks) != 1 {
@@ -237,7 +255,7 @@ func checkWorkbench(t *testing.T, a *app.App, d *local.Data, sample string) {
 		}
 	}
 	want := 0
-	if sample == "words" || sample == "empty" || sample == "visibility" {
+	if sample == "words" || sample == "empty" || sample == "visibility" || sample == "candidate" {
 		want = 1
 	}
 	if ids, e := d.SnapshotIDs("results"); e != nil || len(ids) != want {

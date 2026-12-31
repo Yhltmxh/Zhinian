@@ -330,7 +330,7 @@ function requestedChange(x: unknown) {
 
 /** 当前页在本句发送前保留的对象只对一次查询和一次意图理解有效。 */
 interface Match {
-  /** 意图签收号。 */ job: string;
+  /** 意图签收号，空串仅在本页预览尚未提交时使用。 */ job: string;
   /** 当前会话与它的阅读许可。 */ session: string;
   /** 重授后不得沿用旧读权。 */ read: string;
   /** 本页重新查询或选择时递增。 */ generation: number;

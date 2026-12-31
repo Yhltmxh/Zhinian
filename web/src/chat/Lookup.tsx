@@ -150,21 +150,32 @@ export function useLookup(
     saved.current = null;
     select(value);
   }
-  // 预览本身会改变许可修订，旧查询正文随即撤下。只保留核实过的原对象，
-  // 计算出原签收号后再绑定。等待回执时重新查询、改选或离页都会使此引用失效。
+  // 预览会推进许可修订，先收起查询正文。返回编辑时只有尚未签收的指向能接续，
+  // 后一次预览不能延长它的期限。签收后只认原任务，词条和候选都须在后台重新核实。
   function capture(read: string) {
-    const at = generation.current;
-    const ref =
-      data?.status === "ok" && data.entries.some((item) => item.ref === focus)
+    const match = { job: "", session, read, generation: generation.current };
+    const prior = saved.current;
+    const ref = data
+      ? data.status === "ok"
         ? focus
-        : "";
-    return (job: string, expires: number) => {
-      if (at !== generation.current || document.hidden) return;
-      saved.current = ref
-        ? { job, expires, session, read, focus: ref, generation: at }
-        : null;
+        : ""
+      : hintFocus(prior, match);
+    const until = !data && prior ? prior.expires : Infinity;
+    return (expires: number) => {
+      if (match.generation !== generation.current || document.hidden)
+        return null;
       show(null);
       select("");
+      if (!ref) {
+        saved.current = null;
+        return null;
+      }
+      const held = { ...match, expires: Math.min(expires, until), focus: ref };
+      saved.current = held;
+      return (job: string) => {
+        if (saved.current === held && !document.hidden)
+          saved.current = { ...held, job };
+      };
     };
   }
   return {

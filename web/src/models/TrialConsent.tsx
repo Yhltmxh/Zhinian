@@ -3,7 +3,7 @@ import { useState } from "react";
 
 import type { Choices } from "./options.ts";
 
-/** 到期或后端重启后，不能再凭此表单发送。已接收的暂存有独立期限。 */
+/** 到期或后端重启后，不能再凭此表单发送。已接收的回答仍按预览时的期限处理。 */
 export function TrialConsent({
   purpose,
   expires,
@@ -36,7 +36,8 @@ export function TrialConsent({
         测试程序，使用合成凭据。关页后后台会继续核对原请求和模拟 Token 用量。
       </p>
       <p>
-        为中断后继续核对，知年会在本机暂存{target}的文本、指纹和状态，最迟到
+        为中断后继续核对，知年会在本机暂存{target}
+        的文本、指纹和状态。派发和本机暂存均截止于
         <time dateTime={limit.toISOString()}>
           {" "}
           {limit.toLocaleString("zh-CN", { hour12: false })}

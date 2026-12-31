@@ -283,6 +283,7 @@ async function decision(p, stage) {
     stage === "本批词条建议" ? "批准并提交离线任务" : "批准并发送到本机",
   );
   await submit.waitFor();
+  await p.getByText(/派发和本机暂存均截止于/u).waitFor();
   assert.ok(
     !(await send.isChecked()) &&
       !(await keep.isChecked()) &&
@@ -381,7 +382,7 @@ async function intentFlow(c, other = false) {
     "true",
   );
   await count(0);
-  const submit = await chatSubmit(
+  let submit = await chatSubmit(
     c,
     other
       ? "刚那条的简码我想换一个，就用 pgdb 吧"
@@ -389,6 +390,14 @@ async function intentFlow(c, other = false) {
     [],
     true,
   );
+  if (other) {
+    step("返回编辑后重新预览，原指向仍有效而批准须重新勾选");
+    await result.waitFor({ state: "detached" });
+    await button(page, "返回编辑").click();
+    await preview(page).click();
+    submit = await decision(page, "本句意图建议");
+    await count(0);
+  }
   step("只按本句理解，确认前无本机操作");
   await submit.click();
   await page.getByText(/理解为把短码改成 pgdb/u).waitFor();
@@ -455,6 +464,37 @@ const corrected = "chong qing yin hang";
 const submitWords = "/api/ime/model-jobs";
 
 // 分开验证暂存、正式保存和读取。未批准阅读前，页面连候选数量也不应知道。
+// 独立副本中重开已保存的建议。只在本机确认对象，不采纳、不补发、不创建版本。
+async function candidateFlow(c) {
+  const { page, step, count, posts, target } = c;
+  await settings(c, true, true);
+  await session(page);
+  step("按唯一待审候选理解改码");
+  const result = region(page, "词典查询结果");
+  await ask(page).fill("查找 PostgreSQL");
+  await button(page, "允许接收并在本机核对").click();
+  await button(result, "已指向此条").waitFor();
+  assert.equal(await result.getByRole("article").count(), 1);
+  await button(result, "暂缓本条").waitFor();
+  const submit = await chatSubmit(
+    c,
+    "麻烦把刚查到的那条短码换成 pgdb",
+    [],
+    true,
+  );
+  await submit.click();
+  await page.getByText(/理解为把短码改成 pgdb/u).waitFor();
+  await count(1);
+  step("回到原候选核对，不能切换到冲突的已保存词条");
+  await button(page, "确认理解并在本机核对").click();
+  await button(result, "保存待办并核对差异").waitFor();
+  assert.match(await result.innerText(), /PostgreSQL.*pgdb/u);
+  assert.equal(posts.filter((p) => p === "/api/chat/dictionary").length, 2);
+  assert.ok(!posts.includes("/api/chat/change"));
+  assert.equal((await readdir(target)).length, 0);
+  await count(1);
+}
+
 async function wordsFlow(c, name) {
   const { page, step, count, posts, target } = c;
   await settings(c, true);
@@ -819,11 +859,12 @@ export async function checkDeepSeek(browser, part = "all") {
         "四次正常样本合计输入 540、输出 100、共 640 Token，以下复验单独计数",
       );
     if (part === "all" || part === "visibility")
-      await withSample(exe, (launch) =>
-        workbench(browser, launch, "visibility", (c) =>
+      await withSample(exe, async (launch) => {
+        await workbench(browser, launch, "visibility", (c) =>
           wordsFlow(c, "visibility"),
-        ),
-      );
+        );
+        await workbench(browser, launch, "candidate", candidateFlow);
+      });
     if (part === "all" || part === "edges") {
       for (const name of ["empty", "decline"])
         await withSample(exe, (launch) =>

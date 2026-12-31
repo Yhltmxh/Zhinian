@@ -132,7 +132,8 @@ export async function withSample(executable, run) {
           target,
           root,
         });
-        if (fields) assert.ok((await readFile(src, "utf8")) === note);
+        if (fields || sample === "candidate")
+          assert.ok((await readFile(src, "utf8")) === note);
         return result;
       } finally {
         if (child.exitCode === null) child.stdin.end("stop\n");

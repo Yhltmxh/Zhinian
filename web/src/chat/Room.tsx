@@ -155,9 +155,8 @@ async function preview(
   return { q, value };
 }
 type Checked = Awaited<ReturnType<typeof preview>> & {
-  /** 只供当前页重新核对目标，不进入预览、命令、广播或持久存储。 */ attach: ReturnType<
-    ReturnType<typeof useLookup>["capture"]
-  > | null;
+  /** 只供当前页重新核对目标，不进入预览、命令、广播或持久存储。 */ attach:
+    ((job: string) => void) | null;
 };
 
 function working(t: Turn) {
@@ -340,7 +339,7 @@ export function Room({
     );
   }
   function review() {
-    const attach =
+    const capture =
       intent && v.mode === "isolated" ? local.capture(v.session.read) : null;
     const original = version.current;
     const h = basis.current;
@@ -365,7 +364,10 @@ export function Room({
         basis.current = result.value.head;
         update(result.value.head.revision);
         if (original === version.current && !document.hidden)
-          set({ ...result, attach });
+          set({
+            ...result,
+            attach: capture?.(result.value.ticket.expires) ?? null,
+          });
       },
       reject,
     );
@@ -400,7 +402,7 @@ export function Room({
           n.toString(16).padStart(2, "0"),
         ).join("");
         if (signal.aborted || document.hidden) return invalid();
-        attach?.(expected, ticket.expires);
+        attach?.(expected);
         return chatTask(
           await request("/api/chat/send", token, command, signal),
           recipient.profile.name,
