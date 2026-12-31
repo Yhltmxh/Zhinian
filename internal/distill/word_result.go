@@ -118,3 +118,19 @@ func (b WordBatch) Verify(ctx context.Context, data *local.Data, p *policy.Polic
 	}
 	return ctx.Err()
 }
+
+// Offline 将校验过的原建议与模型入口核实的实参、模板和策略绑定。
+// 许可、任务号和文件位置不影响复用。直接固定样本和本地挑词不能替代这次结果。
+func (b WordBatch) Offline(resultKey string) (WordBatch, error) {
+	if _, err := b.body(); err != nil || b.result.Mode != "sample" || !fingerprint.MatchString(resultKey) {
+		return WordBatch{}, ErrWords
+	}
+	b.Key = hash("offline-words-v1\x00", []byte(b.Key+resultKey))
+	b.result.Mode, b.result.Key = "offline", b.Key
+	raw, err := json.Marshal(b.result)
+	if err != nil {
+		return WordBatch{}, ErrWords
+	}
+	b.record = hash("word-result\x00", raw)
+	return b, nil
+}

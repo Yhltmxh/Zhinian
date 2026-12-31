@@ -113,3 +113,28 @@ func TestOfflineExpiryAndFieldRevocation(t *testing.T) {
 		}
 	}
 }
+
+func TestOfflineAndDemonstrationDoNotAlias(t *testing.T) {
+	p, base, c := simulationFixture(t)
+	ctx := t.Context()
+	plan, err := base.note.Bind([]Fragment{{Ref: "s1", Field: "title", Text: "测试"}}, FixedWordTemplate("词典", "dictionary.suggest", "1", "指令"), variant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t1 := issuePreview(t, p, plan, "")
+	demo, _, err := p.ApproveWords(ctx, c, plan, plan.Digest(), t1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.RequestKey, c.Action, c.ExpectedRevision = strings.Repeat("7", 32), Offline, 3
+	t2 := issuePreview(t, p, plan, demo.ID)
+	r, _, err := p.ApproveOffline(ctx, c, plan, plan.Digest(), t2)
+	if err != nil || r.ID == demo.ID {
+		t.Fatal("先前的演示决定阻止了独立派发批准", err)
+	}
+	issuePreview(t, p, plan, demo.ID)
+	c = LocalCommand{RequestKey: strings.Repeat("8", 32), Action: Store, ExpectedRevision: 4, ExpectedIdentity: c.ExpectedIdentity, Source: "ime-result", Collection: "offline", WordInput: variant, Records: []string{sample}}
+	if _, _, err = p.Decide(ctx, c); err != nil {
+		t.Fatal("合格离线结果不能独立确认保存", err)
+	}
+}
