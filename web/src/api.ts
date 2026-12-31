@@ -232,8 +232,31 @@ export async function request(
       if (res.status === 503)
         throw new RequestError("暂时无法核实建议来源，请检查主库和本机存储。");
     }
+    if (path === "/api/settings/models") {
+      if (res.status === 409)
+        throw new Rejected("模型设置已变化，请核对最新设置再编辑。");
+      if (res.status === 503)
+        throw new RequestError("暂时无法核实模型设置，请检查本机存储。");
+      if (res.status === 400)
+        throw new Rejected("请核对模型设置的格式、端点和输出上限。");
+    }
+    const offline = /^\/api\/ime\/model-(jobs|cancel|candidates)$/u.test(path);
+    if (offline) {
+      if (res.status === 400 || res.status === 403 || res.status === 410)
+        throw new Rejected("请重新核对离线任务、笔记和词条用途许可。");
+      if (res.status === 503)
+        throw new RequestError("暂时无法核对离线任务，请检查本机存储。");
+    }
+    if (path === "/api/ime/model-preview" && res.status === 400)
+      throw new Rejected("请先保存模型设置，再核对本批选材。");
+    if (path === "/api/ime/model-approve") {
+      if (res.status === 400)
+        throw new Rejected("本次模拟批准信息无效，请重新预览。");
+      if (res.status === 503)
+        throw new RequestError("暂时无法核实模拟批准，请检查本机存储。");
+    }
     const noteSelection =
-      /^\/api\/ime\/(notes|fields|allow-field|materials|candidates)$/u.test(
+      /^\/api\/ime\/(notes|fields|allow-field|materials|model-preview|model-approve|candidates)$/u.test(
         path,
       );
     if (noteSelection) {
@@ -301,7 +324,7 @@ export async function request(
           );
       }
       if (
-        (noteSelection || reviewing) &&
+        (noteSelection || reviewing || offline) &&
         record(detail) &&
         (detail.error === "scanning" || detail.error === "backup_busy")
       )
@@ -334,8 +357,21 @@ export async function request(
         throw new Rejected(
           "本机授权记录已达容量上限，仍可查看和撤销原有许可。",
         );
+      if (path === "/api/ime/model-jobs" && body === undefined)
+        throw new Rejected("任务进度已更新，稍后自动核对最新清单。");
+      if (offline)
+        throw new Rejected(
+          "任务进度、许可或原预览已变化，请核对最新状态后再决定。",
+        );
       if (reviewing)
         throw new Rejected("审阅决定、来源或版本已变化，请重新核对本批。");
+      if (
+        path === "/api/ime/model-preview" ||
+        path === "/api/ime/model-approve"
+      )
+        throw new Rejected(
+          "预览已过期，或笔记、模型设置、许可已变化，请核对后重新预览。",
+        );
       if (noteSelection)
         throw new Rejected(
           "笔记、位置或许可已变化，或其他检查仍在进行。请稍后重新列出笔记。",

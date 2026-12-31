@@ -22,6 +22,7 @@ import {
   type NoteRef,
 } from "./notes.ts";
 import type { DraftActions } from "./review.ts";
+import { ModelPreview } from "../models/ModelPreview.tsx";
 import { CandidatePane } from "./CandidatePane.tsx";
 import { sameHead, type History } from "./versions.ts";
 
@@ -67,6 +68,7 @@ export function NotePicker({ token, access, expire, list, draft }: Props) {
   const [verified, setVerified] = useState<Head | null>(null);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState("");
+  const [modelNotice, setModelNotice] = useState("");
   const read = vault?.grant;
   const canList =
     status &&
@@ -198,6 +200,7 @@ export function NotePicker({ token, access, expire, list, draft }: Props) {
   ]);
 
   function reset() {
+    setModelNotice("");
     setBusy(false);
     setChoice(null);
     setChecked([]);
@@ -289,6 +292,7 @@ export function NotePicker({ token, access, expire, list, draft }: Props) {
     );
   }
   function preview() {
+    setModelNotice("");
     if (!visible || !status || !selected.length) return;
     const valid = watch();
     setFailure("");
@@ -347,6 +351,8 @@ export function NotePicker({ token, access, expire, list, draft }: Props) {
       {open && status && (
         <>
           {failure && <p role="alert">{failure}</p>}
+          {/* 来源失效不能证明之前的批准未落盘，仍提示用户独立核对。 */}
+          {modelNotice && <p role="status">{modelNotice}</p>}
           {vault === null && (
             <p>
               未连接主库。启动时用 -vault 指定主库目录，或在数据目录下准备 vault
@@ -414,6 +420,7 @@ export function NotePicker({ token, access, expire, list, draft }: Props) {
                         aria-label={label[f.kind] + " " + f.text}
                         checked={checked.includes(f.id)}
                         onChange={(e) => {
+                          setModelNotice("");
                           setChecked(
                             e.currentTarget.checked
                               ? [...checked, f.id]
@@ -443,7 +450,7 @@ export function NotePicker({ token, access, expire, list, draft }: Props) {
                     : "预览所选文字"}
                 </button>
               </fieldset>
-              {visible.preview && (
+              {visible.preview && status && (
                 <section aria-label="本次选材" className="ime-materials">
                   <h3>本次选材 · {visible.preview.items.length} 项</h3>
                   {visible.preview.items.map((f) => (
@@ -451,6 +458,38 @@ export function NotePicker({ token, access, expire, list, draft }: Props) {
                       <small>{label[f.kind]}</small> <bdi>{f.text}</bdi>
                     </p>
                   ))}
+                  <ModelPreview
+                    key={
+                      status.head.identity +
+                      "-" +
+                      status.head.revision +
+                      "-" +
+                      visible.preview.selection.fields
+                        .map((f) => f.id)
+                        .join("-")
+                    }
+                    token={token}
+                    expire={expire}
+                    status={status}
+                    approval={action}
+                    choice={visible.preview}
+                    start={() => {
+                      setFailure("");
+                      setModelNotice("");
+                    }}
+                    decided={(notice) => {
+                      setVerified(null);
+                      setModelNotice(notice);
+                      changed();
+                    }}
+                    reject={(err) => {
+                      setVerified(null);
+                      // 模型设置冲突不代表原件失效。先隐藏本批，按原读权复核，
+                      // 只在笔记或许可确实有变时由选材检查丢弃本地改码。
+                      setFailure(feedback(err));
+                      refresh();
+                    }}
+                  />
                 </section>
               )}
             </>

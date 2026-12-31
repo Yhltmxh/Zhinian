@@ -72,7 +72,9 @@ export function reviewInput(q: CandidateQuery): WordInput {
   const { selection } = q;
   return q.mode === "local"
     ? { selection, mode: q.mode, pick: q.pick }
-    : { selection, mode: "sample" };
+    : q.mode === "offline"
+      ? { selection, mode: q.mode, task: q.task }
+      : { selection, mode: "sample" };
 }
 
 /** 一次点击只表达一项授权或审阅决定。 */

@@ -17,6 +17,9 @@ func (a *App) ConfirmDelivery(ctx context.Context, result any) error {
 	if v, ok := result.(IMECandidates); ok {
 		return a.deliverCandidates(ctx, v)
 	}
+	if v, ok := result.(ModelPreview); ok {
+		return a.deliverModel(ctx, v)
+	}
 	if v, ok := result.(IMEFields); ok {
 		return a.deliverFields(ctx, v)
 	}
@@ -32,6 +35,16 @@ func (a *App) ConfirmDelivery(ctx context.Context, result any) error {
 	// 长期读权只随策略身份或修订变化。临时清单还有到期、签收等独立失效条件。
 	var before policy.Head
 	switch v := result.(type) {
+	case ModelJobs:
+		// 取消推进任务修订，迟到回执只变更用量，两者都可能保持策略修订不变。
+		current, err := a.listModelJobs(ctx)
+		if err != nil {
+			return err
+		}
+		if !reflect.DeepEqual(v, current) {
+			return ErrConflict
+		}
+		before = v.Head
 	case IMENotes:
 		if v.Head != v.head {
 			return ErrDenied

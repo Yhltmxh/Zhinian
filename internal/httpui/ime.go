@@ -25,6 +25,11 @@ func (s *Server) ime(w http.ResponseWriter, r *http.Request) {
 		s.sendReading(w, r, h, err)
 		return
 	}
+	if r.Method == "GET" && r.URL.Path == "/api/ime/model-jobs" {
+		v, err := s.App.ListModelJobs(ctx)
+		s.sendReading(w, r, v, err)
+		return
+	}
 	if r.Method != "POST" {
 		fail(w, 404, "missing")
 		return
@@ -87,6 +92,41 @@ func (s *Server) ime(w http.ResponseWriter, r *http.Request) {
 		// 只回本次核实的修订，不交付版本内容、建议或任何凭据。
 		head, err := s.App.CheckIMESources(ctx, q)
 		businessReply(w, 200, head, err)
+	case "/api/ime/model-jobs":
+		var c app.ModelSubmission
+		if !s.command(w, r, &c) {
+			return
+		}
+		j, err := s.App.SubmitModel(ctx, c)
+		businessReply(w, 202, j, err)
+	case "/api/ime/model-cancel":
+		var c app.ModelCancellation
+		if !s.command(w, r, &c) {
+			return
+		}
+		j, err := s.App.CancelModel(ctx, c)
+		businessReply(w, 200, j, err)
+	case "/api/ime/model-candidates":
+		var q app.ModelReview
+		if !s.command(w, r, &q) {
+			return
+		}
+		v, err := s.App.ModelCandidates(ctx, q)
+		s.sendReading(w, r, v, err)
+	case "/api/ime/model-approve":
+		var c app.ModelApproval
+		if !s.command(w, r, &c) {
+			return
+		}
+		receipt, err := s.App.ApproveModel(ctx, c)
+		businessReply(w, 200, receipt, err)
+	case "/api/ime/model-preview":
+		var q app.IMEMaterials
+		if !s.command(w, r, &q) {
+			return
+		}
+		v, err := s.App.PreviewModel(ctx, q)
+		s.sendReading(w, r, v, err)
 	case "/api/ime/materials":
 		var q app.IMEMaterials
 		if !s.command(w, r, &q) {

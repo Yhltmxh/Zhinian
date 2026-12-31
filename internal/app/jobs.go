@@ -18,6 +18,7 @@ import (
 
 	"github.com/Yhltmxh/Zhinian/internal/archive"
 	"github.com/Yhltmxh/Zhinian/internal/local"
+	"github.com/Yhltmxh/Zhinian/internal/model"
 	"github.com/Yhltmxh/Zhinian/internal/policy"
 )
 
@@ -51,8 +52,15 @@ type App struct {
 	// imePin 串行化单篇定位。字段及结果授权还持有至本次策略决定完成，避免中止同键读取。
 	// 先取 imePin 再取 mu 登记扫描、提交决定。等待和读取原件时不持有 mu。
 	imePin sync.Mutex
+	// 只在 mu 内核对模型设置和临时合成账号，不能用于传输。
+	simulation model.Simulation
 	// imeDemo 只由隔离试用入口启用，普通工作台无法提交或请求模拟回答。
 	imeDemo bool
+	// transfer 只由隔离试用提供。离线测试可在启动前指定独立的计数替身和对应固定样本。
+	transfer model.Transfer
+	fixture  string
+	// 模型等待期间只留可取消的上下文，不持有提交锁和笔记句柄。
+	inFlight modelFlight
 	// imeActive 只调度当前进程完成签收的单次导出。退出后按原证据核对，禁止重发。
 	imeActive imeSlot
 	// imeHold 仅在异常暂停标记落盘失败时保住本进程已发现的外改限制。

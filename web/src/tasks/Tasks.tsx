@@ -23,6 +23,7 @@ import { BackupPane, type BackupProps } from "./BackupPane.tsx";
 import { backupID } from "./backups.ts";
 import { useJobs } from "./useJobs.ts";
 import { exportID } from "../ime/exports.ts";
+import { ModelJobs } from "../models/ModelJobs.tsx";
 import { ExportJobs } from "../ime/ExportJobs.tsx";
 
 /** 一次明确的后台试跑决定。 */
@@ -421,6 +422,7 @@ export function Tasks(props: BackupProps) {
           </button>
         </div>
       </div>
+      <ModelJobs token={token} expire={expire} />
       {showIME && (
         <ExportJobs
           token={token}

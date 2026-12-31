@@ -7,7 +7,7 @@ export interface Origin {
   /** 未保存时为当前进程签发的临时凭据，已保存时为原行号。 */ reference: string;
   /** 处理步骤号。 */ id: string;
   /** 本批序号，从 1 起。 */ item: number;
-  /** 模拟回答在任何展示位置都要标明。 */ mode: "local" | "sample";
+  /** 模拟回答在任何展示位置都要标明。 */ mode: "local" | "sample" | "offline";
   /** 允许查看的完整出处。 */ source: string;
   /** 初始原文。 */ text: string;
   /** 最初建议的拼音或短码，缺码时为空。 */ code: string;
@@ -57,7 +57,7 @@ export function withOrigins(rows: Entry[], traces: unknown) {
       !count(item) ||
       item < 1 ||
       item > 32 ||
-      (mode !== "local" && mode !== "sample") ||
+      (mode !== "local" && mode !== "sample" && mode !== "offline") ||
       !nonempty(source) ||
       !nonempty(text) ||
       !source.includes(text) ||

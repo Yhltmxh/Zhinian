@@ -305,6 +305,7 @@ function ArchiveList({
 /** 在切页、重配对和策略变化时销毁旧列表与原话。读取请求不能改变任何许可。 */
 export function Archive({ token, expire, openTask }: ArchiveProps) {
   const { status, error, refresh, changed } = usePermissions(token, expire);
+  const revocation = useAction(expire);
   const [manage, setManage] = useState(false);
   const [mode, setMode] = useState<"versions" | "samples" | Kind>("versions");
   const [notice, setNotice] = useState("");
@@ -394,7 +395,7 @@ export function Archive({ token, expire, openTask }: ArchiveProps) {
         <Grants
           key={"grants-" + version}
           token={token}
-          expire={expire}
+          action={revocation}
           status={status}
           refresh={update}
         />

@@ -6,6 +6,7 @@ import { usePermissions } from "../usePermissions.ts";
 import type { Permissions } from "../permissions.ts";
 import { Comparison } from "./Comparison.tsx";
 import { ExportPane } from "./ExportPane.tsx";
+import { ModelJobs } from "../models/ModelJobs.tsx";
 import { NotePicker } from "./NotePicker.tsx";
 import type { DraftActions } from "./review.ts";
 import type { Entry } from "./rows.ts";
@@ -367,6 +368,13 @@ export function Workbench({ token, expire, onDirty }: Props) {
           access={permissions}
           list={list}
           expire={expire}
+        />
+      )}
+      {!exporting && !view && (
+        <ModelJobs
+          token={token}
+          expire={expire}
+          editor={{ draft, access: permissions, list }}
         />
       )}
       {exporting && (

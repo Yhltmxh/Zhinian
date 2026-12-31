@@ -26,6 +26,8 @@ type Grant struct {
 	Count int `json:"count"`
 	// IMEVersion 供用户区分词表的逐版许可。其他来源和临时接收不设值。
 	IMEVersion uint64 `json:"imeVersion,omitzero"`
+	// Expires 只给词典本机模拟记录标明失效时刻，按 Unix 秒计。
+	Expires int64 `json:"expires,omitzero"`
 	// Time 记录当时的决定时间，不用于选择最新版本。
 	Time time.Time `json:"time"`
 }
@@ -47,6 +49,12 @@ type Status struct {
 	resultStores map[string]string
 	// 包含已撤销的阅读决定，只校验曾获准的版本不能从清单消失。
 	imeLatestRead uint64
+	// 模拟记录只供重新固定原件并核对当前选项后辨认。不会授予传输能力。
+	simulated map[string]Grant
+	// 只认本进程的每份单次派发批准。与演示记录分开判断。
+	offline map[string]OfflinePermit
+	// 本次列举已观察到时钟回拨时，必须重建清单，不能在同次决定中假定时间已经恢复。
+	simulationTime bool
 	// 所有词表导出决定只供应用复核，不在工作台列出路径、来源记录或命令。
 	imeExports []IMEApproval
 	// 仅由本次选样已核实的历史派生，不能跨修订保留。
@@ -86,10 +94,11 @@ func (p *Policy) Status() (Status, error) {
 
 // 当前修订内重建有效决定。单次备份由签收任务展示和撤销，不列作可继续使用的权限。
 func (p *Policy) status(d decisions) Status {
-	result := Status{Head: p.head(d), reads: make(map[string]string), categories: make(map[string]string), imeStores: make(map[string]string), resultStores: make(map[string]string)}
+	result := Status{Head: p.head(d), simulated: make(map[string]Grant), offline: make(map[string]OfflinePermit), reads: make(map[string]string), categories: make(map[string]string), imeStores: make(map[string]string), resultStores: make(map[string]string)}
 	revoked := map[string]bool{}
 	seen := map[string]bool{}
 	now := p.now()
+	result.simulationTime = p.observeSimulation(now)
 	for _, e := range slices.Backward(d.Entries) {
 		c := e.Command
 		if c.Action == Classify {
@@ -112,6 +121,38 @@ func (p *Policy) status(d decisions) Status {
 			if !revoked[id] {
 				result.Restrictions = append(result.Restrictions, Restriction{ID: id, Rule: *c.Rule})
 			}
+			continue
+		}
+		if c.Action == Simulate || c.Action == Offline {
+			// 同范围只认最近一次决定，撤销和过期都不能让旧决定复活。
+			key := wordScope(c.Simulation.Template, c.Simulation.Recipient, c.Records)
+			if c.Action == Simulate {
+				if _, seen := result.simulated[key]; seen {
+					continue
+				}
+				result.simulated[key] = Grant{}
+				if !revoked[id] {
+					result.simulated[key] = Grant{ID: id}
+				}
+			}
+			if revoked[id] {
+				continue
+			}
+			// 退出后台即结束模拟。新进程不掌握旧签名依据，历史编号不进可用许可清单。
+			if !result.simulationTime || now.Before(e.Time) || now.Unix() >= c.Simulation.Expires {
+				continue
+			}
+			previous := Head{Identity: c.ExpectedIdentity, Revision: c.ExpectedRevision}
+			if sum([]byte(p.sealPreview(previous, key, c.Simulation.Expires))) != c.Simulation.Ticket {
+				continue
+			}
+			g := Grant{ID: id, Action: c.Action, Source: c.Source, Collection: c.Collection, Count: len(c.Records), Time: e.Time, Expires: c.Simulation.Expires}
+			if c.Action == Simulate {
+				result.simulated[key] = g
+			} else {
+				result.offline[id] = OfflinePermit{Approval: id, Retry: c.Retry, Job: OfflineJob(c.ExpectedIdentity, c.RequestKey), Step: wordStep, Scope: key, Recipient: c.Simulation.Recipient, expires: c.Simulation.Expires}
+			}
+			result.Grants = append(result.Grants, g)
 			continue
 		}
 		if c.Action == Export {

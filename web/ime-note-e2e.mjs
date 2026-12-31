@@ -70,7 +70,7 @@ async function instance(browser, executable, run, simulation = false) {
   let stage = "启动",
     bad = false;
   const markers =
-    /重庆|PostgreSQL|内部样本|正文标记|知年评估|chong qing|znpg|zncs/u;
+    /重庆|PostgreSQL|内部样本|正文标记|知年评估|chong qing|znpg|zncs|ZHINIAN-OFFLINE-|demo-account|demo-words/u;
   stdout.on("line", (line) => {
     if (markers.test(line)) bad = true;
   });
@@ -82,7 +82,8 @@ async function instance(browser, executable, run, simulation = false) {
       (await lines.next()).value,
     )?.[1];
     assert.ok(base);
-    const calls = [];
+    const calls = [],
+      posts = [];
     await context.route("**/*", (route) => {
       const u = new URL(route.request().url());
       if (u.origin !== base) {
@@ -90,8 +91,9 @@ async function instance(browser, executable, run, simulation = false) {
         return route.abort();
       }
       calls.push(u.pathname);
+      if (route.request().method() === "POST") posts.push(u.pathname);
       if (
-        /^\/api\/ime\/(notes|fields|allow-field|materials|candidates|save-result|read-result|review|check-sources)$/u.test(
+        /^\/api\/ime\/(notes|fields|allow-field|materials|model-preview|model-approve|model-jobs|model-cancel|model-candidates|candidates|save-result|read-result|review|check-sources)$/u.test(
           u.pathname,
         ) &&
         /重庆|合成编号|PostgreSQL|内部样本/u.test(
@@ -147,6 +149,7 @@ async function instance(browser, executable, run, simulation = false) {
       file,
       target,
       calls,
+      posts,
     });
     stage = "隐私与隔离";
     for (const page of context.pages()) {
@@ -522,21 +525,83 @@ async function signAndRead(page, target, n, last = "") {
   return { job, files };
 }
 
-// 三个路径均从空白根和相同第一版开始，只比较两份正式输出字节。
-async function edition({ page, step, target, calls, file }, mode) {
+const dispatchPath = "/api/ime/model-jobs";
+const offlinePanel = (page) =>
+  page.getByRole("region", { name: "离线词条任务", exact: true });
+const offlineConsent = "我已核对本批范围，允许本机模拟派发一次";
+const offlineSend = "批准并提交离线任务";
+
+// 演示批准与离线批准分开勾选。只记录回执的任务号，不捕捉原始请求或回答。
+async function dispatch(page, step) {
+  step("键盘确认一次离线派发");
+  const region = await openModel(page);
+  const submit = button(region, offlineSend);
+  await submit.waitFor();
+  assert.ok(await submit.isDisabled());
+  await check(region, consent).check();
+  assert.ok(await submit.isDisabled());
+  await check(region, consent).uncheck();
+  await check(region, offlineConsent).press("Space");
+  assert.ok(await button(region, "模拟批准本批").isDisabled());
+  const result = page.waitForResponse(
+    (r) => r.url().endsWith(dispatchPath) && r.request().method() === "POST",
+  );
+  await submit.press("Enter");
+  const reply = await result;
+  assert.equal(reply.status(), 202);
+  const { id, revision } = await reply.json();
+  assert.ok(/^[a-f0-9]{64}$/u.test(id) && revision === 1);
+  return id;
+}
+
+async function findJob(page, id) {
+  const panel = offlinePanel(page);
+  await panel.getByText(/已校验，可审阅/u).waitFor();
+  const text = await panel.innerText();
+  assert.ok(text.includes(id.slice(-8)) && text.includes("修订 3"));
+  assert.ok(/输入 120 Token.*输出 30 Token.*合计 150 Token/u.test(text));
+  assert.ok(!/重庆|PostgreSQL|znpg|内部样本/u.test(text));
+  return panel;
+}
+
+// 四个路径均从空白根和相同第一版开始，只比较两份正式输出字节。
+async function edition({ page, step, target, calls, file, pair, posts }, mode) {
   step(mode + " 路径建立首版");
-  await firstVersion(page);
+  let id;
+  if (mode === "离线") await setupModel(page);
+  else await firstVersion(page);
   if (mode === "手填") {
     await labeled(page, "词语").fill("重庆银行");
     await labeled(page, "拼音").fill(phonetics);
     await labeled(page, "拼音").press("Enter");
   } else {
-    await begin(page);
+    if (mode !== "离线") await begin(page);
     if (mode === "本地") {
       const list = await localPick(page);
       await labeled(list, "候选 1 拼音").fill(phonetics);
       await button(list, "重新核对").click();
       await list.getByText("未发现冲突").waitFor();
+    } else if (mode === "离线") {
+      id = await dispatch(page, step);
+      step("签收后关页，重新配对，从任务页接手同一份模拟结果");
+      await page.close();
+      page = await pair(true);
+      await link(page, "任务").click();
+      const panel = await findJob(page, id);
+      await link(panel, "到词表接手").press("Enter");
+      await button(page, "打开第 1 版").click();
+      const jobs = await findJob(page, id);
+      await button(jobs, "接手审阅").press("Enter");
+      await reviewList(page)
+        .getByText(/短码重复/u)
+        .waitFor();
+      assert.ok(
+        await reviewList(page)
+          .getByRole("heading")
+          .evaluate((h) => h === document.activeElement),
+      );
+      assert.equal(posts.filter((p) => p === dispatchPath).length, 1);
+      assert.ok(!calls.includes(approvePath));
     } else {
       await button(page, "查看模拟建议").click();
       await reviewList(page)
@@ -547,7 +612,7 @@ async function edition({ page, step, target, calls, file }, mode) {
     const list = await saveAndRead(page);
     assert.equal(await labeled(list, "候选 1 拼音").inputValue(), phonetics);
     assert.equal(await labeled(page, "第 2 行词语").count(), 0);
-    if (mode === "模拟") {
+    if (mode === "模拟" || id) {
       assert.ok(await button(list, "加入候选 2 到草稿").isDisabled());
       await button(list, "暂缓候选 2").press("Enter");
       await button(list, "恢复候选 2").waitFor();
@@ -582,8 +647,11 @@ async function edition({ page, step, target, calls, file }, mode) {
       .locator(".ime-editor")
       .getByText(/重庆银行接口联调/u)
       .waitFor();
-    if (mode === "模拟") {
-      await button(page, "查看模拟建议").click();
+    if (mode === "模拟" || id) {
+      if (id) {
+        await button(offlinePanel(page), "收起审阅").click();
+        await button(await findJob(page, id), "接手审阅").click();
+      } else await button(page, "查看模拟建议").click();
       await reviewList(page)
         .getByText(/已采用.*第 2 版/u)
         .waitFor();
@@ -611,26 +679,384 @@ async function edition({ page, step, target, calls, file }, mode) {
   assert.ok(kept.every((file, i) => file.equals(two.files[i])));
   assert.ok((await readFile(file, "utf8")) === noteText);
   assert.equal(calls.filter((p) => p === "/api/ime/exports").length, 2);
+  if (id) {
+    await findJob(page, id);
+    assert.equal(posts.filter((p) => p === dispatchPath).length, 1);
+    assert.equal(posts.filter((p) => p === "/api/ime/save-result").length, 1);
+  }
   return [...two.files, ...one.files];
 }
 
-async function trial(browser, executable) {
+// 丢掉签收回执，重查和复用只应命中同一份本地回答。另测原件外改后撤下尚未保存的内容。
+async function offlineReceipt({ page, step, file, target }) {
+  await setupModel(page);
+  await page.setViewportSize({ width: 360, height: 780 });
+  step("离线签收回执丢失");
+  const region = await openModel(page);
+  const ids = [];
+  await page.route("**" + dispatchPath, async (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    const response = await route.fetch();
+    if (response.status() === 202) {
+      const cmd = route.request().postDataJSON();
+      if (
+        ids.length
+          ? cmd.dispatch === false && cmd.reuse === ids[0]
+          : cmd.dispatch === true && !cmd.reuse
+      )
+        ids.push((await response.json()).id);
+    }
+    if (ids.length === 1) return route.abort();
+    await route.fulfill({ response });
+  });
+  await check(region, offlineConsent).check();
+  await button(region, offlineSend).press("Enter");
+  await page.getByText(/未收到有效任务回执/u).waitFor();
+  assert.equal(ids.length, 1);
+  const panel = await findJob(page, ids[0]);
+  step("核对已有回答，不重新批准");
+  await openModel(page);
+  assert.equal(await button(region, offlineSend).count(), 0);
+  await button(region, "核对并复用原任务").press("Enter");
+  await page.getByText(/已复用原任务/u).waitFor();
+  assert.ok(ids.length === 2 && ids[0] === ids[1]);
+  await findJob(page, ids[0]);
+  await button(panel, "接手审阅").press("Enter");
+  const list = reviewList(page);
+  await labeled(list, "候选 2 短码").fill("zncs");
+  await button(list, "重新核对").click();
+  await list.getByText("未发现冲突").last().waitFor();
+  assert.ok(await page.evaluate(() => document.body.scrollWidth <= innerWidth));
+  step("正文外改后隐藏尚未保存的离线回答");
+  await writeFile(file, noteText + "\n合成外改\n");
+  await labeled(list, "候选 1 拼音").waitFor({ state: "detached" });
+  assert.ok(!/重庆|PostgreSQL|znpg|zncs/u.test(await panel.innerText()));
+  assert.deepEqual(await readdir(target), []);
+  assert.equal(ids.length, 2);
+}
+
+async function offlineDecisions({ page, pair, step, target, posts }) {
+  await setupModel(page);
+  const id = await dispatch(page, step);
+  const panel = await findJob(page, id);
+  step("撤销原派发许可仍能按读权接手");
+  const other = await pair(true);
+  await link(other, "设置").click();
+  const item = other.getByRole("listitem").filter({ hasText: "离线派发" });
+  await item.getByText(/仅限本次离线任务/u).waitFor();
+  await item.getByRole("button", { name: /撤销离线派发/u }).click();
+  await button(other, "确认撤销").click();
+  await other.getByText(/已撤销离线派发许可/u).waitFor();
+  await button(panel, "接手审阅").click();
+  const list = await saveAndRead(page);
+  await link(other, "词表").click();
+  await button(await findJob(other, id), "接手审阅").click();
+  const old = reviewList(other);
+  await button(old, "拒绝候选 2").waitFor();
+  step("两页持同一审阅修订，先暂缓再送达另一页的拒绝");
+  const waiting = Promise.withResolvers(),
+    release = Promise.withResolvers();
+  await other.route("**/api/ime/review", async (route) => {
+    waiting.resolve();
+    await release.promise;
+    await route.continue();
+  });
+  const stale = other.waitForResponse((r) =>
+    r.url().endsWith("/api/ime/review"),
+  );
+  await button(old, "拒绝候选 2").press("Enter");
+  try {
+    await waiting.promise;
+    await button(list, "暂缓候选 2").press("Enter");
+    await button(list, "恢复候选 2").waitFor();
+  } finally {
+    release.resolve();
+  }
+  assert.equal((await stale).status(), 409);
+  await old.getByText(/未自动重发/u).waitFor();
+  await button(old, "重新核对").click();
+  await button(old, "恢复候选 2").waitFor();
+  assert.equal(posts.filter((p) => p === dispatchPath).length, 1);
+  assert.equal(posts.filter((p) => p === "/api/ime/save").length, 1);
+  assert.deepEqual(await readdir(target), []);
+}
+
+// 任务列表恢复不代表原件仍有效。复核前不得重显原建议或尚未保存的改码。
+async function offlineVisibility({ page, pair, step, file, posts }) {
+  await setupModel(page);
+  const id = await dispatch(page, step);
+  await page.close();
+  page = await pair(true);
+  const panel = await findJob(page, id);
+  await button(panel, "接手审阅").click();
+  const list = reviewList(page),
+    code = labeled(list, "候选 2 短码");
+  await code.fill("zncs");
+  for (const edited of [false, true]) {
+    step(edited ? "清单失联时另改原件" : "清单恢复须先查原件再恢复改码");
+    await page.route("**" + dispatchPath, (route) => route.abort(), {
+      times: 1,
+    });
+    await panel.getByRole("alert").waitFor();
+    await code.waitFor({ state: "detached" });
+    if (edited) await writeFile(file, noteText + "\n合成外改\n");
+    const release = Promise.withResolvers();
+    await page.route(
+      "**/api/ime/candidates",
+      async (route) => {
+        await release.promise;
+        await route.continue();
+      },
+      { times: 1 },
+    );
+    const next = page.waitForRequest(
+      (r) => r.url().endsWith("/api/ime/candidates"),
+      { timeout: 11000 },
+    );
+    try {
+      await Promise.all([findJob(page, id), next]);
+      assert.equal(await code.count(), 0);
+      assert.ok(!/重庆|PostgreSQL|znpg|zncs/u.test(await panel.innerText()));
+    } finally {
+      release.resolve();
+    }
+    if (!edited) {
+      await code.waitFor();
+      assert.equal(await code.inputValue(), "zncs");
+    } else {
+      await list.getByText(/旧建议已隐藏/u).waitFor();
+      assert.equal(await code.count(), 0);
+    }
+  }
+  assert.equal(posts.filter((p) => p === dispatchPath).length, 1);
+}
+
+// 同一批文字第二次预览产生自己的截止时间。不能续期旧演示批准或用它代替离线批准。
+async function offlineCutoff({ page, step, posts }) {
+  await setupModel(page);
+  step("核对旧演示批准和新离线批准的不同期限");
+  async function deadline() {
+    const response = page.waitForResponse((r) =>
+      r.url().endsWith("/api/ime/model-preview"),
+    );
+    await openModel(page);
+    return (await (await response).json()).ticket.expires;
+  }
+  const first = await deadline();
+  await check(page, consent).check();
+  await button(page, "模拟批准本批").click();
+  await page.getByText(/已记录本次模拟批准/u).waitFor();
+  await page.waitForFunction(
+    (t) => Math.floor(Date.now() / 1000) > t - 900,
+    first,
+  );
+  const second = await deadline();
+  assert.ok(first < second);
+  const times = page.locator(".model-preview time");
+  assert.equal(await times.count(), 2);
+  assert.equal(
+    await times.first().getAttribute("datetime"),
+    new Date(second * 1000).toISOString(),
+  );
+  assert.equal(
+    await times.last().getAttribute("datetime"),
+    new Date(first * 1000).toISOString(),
+  );
+  assert.ok(await button(page, offlineSend).isDisabled());
+  assert.equal(posts.filter((p) => p === dispatchPath).length, 0);
+}
+
+// 跨会话通知丢失时，进度查询也可能先发现撤权。不得再接收此前已在途的候选材料。
+async function offlineAhead({ page: other, pair, step, posts }) {
+  await setupModel(other);
+  const id = await dispatch(other, step);
+  await findJob(other, id);
+  await other.evaluate(() => {
+    BroadcastChannel.prototype.postMessage = () => {};
+  });
+  await link(other, "设置").click();
+  const title = other
+    .getByRole("listitem")
+    .filter({ hasText: "词条用途 · 标题" });
+  await title.getByRole("button", { name: /撤销/u }).click();
+  step("另一会话无广播，任务修订先于权限轮询到达");
+  const page = await pair(true),
+    panel = await findJob(page, id);
+  const release = await stallLookup(page, "/api/permissions");
+  const hold = Promise.withResolvers(),
+    prepared = Promise.withResolvers();
+  await page.route(
+    "**/api/ime/materials",
+    async (route) => {
+      const response = await route.fetch();
+      prepared.resolve(response.status());
+      await hold.promise;
+      await route.fulfill({ response });
+    },
+    { times: 1 },
+  );
+  try {
+    await button(panel, "接手审阅").click();
+    assert.equal(await prepared.promise, 200);
+    const revoked = other.waitForResponse((r) =>
+      r.url().endsWith("/api/permissions/revoke"),
+    );
+    await button(title, "确认撤销").click();
+    const rev = (await (await revoked).json()).revision;
+    const latest = await page.waitForResponse(
+      (r) => r.url().endsWith(dispatchPath) && r.ok(),
+    );
+    assert.equal((await latest.json()).head.revision, rev);
+    await page.evaluate(
+      () =>
+        new Promise((r) =>
+          requestAnimationFrame(() => requestAnimationFrame(r)),
+        ),
+    );
+    step("收到更新权限修订，拒绝迟到的旧材料");
+    const returned = page.waitForResponse((r) =>
+      r.url().endsWith("/api/ime/materials"),
+    );
+    hold.resolve();
+    await returned;
+    await page.evaluate(
+      () =>
+        new Promise((r) =>
+          requestAnimationFrame(() => requestAnimationFrame(r)),
+        ),
+    );
+    assert.equal(await labeled(panel, "候选 1 拼音").count(), 0);
+    assert.ok(!/重庆|PostgreSQL/u.test(await panel.innerText()));
+  } finally {
+    hold.resolve();
+    await release();
+  }
+  assert.equal(posts.filter((p) => p === dispatchPath).length, 1);
+}
+
+// 在途的改码回执或首次接手材料可以晚于任务查询失败。旧 200 不能解除失联后的遮挡。
+async function offlineInFlight({ page, pair, file, step }, first) {
+  await setupModel(page);
+  const id = await dispatch(page, step);
+  await page.close();
+  page = await pair(true);
+  const panel = await findJob(page, id);
+  step(
+    first
+      ? "失联前的首次接手不能跨过原件外改"
+      : "失联前的改码回执不能恢复失效建议",
+  );
+  if (!first) {
+    await button(panel, "接手审阅").click();
+    await labeled(panel, "候选 2 短码").fill("zncs");
+  }
+  const fail = Promise.withResolvers(),
+    release = Promise.withResolvers(),
+    before = Promise.withResolvers();
+  await page.route(
+    "**" + dispatchPath,
+    async (route) => {
+      await fail.promise;
+      await route.abort();
+    },
+    { times: 1 },
+  );
+  const path = first ? "/api/ime/materials" : "/api/ime/candidates";
+  await page.route("**" + path, async (route) => {
+    if (!first && !route.request().postDataJSON().codes)
+      return route.fallback();
+    const res = await route.fetch();
+    before.resolve(res.status());
+    await release.promise;
+    await route.fulfill({ response: res });
+  });
+  try {
+    // 先等一次正常的任务轮询，避免在模拟传输中消耗接手命令的超时时间。
+    await page.waitForRequest((r) => r.url().endsWith(dispatchPath));
+    await button(panel, first ? "接手审阅" : "重新核对").click();
+    assert.equal(await before.promise, 200);
+    fail.resolve();
+    await panel.getByRole("alert").waitFor();
+    await writeFile(file, noteText + "\n原件变化\n");
+    const returned = page.waitForResponse(
+      (r) => r.url().endsWith(path) && r.status() === 200,
+    );
+    if (first) await findJob(page, id);
+    release.resolve();
+    await returned;
+    if (!first) await findJob(page, id);
+    await page.evaluate(
+      () =>
+        new Promise((r) =>
+          requestAnimationFrame(() => requestAnimationFrame(r)),
+        ),
+    );
+    assert.equal(await labeled(panel, "候选 1 拼音").count(), 0);
+    assert.ok(!/重庆|PostgreSQL|znpg|zncs/u.test(await panel.innerText()));
+  } finally {
+    fail.resolve();
+    release.resolve();
+  }
+}
+
+async function offlineOldApproval({ page, step }) {
+  step("演示批准到期不能中止另一份有效的离线核对");
+  await setupModel(page);
+  await openModel(page);
+  // 仅缩短旧记录的展示期限，离线票据与新命令保持后台原值。
+  const previous = Math.floor(Date.now() / 1000) + 4;
+  await page.route("**/api/permissions", async (route) => {
+    const response = await route.fetch(),
+      value = await response.json();
+    for (const g of value.grants)
+      if (g.action === "simulate") g.expires = previous;
+    await route.fulfill({ response, json: value });
+  });
+  await check(page, consent).check();
+  await button(page, "模拟批准本批").click();
+  await page.getByText(/已记录本次模拟批准/u).waitFor();
+  const region = await openModel(page);
+  await check(region, offlineConsent).check();
+  await region.getByText(/原模拟批准已结束/u).waitFor();
+  assert.ok(await check(region, offlineConsent).isChecked());
+  assert.ok(await button(region, offlineSend).isEnabled());
+  await button(region, "关闭预览").click();
+}
+
+/** 分别验证丢回执、原件失联和同一任务的跨页操作。 */
+export async function checkOfflineFlow(browser, executable) {
+  await instance(browser, executable, offlineOldApproval, true);
+  for (const first of [false, true])
+    await instance(browser, executable, (s) => offlineInFlight(s, first), true);
+  await instance(browser, executable, offlineAhead, true);
+  await instance(browser, executable, offlineCutoff, true);
+  await instance(browser, executable, offlineVisibility, true);
+  await instance(browser, executable, offlineReceipt, true);
+  await instance(browser, executable, offlineDecisions, true);
+  console.log("离线签收、复用、来源外改、撤销派发与双页相反决定通过");
+}
+
+/** 每份副本独立签收，离线结果与手填同时核对正向和回退后的字节。 */
+export async function trial(browser, executable) {
   const results = [];
-  for (const mode of ["模拟", "本地", "手填"]) {
+  for (const mode of ["离线", "模拟", "本地", "手填"]) {
     results.push(
       await instance(
         browser,
         executable,
         (s) => edition(s, mode),
-        mode === "模拟",
+        mode === "模拟" || mode === "离线",
       ),
     );
   }
   for (const result of results)
-    assert.ok(result.every((file, i) => file.equals(results[2][i])));
+    assert.ok(result.every((file, i) => file.equals(results.at(-1)[i])));
   console.log(
-    "三路词表及回退字节一致",
-    results[2].map((f) => f.length).join("/"),
+    "四路词表及回退字节一致",
+    results
+      .at(-1)
+      .map((f) => f.length)
+      .join("/"),
   );
 }
 
@@ -758,12 +1184,16 @@ async function sourceLoss({ page, pair, step, file, target, calls }, withdraw) {
   assert.deepEqual(await readdir(target), []);
 }
 
-async function reopen(page) {
+async function selectAgain(page) {
   await button(page, "从笔记整理").click();
   await page.getByLabel("选择主库笔记").selectOption({ label: "合成编号.md" });
   await check(page, "标题 重庆银行接口联调").check();
   await check(page, "标签 PostgreSQL").check();
   await button(page, "预览所选文字").click();
+}
+
+async function reopen(page) {
+  await selectAgain(page);
   await button(page, "查看模拟建议").click();
   return reviewList(page);
 }
@@ -1190,8 +1620,589 @@ async function heldEdit({ page, step }, lost = false) {
   await list.getByText(/原建议.*znpg/u).waitFor();
 }
 
+// 在浏览器接管前挂起一类请求。收到取消信号立即失败，避免和页面同时结束同一条路由。
+async function stallLookup(page, path) {
+  await page.evaluate((target) => {
+    const send = window.fetch;
+    const hold = Promise.withResolvers();
+    let attempts = 0;
+    window.fetch = async (input, init) => {
+      if (input !== target) return send(input, init);
+      attempts++;
+      const signal = init.signal;
+      signal.throwIfAborted();
+      await Promise.race([
+        hold.promise,
+        new Promise((resolve) =>
+          signal.addEventListener("abort", () => resolve(), { once: true }),
+        ),
+      ]);
+      signal.throwIfAborted();
+      throw new TypeError("本机试用暂停查询");
+    };
+    window.releaseLookup = () => {
+      window.fetch = send;
+      hold.resolve();
+      delete window.releaseLookup;
+      return attempts;
+    };
+  }, path);
+  return () => page.evaluate(() => window.releaseLookup());
+}
+
+async function modelFlow({ page, pair, step, calls, target, file }) {
+  step("模型选项与本机示例");
+  await page.setViewportSize({ width: 360, height: 780 });
+  await link(page, "设置").click();
+  const settings = page.getByRole("region", { name: "模型 API 设置" });
+  await button(settings, "编辑模型设置").press("Enter");
+  await button(settings, "填入离线示例").click();
+  assert.equal(await settings.locator('input[type="password"]').count(), 0);
+  const group = settings.getByRole("group", { name: "全局默认" });
+  await group.getByLabel("账号标识").fill("demo-account");
+  await group.getByLabel("服务商").fill("离线  示例");
+  await group.getByLabel("单次输出上限").fill("9000");
+  await button(settings, "保存模型设置").click();
+  await settings.getByRole("alert").waitFor();
+  assert.ok(!calls.includes("/api/ime/model-preview"));
+  await group.getByLabel("单次输出上限").fill("512");
+  await button(settings, "保存模型设置").press("Enter");
+  await settings.getByText(/已保存模型设置/u).waitFor();
+  assert.ok(await page.evaluate(() => document.body.scrollWidth <= innerWidth));
+  step("只按主动点击组合本批和接收方");
+  await link(page, "词表").click();
+  await begin(page);
+  assert.ok(!calls.includes("/api/ime/model-preview"));
+  await button(page, "预览模型请求").press("Enter");
+  const preview = page.getByRole("region", { name: "模型请求预览" });
+  await preview.getByText("demo-account", { exact: true }).waitFor();
+  const text = await preview.innerText();
+  for (const value of [
+    "离线  示例",
+    "全局默认",
+    "仅本机模拟",
+    "chat-completions",
+    "重庆银行接口联调",
+    "PostgreSQL",
+    "8192",
+    "512",
+    "s1",
+    "s2",
+    "为选中笔记建议词条",
+  ])
+    assert.ok(text.includes(value));
+  assert.ok(!/内部样本|合成编号|正文标记|ZHINIAN-OFFLINE-/u.test(text));
+  assert.ok(await page.evaluate(() => document.body.scrollWidth <= innerWidth));
+  step("设置轮询期间不抢走预览按钮的键盘焦点");
+  const close = button(preview, "关闭预览");
+  await close.focus();
+  await page.waitForResponse(
+    (r) =>
+      r.url().endsWith("/api/settings/models") &&
+      r.request().method() === "GET",
+  );
+  await page.evaluate(
+    () =>
+      new Promise((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      ),
+  );
+  assert.ok(await close.evaluate((node) => node === document.activeElement));
+  step("另一页改为词典专用设置，旧页撤下预览");
+  const other = await pair(true);
+  await link(other, "设置").click();
+  await button(other, "编辑模型设置").click();
+  await check(other, "词典使用专用设置").press("Space");
+  const dictionary = other.getByRole("group", { name: "词典专用" });
+  await dictionary.getByLabel("模型标识").fill("demo-words");
+  await dictionary.getByLabel("单次输出上限").fill("256");
+  await button(other, "保存模型设置").click();
+  await other.getByText(/已保存模型设置/u).waitFor();
+  await preview.waitFor({ state: "detached" });
+  await button(page, "预览模型请求").click();
+  await preview.getByText("demo-words", { exact: true }).waitFor();
+  const changed = await preview.innerText();
+  assert.ok(changed.includes("词典专用") && changed.includes("256"));
+  await button(preview, "关闭预览").click();
+  await preview.waitFor({ state: "detached" });
+  assert.equal(calls.filter((p) => p === "/api/ime/model-preview").length, 2);
+  assert.ok(
+    !calls.some((p) =>
+      /ime\/(?:prepare|exports|save|candidates)|attempts|usage/u.test(p),
+    ),
+  );
+  assert.equal(await readFile(file, "utf8"), noteText);
+  assert.deepEqual(await readdir(target), []);
+  step("短暂占用后重新核实选材，重试成功撤下错误");
+  await page.route(
+    "**/api/ime/model-preview",
+    (route) => route.fulfill({ status: 409, json: { error: "scanning" } }),
+    { times: 1 },
+  );
+  await button(page, "预览模型请求").click();
+  const noteError = page
+    .getByRole("alert")
+    .filter({ hasText: "检查目录或备份" });
+  await noteError.waitFor();
+  await button(page, "预览模型请求").click();
+  await preview.waitFor();
+  assert.equal(await noteError.count(), 0);
+  await button(preview, "关闭预览").click();
+  step("明确拒绝后立即撤下整批，不等待下次原件轮询");
+  const release = await stallLookup(page, "/api/ime/fields");
+  try {
+    await writeFile(file, noteText + "外改");
+    await button(page, "预览模型请求").click();
+    await page.getByRole("alert").filter({ hasText: "重新预览" }).waitFor();
+    assert.equal(
+      await page.getByRole("region", { name: "本次选材" }).count(),
+      0,
+    );
+    assert.equal(
+      await page.getByText("重庆银行接口联调", { exact: true }).count(),
+      0,
+    );
+  } finally {
+    await release();
+  }
+}
+
+async function modelSettingsConflict({ page, pair, step, calls }) {
+  step("旧设置页退出前禁止覆盖，保留待核对输入");
+  const other = await pair(true);
+  for (const p of [page, other]) {
+    await link(p, "设置").click();
+    await button(p, "编辑模型设置").click();
+    await button(p, "填入离线示例").click();
+  }
+  await other.getByLabel("账号标识").fill("older-user");
+  const updated = other.waitForResponse((r) =>
+    r.url().endsWith("/api/permissions"),
+  );
+  await other.evaluate(() =>
+    document.dispatchEvent(new Event("visibilitychange")),
+  );
+  await updated;
+  await other.getByLabel("账号标识").waitFor();
+  assert.equal(await other.getByLabel("账号标识").inputValue(), "older-user");
+  await button(page, "保存模型设置").click();
+  await page.getByText(/已保存模型设置/u).waitFor();
+  await other.getByText(/模型设置已变化/u).waitFor();
+  assert.ok(await button(other, "保存模型设置").isDisabled());
+  assert.equal(await other.getByLabel("账号标识").inputValue(), "older-user");
+  await button(other, "退出编辑").click();
+  await button(other, "编辑模型设置").click();
+  assert.equal(await other.getByLabel("账号标识").inputValue(), "demo-account");
+  step("保存已落盘后关闭响应，重查不重发");
+  let writes = 0;
+  await other.route("**/api/settings/models", async (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    writes++;
+    const result = await route.fetch();
+    assert.equal(result.status(), 200);
+    await route.abort();
+  });
+  await other.getByLabel("模型标识").fill("demo-updated");
+  await button(other, "保存模型设置").click();
+  await other.getByText(/未收到有效回执/u).waitFor();
+  await other.getByText(/demo-updated.*修订 2/u).waitFor();
+  await page.getByText(/demo-updated.*修订 2/u).waitFor();
+  assert.equal(writes, 1);
+  assert.ok(!calls.includes("/api/ime/model-preview"));
+}
+
+async function modelInFlight({ page, pair, step }) {
+  step("两个编辑器同时提交，晚到的保存收到拒绝后保留原草稿");
+  const other = await pair(true);
+  for (const p of [page, other]) {
+    await link(p, "设置").click();
+    await button(p, "编辑模型设置").click();
+    await button(p, "填入离线示例").click();
+  }
+  const entered = Promise.withResolvers(),
+    resume = Promise.withResolvers();
+  await other.route("**/api/settings/models", async (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    entered.resolve();
+    await resume.promise;
+    await route.continue();
+  });
+  await other.getByLabel("账号标识").fill("older-user");
+  const rejected = other.waitForResponse(
+    (r) => r.url().endsWith("/api/settings/models") && r.status() === 409,
+  );
+  await button(other, "保存模型设置").click();
+  try {
+    await entered.promise;
+    await button(page, "保存模型设置").click();
+    await page.getByText(/已保存模型设置/u).waitFor();
+  } finally {
+    resume.resolve();
+  }
+  await rejected;
+  await other
+    .getByText(/模型设置已变化/u)
+    .first()
+    .waitFor();
+  await button(other, "退出编辑").waitFor({ timeout: 2000 });
+  assert.equal(await other.getByLabel("账号标识").inputValue(), "older-user");
+}
+
+const consent = "我已核对本批文字、用途、接收方、模型和输出上限";
+const approvePath = "/api/ime/model-approve";
+
+async function setupModel(page) {
+  await link(page, "设置").click();
+  await button(page, "编辑模型设置").click();
+  await button(page, "填入离线示例").click();
+  await button(page, "保存模型设置").click();
+  await page.getByText(/已保存模型设置/u).waitFor();
+  await link(page, "词表").click();
+  await firstVersion(page);
+  await begin(page);
+}
+
+async function openModel(page) {
+  await button(page, "预览模型请求").press("Enter");
+  const region = page.getByRole("region", { name: "模型请求预览" });
+  await region.waitFor();
+  return region;
+}
+
+async function modelApprovalFlow({ page, pair, step, calls, file, target }) {
+  step("固定第一版，核对后关闭，不批准");
+  await setupModel(page);
+  await page.setViewportSize({ width: 360, height: 780 });
+  const region = await openModel(page);
+  assert.equal(await button(region, offlineSend).count(), 0);
+  const approve = button(region, "模拟批准本批"),
+    agree = check(region, consent);
+  await agree.waitFor();
+  assert.ok((await approve.isDisabled()) && !(await agree.isChecked()));
+  assert.match(await region.innerText(), /15 分钟/u);
+  await agree.press("Space");
+  await button(region, "关闭预览").press("Enter");
+  await region.waitFor({ state: "detached" });
+  assert.ok(!calls.includes(approvePath));
+  step("双页核对，同步重复操作只提交一次");
+  const other = await pair(true);
+  await selectAgain(other);
+  const second = await openModel(other);
+  await check(second, consent).check();
+  const material = page.waitForResponse((r) =>
+    r.url().endsWith("/api/ime/model-preview"),
+  );
+  await openModel(page);
+  const response = await material;
+  const original = await response.json();
+  assert.ok(!(await agree.isChecked()) && (await approve.isDisabled()));
+  await agree.press("Space");
+  assert.ok(await page.evaluate(() => document.body.scrollWidth <= innerWidth));
+  const saved = page.waitForResponse((r) => r.url().endsWith(approvePath));
+  await approve.evaluate((b) => {
+    b.click();
+    b.click();
+  });
+  const returned = await saved;
+  assert.equal(returned.status(), 200);
+  const command = returned.request().postDataJSON();
+  assert.deepEqual(command, {
+    requestKey: command.requestKey,
+    expectedIdentity: original.head.identity,
+    expectedRevision: original.head.revision,
+    selection: response.request().postDataJSON(),
+    scope: original.scope,
+    ticket: original.ticket,
+    simulation: true,
+  });
+  const id = (await returned.json()).id.slice(-8);
+  await page.getByText(/已记录本次模拟批准/u).waitFor();
+  await second.waitFor({ state: "detached" });
+  assert.equal(calls.filter((p) => p === approvePath).length, 1);
+  step("重新预览同一批时显示原决定，另一页按编号撤销");
+  await openModel(page);
+  await region.getByText(/本批已有模拟批准/u).waitFor();
+  assert.ok((await region.innerText()).includes(id));
+  assert.equal(await approve.count(), 0);
+  await link(other, "设置").click();
+  const record = other.getByRole("listitem").filter({ hasText: "模拟批准" });
+  const revoke = button(record, "撤销模拟批准 #" + id);
+  await revoke.waitFor();
+  const label = await record.innerText();
+  assert.ok(
+    label.includes("2 项") &&
+      label.includes("不能派发") &&
+      !/重庆|PostgreSQL|demo-account/u.test(label),
+  );
+  await revoke.click();
+  await button(record, "保留许可").click();
+  await other.waitForFunction(() =>
+    document.activeElement
+      ?.getAttribute("aria-label")
+      ?.startsWith("撤销模拟批准 #"),
+  );
+  assert.ok(!calls.includes("/api/permissions/revoke"));
+  await revoke.press("Enter");
+  step("确认撤销并核对回执");
+  const revoked = other.waitForResponse((r) =>
+    r.url().endsWith("/api/permissions/revoke"),
+  );
+  await other.waitForFunction(() =>
+    document.activeElement?.textContent?.startsWith("将撤销本次模拟批准。"),
+  );
+  await button(record, "确认撤销").press("Enter");
+  const rev = await revoked;
+  assert.equal(rev.status(), 200);
+  assert.equal(rev.request().postDataJSON().grant.slice(-8), id);
+  step("撤销后重新查询本机清单");
+  await revoke.waitFor({ state: "detached" });
+  await other.getByText("已撤销模拟批准。", { exact: true }).waitFor();
+  assert.equal(await record.count(), 0);
+  await region.waitFor({ state: "detached" });
+  await openModel(page);
+  await agree.waitFor();
+  assert.ok((await approve.isDisabled()) && !(await agree.isChecked()));
+  assert.ok(!(await region.innerText()).includes(id));
+  assert.equal(calls.filter((p) => p === approvePath).length, 1);
+  assert.equal(calls.filter((p) => p === "/api/permissions/revoke").length, 1);
+  assert.equal(calls.filter((p) => p === "/api/ime/save").length, 1);
+  assert.ok(
+    !calls.some((p) => /ime\/(?:exports|candidates)|attempts|usage/u.test(p)),
+  );
+  assert.equal(await readFile(file, "utf8"), noteText);
+  assert.deepEqual(await readdir(target), []);
+}
+
+// 许可轮询可先于命令回执读到新修订。重建清单不能丢失本页等待中的决定。
+async function aheadOfReceipt(page) {
+  const refreshed = page.waitForResponse((r) =>
+    r.url().endsWith("/api/permissions"),
+  );
+  await page.evaluate(() =>
+    document.dispatchEvent(new Event("visibilitychange")),
+  );
+  assert.equal((await refreshed).status(), 200);
+  await page.evaluate(
+    () =>
+      new Promise((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      ),
+  );
+}
+
+async function modelLostReceipt({ page, pair, step, calls }) {
+  step("批准已落盘但回执中断，人工查回不重发");
+  await setupModel(page);
+  let writes = 0,
+    saved = "";
+  await page.route("**" + approvePath, async (route) => {
+    writes++;
+    const res = await route.fetch();
+    if (res.ok()) saved = (await res.json()).id.slice(-8);
+    await aheadOfReceipt(page);
+    await route.abort();
+  });
+  const region = await openModel(page);
+  await check(region, consent).check();
+  await button(region, "模拟批准本批").press("Enter");
+  await page.getByText(/未收到有效批准回执/u).waitFor();
+  await openModel(page);
+  await region.getByText(/本批已有模拟批准/u).waitFor();
+  assert.ok(saved && (await region.innerText()).includes(saved));
+  step("关闭原页后由新配对页读回同一批记录");
+  await page.close();
+  const next = await pair(true);
+  await selectAgain(next);
+  const reviewed = await openModel(next);
+  await reviewed.getByText(/本批已有模拟批准/u).waitFor();
+  assert.ok((await reviewed.innerText()).includes(saved));
+  assert.equal(writes, 1);
+  assert.ok(!calls.includes(approvePath));
+  await link(next, "设置").click();
+  const revoke = button(next, "撤销模拟批准 #" + saved);
+  step("撤销挂起超时只重查清单，允许用户再次明确确认");
+  const release = await stallLookup(next, "/api/permissions/revoke");
+  try {
+    await revoke.click();
+    await button(next, "确认撤销").click();
+    await next.getByText(/请核对最新许可清单/u).waitFor({ timeout: 11000 });
+    await revoke.waitFor();
+    assert.ok(await revoke.isEnabled());
+  } finally {
+    assert.equal(await release(), 1);
+  }
+  step("权限先刷新时保留迟到的撤销结果");
+  await next.route(
+    "**/api/permissions/revoke",
+    async (route) => {
+      const response = await route.fetch();
+      await aheadOfReceipt(next);
+      await route.fulfill({ response });
+    },
+    { times: 1 },
+  );
+  await revoke.click();
+  await button(next, "确认撤销").click();
+  await next.getByText("已撤销模拟批准。", { exact: true }).waitFor();
+  await next.getByRole("region", { name: "本机权限" }).waitFor();
+  assert.equal(await revoke.count(), 0);
+}
+
+// 只缩短显示期限，不提交更改过的凭据。真实签发和跨期限重交由策略测试核对。
+async function modelExpired({ page, step, calls, file, target }) {
+  step("历史编号只能提示，预览到期后必须重新核对");
+  await setupModel(page);
+  await page.route(
+    "**/api/ime/model-preview",
+    async (route) => {
+      const response = await route.fetch();
+      const value = await response.json();
+      value.ticket.expires = Math.floor(Date.now() / 1000) + 2;
+      value.recorded = "G" + "c".repeat(64);
+      await route.fulfill({ response, json: value });
+    },
+    { times: 1 },
+  );
+  const preview = await openModel(page);
+  await preview.getByText(/历史回执 #cccccccc/u).waitFor();
+  await check(preview, consent).check();
+  await page.getByText(/本次核对已结束/u).waitFor();
+  assert.equal(await preview.count(), 0);
+  await openModel(page);
+  assert.ok(!(await check(preview, consent).isChecked()));
+  assert.ok(!calls.includes(approvePath));
+  step("批准前外改主库，拒绝后同一页立即撤下原件");
+  const release = await stallLookup(page, "/api/ime/fields");
+  try {
+    await check(preview, consent).check();
+    await writeFile(file, noteText + "测试外改");
+    const rejected = page.waitForResponse((r) => r.url().endsWith(approvePath));
+    await button(preview, "模拟批准本批").click();
+    assert.equal((await rejected).status(), 409);
+    await page.getByRole("alert").filter({ hasText: "重新预览" }).waitFor();
+    assert.equal(await preview.count(), 0);
+    assert.equal(
+      await page.getByText("重庆银行接口联调", { exact: true }).count(),
+      0,
+    );
+    assert.equal(calls.filter((p) => p === approvePath).length, 1);
+  } finally {
+    await release();
+  }
+  await link(page, "设置").click();
+  const grants = page.getByRole("region", { name: "本机权限" });
+  await grants.waitFor();
+  assert.ok(!(await grants.innerText()).includes("模拟批准"));
+  assert.deepEqual(await readdir(target), []);
+  assert.equal(await readFile(file, "utf8"), noteText + "测试外改");
+}
+
+// 原件保持不变，只改变接收方。旧批准须失败，但不能永久丢失独立的本地手改。
+async function modelDraftConflict({ page, step, pair }) {
+  step("本地挑词编辑途中另页改变模型设置");
+  await setupModel(page);
+  const list = await localPick(page);
+  const code = labeled(list, "候选 1 拼音");
+  await code.fill(phonetics);
+  const other = await pair(true);
+  await link(other, "设置").click();
+  await button(other, "编辑模型设置").click();
+  await other.getByLabel("单次输出上限").fill("256");
+  const preview = await openModel(page);
+  await check(preview, consent).check();
+  const hold = Promise.withResolvers();
+  await page.route(
+    "**" + approvePath,
+    async (route) => {
+      await hold.promise;
+      await route.continue();
+    },
+    { times: 1 },
+  );
+  const started = page.waitForRequest((r) => r.url().endsWith(approvePath));
+  const refused = page.waitForResponse((r) => r.url().endsWith(approvePath));
+  try {
+    await button(preview, "模拟批准本批").click();
+    await started;
+    await button(other, "保存模型设置").click();
+    await other.getByText(/已保存模型设置/u).waitFor();
+  } finally {
+    hold.resolve();
+  }
+  assert.equal((await refused).status(), 409);
+  step("重核原件和许可后恢复本地手改，按新设置重新核对");
+  await page.getByRole("alert").filter({ hasText: "重新预览" }).waitFor();
+  await code.waitFor();
+  assert.equal(await code.inputValue(), phonetics);
+  await openModel(page);
+  await preview.getByText("256 Token", { exact: true }).waitFor();
+  assert.ok(!(await check(preview, consent).isChecked()));
+  assert.match(await preview.innerText(), /尚未发布的词表导出/u);
+  assert.match(await preview.innerText(), /备份.*结束后重新预览/u);
+  assert.doesNotMatch(await preview.innerText(), /中止.*备份/u);
+}
+
+async function lostApprovalDuringRevocation({ page, pair, step }) {
+  step("批准已落盘，回执到达前另一页撤销标题用途");
+  await setupModel(page);
+  const other = await pair(true);
+  await link(other, "设置").click();
+  const hold = Promise.withResolvers(),
+    committed = Promise.withResolvers();
+  await page.route(
+    "**" + approvePath,
+    async (route) => {
+      const reply = await route.fetch();
+      committed.resolve(reply.status());
+      await hold.promise;
+      await route.abort();
+    },
+    { times: 1 },
+  );
+  const view = await openModel(page);
+  await check(view, consent).check();
+  try {
+    await button(view, "模拟批准本批").click();
+    assert.equal(await committed.promise, 200);
+    await aheadOfReceipt(other);
+    const grants = other.getByRole("region", { name: "本机权限" });
+    await grants.getByText(/模拟批准 · 词典建议/u).waitFor();
+    const title = grants
+      .getByRole("listitem")
+      .filter({ hasText: "词条用途 · 标题" });
+    await title.getByRole("button", { name: /撤销/u }).click();
+    await button(title, "确认撤销").click();
+    await page.getByText(/请点「重新列出笔记」/u).waitFor();
+  } finally {
+    hold.resolve();
+  }
+  step("失权后保留独立的回执提示，设置仍可撤销模拟批准");
+  await page.getByText(/未收到有效批准回执.*设置/u).waitFor();
+  await page.getByText(/请点「重新列出笔记」/u).waitFor();
+  assert.equal(await view.count(), 0);
+  assert.equal(
+    await page.getByText("重庆银行接口联调", { exact: true }).count(),
+    0,
+  );
+  await other.getByRole("button", { name: /撤销模拟批准/u }).waitFor();
+}
+
+/** 只在新建的临时数据根运行模型设置与本机请求试用。 */
+export async function checkModelFlow(browser, executable) {
+  await instance(browser, executable, lostApprovalDuringRevocation);
+  await instance(browser, executable, modelDraftConflict);
+  await instance(browser, executable, modelApprovalFlow);
+  await instance(browser, executable, modelLostReceipt);
+  await instance(browser, executable, modelExpired);
+  await instance(browser, executable, modelInFlight);
+  await instance(browser, executable, modelFlow);
+  await instance(browser, executable, modelSettingsConflict);
+  console.log("模型设置、词典覆盖、请求预览、模拟批准、撤销和回执恢复通过");
+}
+
 /** 普通实例只提供本地挑词，模拟回答限独立启动的试用副本。 */
 export async function checkNotes(browser, executable) {
+  await checkModelFlow(browser, executable);
   for (const test of [
     heldEdit,
     (s) => heldEdit(s, true),
@@ -1212,6 +2223,7 @@ export async function checkNotes(browser, executable) {
   await instance(browser, executable, closedDraft, true);
   for (const revoke of [false, true])
     await instance(browser, executable, (s) => sourceLoss(s, revoke), true);
+  await checkOfflineFlow(browser, executable);
   await trial(browser, executable);
   await instance(browser, executable, slowGrant);
   await instance(browser, executable, localCandidates);

@@ -19,6 +19,8 @@ type PinnedMarkdown struct {
 	names   []string
 	before  os.FileInfo
 	change  string
+	// 仅在核对实际文件身份与整版字节后形成，不接受外部填入的版本号。
+	version string
 }
 
 // Close 逆序释放本次交接的句柄，重复调用无效。关闭后不能再用旧凭据交付。
@@ -36,6 +38,15 @@ func (p *PinnedMarkdown) Close() error {
 
 // Change 返回固定文件的状态变更标记。仅用于废止已颁发的选择，不能代替内容与身份核验。
 func (p *PinnedMarkdown) Change() string { return p.change }
+
+// Version 在持有原件期间提供库、位置、文件身份、字节和状态标记的联合摘要。
+// 只供本次交接核实对应版本，不能证明阅读或其他用途获准。
+func (p *PinnedMarkdown) Version(root string) string {
+	if !p.Valid() || p.vault.Identity() != root {
+		return ""
+	}
+	return p.version
+}
 
 // Valid 在交接点检查受控句柄仍对应当前挂载、原路径和唯一文件。只能在释放前调用。
 // Linux 开发卷再查状态变更时间，不能以此代替 Windows 的独占写删保护。
@@ -148,6 +159,7 @@ func (v *Vault) PinMarkdown(ctx context.Context, rel string, expected Baseline) 
 		if err := ctx.Err(); err != nil {
 			return nil, "", err
 		}
+		p.version = digest([]byte(strings.Join([]string{v.Identity(), rel, key.id(), expected.Digest, p.change}, "\x00")))
 		return p, string(raw), nil
 	}
 	return nil, "", errUnsafe

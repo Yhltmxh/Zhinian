@@ -1,0 +1,319 @@
+/** 离线任务只展示本机核账信息，进度中不接受请求或回答。 */
+import { count, grantID, instant, invalid, record } from "../api.ts";
+import { digest, type Permissions } from "../permissions.ts";
+import { allowed, type Materials } from "../ime/notes.ts";
+import { sameHead } from "../ime/versions.ts";
+
+/** 后台业务状态与传输是否送达分别显示。 */
+export const progress = {
+  queued: "已签收，等待派发",
+  running: "正在核对请求和回答",
+  waiting_review: "已校验，可审阅",
+  cancelled: "已取消，未派发",
+  not_sent: "已停止，证实未发",
+  unknown: "送达不明，已阻止重发",
+  unverified: "缺少尝试记录，暂停核对",
+  invalid: "回答未通过整批校验",
+  limited: "模拟服务限流，已暂停",
+  rejected: "模拟服务拒绝受理",
+  restricted: "来源或用途已变化",
+  paused: "已暂停，请重新核对批准依据",
+};
+function state(v: unknown): v is keyof typeof progress {
+  return typeof v === "string" && Object.hasOwn(progress, v);
+}
+function modelName(v: unknown): v is string {
+  return (
+    typeof v === "string" && /^[a-zA-Z0-9][a-zA-Z0-9_./:-]{0,127}$/u.test(v)
+  );
+}
+
+/** 签收、取消和列表共用同一个回执格式。从预览提交后还要核对模型和指定的复用任务。 */
+export function modelJob(
+  value: unknown,
+  expected?: {
+    /** 已确认的模型标识。 */ model: string;
+    /** 只复用时必须查回原任务。 */ existing?: string;
+  },
+) {
+  if (!record(value) || Object.keys(value).length !== 7) return invalid();
+  const {
+    id,
+    revision,
+    approval,
+    state: status,
+    created,
+    model,
+    cancelled,
+  } = value;
+  if (
+    !digest(id) ||
+    !count(revision) ||
+    !revision ||
+    !grantID(approval) ||
+    !state(status) ||
+    !instant(created) ||
+    !modelName(model) ||
+    (expected &&
+      (expected.model !== model ||
+        (expected.existing !== undefined && expected.existing !== id))) ||
+    typeof cancelled !== "boolean" ||
+    (status === "queued" && (revision !== 1 || cancelled)) ||
+    (status === "cancelled" && (!cancelled || revision !== 2)) ||
+    (status === "running" && revision !== (cancelled ? 3 : 2)) ||
+    (status !== "queued" &&
+      status !== "running" &&
+      status !== "cancelled" &&
+      revision < (cancelled ? 4 : 3))
+  )
+    return invalid();
+  return { id, revision, approval, state: status, created, model, cancelled };
+}
+
+function reading(v: unknown, n: number) {
+  if (!record(v) || Object.keys(v).length !== 4) return invalid();
+  const { known, missing, conflicts, overflow } = v;
+  if (
+    !count(missing) ||
+    missing > n ||
+    !count(conflicts) ||
+    conflicts > missing ||
+    typeof overflow !== "boolean" ||
+    typeof known !== "string" ||
+    (known !== "" &&
+      (!/^(0|[1-9][0-9]{0,18})$/u.test(known) ||
+        BigInt(known) > 9223372036854775807n)) ||
+    (known === "") !== (overflow || n === missing) ||
+    (overflow && n - missing < 2)
+  )
+    return invalid();
+  return { known, missing, conflicts, overflow };
+}
+
+/** 三个维度独立显示。缺失与明确为零在单项和总计中都要区分。 */
+export function tokenCount(v: ReturnType<typeof reading>) {
+  const pending = v.conflicts ? "，其中 " + v.conflicts + " 次回执冲突" : "";
+  if (v.overflow) return "合计超出范围，请查看单次用量" + pending;
+  if (!v.known)
+    return v.missing
+      ? "用量未知（" + v.missing + " 次）" + pending
+      : "暂无用量";
+  return v.missing
+    ? "已知 " + v.known + " Token，另 " + v.missing + " 次用量未知" + pending
+    : v.known + " Token";
+}
+
+function totals(v: unknown) {
+  if (
+    !record(v) ||
+    Object.keys(v).length !== 5 ||
+    !count(v.count) ||
+    !count(v.uncertain) ||
+    v.uncertain > v.count
+  )
+    return invalid();
+  return {
+    count: v.count,
+    uncertain: v.uncertain,
+    input: reading(v.input, v.count),
+    output: reading(v.output, v.count),
+    total: reading(v.total, v.count),
+  };
+}
+function grouped(v: unknown) {
+  if (!record(v) || !modelName(v.model)) return invalid();
+  return { model: v.model, totals: totals(v.totals) };
+}
+const statuses = [
+  "prepared",
+  "sending",
+  "not_sent",
+  "received",
+  "invalid",
+  "limited",
+  "rejected",
+  "unknown",
+];
+
+function taskUsage(v: unknown) {
+  if (
+    !record(v) ||
+    Object.keys(v).length !== 6 ||
+    !digest(v.job) ||
+    !digest(v.attempt) ||
+    !instant(v.started) ||
+    typeof v.state !== "string" ||
+    !statuses.includes(v.state)
+  )
+    return invalid();
+  const g = grouped(v);
+  if (
+    g.totals.count !==
+      (v.state === "prepared" || v.state === "not_sent" ? 0 : 1) ||
+    g.totals.uncertain !==
+      (v.state === "sending" || v.state === "unknown" ? 1 : 0)
+  )
+    return invalid();
+  return {
+    ...g,
+    job: v.job,
+    attempt: v.attempt,
+    started: v.started,
+    state: v.state,
+  };
+}
+
+// 只核对同一响应中的分项和汇总。禁止把先前页面读数累加到最新一轮。
+function checkTotals(
+  list: ReturnType<typeof taskUsage>[],
+  v: ReturnType<typeof totals>,
+) {
+  if (
+    list.reduce((n, t) => n + t.totals.count, 0) !== v.count ||
+    list.reduce((n, t) => n + t.totals.uncertain, 0) !== v.uncertain
+  )
+    return invalid();
+  for (const field of ["input", "output", "total"] as const) {
+    let sum = 0n,
+      missing = 0,
+      conflicts = 0;
+    for (const t of list) {
+      const value = t.totals[field];
+      sum += BigInt(value.known || "0");
+      missing += value.missing;
+      conflicts += value.conflicts;
+    }
+    const r = v[field];
+    const overflow = sum > 9223372036854775807n;
+    if (
+      r.missing !== missing ||
+      r.conflicts !== conflicts ||
+      r.overflow !== overflow ||
+      r.known !== (overflow || missing === v.count ? "" : String(sum))
+    )
+      return invalid();
+  }
+}
+
+// 对应后台按任务核账的结果。正在执行的任务可能尚未登记尝试，也可能刚收到回答。
+function matches(job: ReturnType<typeof modelJob>, state: string | undefined) {
+  switch (job.state) {
+    case "queued":
+    case "paused":
+    case "cancelled":
+      return state === undefined;
+    case "running":
+      return true;
+    case "not_sent":
+      return state === undefined || state === "not_sent";
+    case "waiting_review":
+    case "restricted":
+      return state === "received";
+    case "unverified":
+      return false;
+    case "invalid":
+    case "limited":
+    case "rejected":
+    case "unknown":
+      return state === job.state;
+  }
+}
+
+/** 任务号与尝试号都必须唯一。一个缺口会使汇总不可用，不能渲染为零。 */
+export function modelJobs(value: unknown) {
+  if (
+    !record(value) ||
+    Object.keys(value).length !== 5 ||
+    !record(value.head) ||
+    !digest(value.head.identity) ||
+    !count(value.head.revision) ||
+    typeof value.simulation !== "boolean" ||
+    typeof value.gap !== "boolean" ||
+    !Array.isArray(value.jobs) ||
+    !record(value.usage)
+  )
+    return invalid();
+  const jobs = value.jobs.map((v: unknown) => modelJob(v));
+  const { usage, simulation, gap } = value;
+  if (
+    Object.keys(usage).length !== 4 ||
+    usage.simulation !== simulation ||
+    !Array.isArray(usage.tasks) ||
+    !Array.isArray(usage.models)
+  )
+    return invalid();
+  const all = totals(usage.all),
+    tasks = usage.tasks.map(taskUsage),
+    models = usage.models.map((raw: unknown) => {
+      if (!record(raw) || Object.keys(raw).length !== 2) return invalid();
+      return grouped(raw);
+    });
+  const byID = new Map(jobs.map((j) => [j.id, j]));
+  const attempts = new Map(tasks.map((t) => [t.job, t.state]));
+  if (
+    byID.size !== jobs.length ||
+    attempts.size !== tasks.length ||
+    (!gap && jobs.some((j) => !matches(j, attempts.get(j.id)))) ||
+    new Set(tasks.map((t) => t.attempt)).size !== tasks.length ||
+    tasks.some((t) => byID.get(t.job)?.model !== t.model) ||
+    new Set(models.map((g) => g.model)).size !== models.length ||
+    (!simulation && (jobs.length || gap)) ||
+    (gap && tasks.length)
+  )
+    return invalid();
+  checkTotals(tasks, all);
+  const withUsage = tasks.filter((t) => t.totals.count);
+  if (new Set(withUsage.map((t) => t.model)).size !== models.length)
+    return invalid();
+  for (const g of models) {
+    const rows = withUsage.filter((t) => t.model === g.model);
+    if (!rows.length) return invalid();
+    checkTotals(rows, g.totals);
+  }
+  return {
+    simulation,
+    gap,
+    jobs,
+    usage: { all, tasks, models },
+    head: { identity: value.head.identity, revision: value.head.revision },
+  };
+}
+
+/** 只取任务的原件引用，字段文字另查获准的本批材料。 */
+export function selectionFor(
+  v: unknown,
+  job: string,
+  status: Permissions,
+): Materials {
+  if (
+    !record(v) ||
+    v.task !== job ||
+    !digest(job) ||
+    v.mode !== "offline" ||
+    !sameHead(v.head, status.head) ||
+    !record(v.selection)
+  )
+    return invalid();
+  const { note, read, fields } = v.selection;
+  if (
+    !digest(note) ||
+    !grantID(read) ||
+    !Array.isArray(fields) ||
+    fields.length !== 2
+  )
+    return invalid();
+  const selection = {
+    note,
+    read,
+    fields: fields.map((f: unknown) => {
+      if (!record(f) || !digest(f.id) || !grantID(f.grant)) return invalid();
+      return { id: f.id, grant: f.grant };
+    }),
+  };
+  if (
+    !allowed(selection, status) ||
+    new Set(selection.fields.map((f) => f.id)).size !== 2
+  )
+    return invalid();
+  return selection;
+}

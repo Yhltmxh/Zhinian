@@ -33,6 +33,10 @@ type Policy struct {
 	now     func() time.Time
 	collect map[string]intake
 	initial string
+	// 只签本进程展示过的模拟预览，重启失效。不得和策略身份或服务凭据混用。
+	simulationKey string
+	// 在提交锁内记录本进程见过的最新时间。回拨期间暂停模拟决定，不能延长已过期的记录。
+	simulationTime time.Time
 	// 只有本进程新批准的词表导出能开工一次，重启或终结后只保留核账依据。
 	activeExport  string
 	exportStarted bool
@@ -42,7 +46,7 @@ type Policy struct {
 
 // New 只绑定当前数据根，不创建默认授权。实例中各业务模块共用同一个 Policy。
 func New(data *local.Data) *Policy {
-	return &Policy{data: data, initial: sum([]byte(rand.Text())), mu: data.CommitLock(), now: time.Now, collect: make(map[string]intake)}
+	return &Policy{data: data, initial: sum([]byte(rand.Text())), simulationKey: rand.Text(), mu: data.CommitLock(), now: time.Now, collect: make(map[string]intake)}
 }
 
 // BoundTo 只确认执行者使用了同一数据根及提交锁，不替代具体的权限检查。
@@ -100,6 +104,10 @@ type LocalCommand struct {
 	Assignment *Assignment `json:"assignment,omitzero"`
 	// Rule 仅限从已读版本设定的始终只归档范围。
 	Rule *Rule `json:"rule,omitzero"`
+	// Simulation 保存本机演示或单次离线派发的范围摘要和期限，不含原文。
+	Simulation *simulationScope `json:"simulation,omitzero"`
+	// Retry 仅在用户确认已有失败的重复调用风险后关联该组失败证据。
+	Retry string `json:"retry,omitzero"`
 	// Grant 在撤销或移除规则时给出对应的原决定号。
 	Grant string `json:"grant,omitzero"`
 }
@@ -179,6 +187,9 @@ func (c LocalCommand) valid() bool {
 	if !keyPattern.MatchString(c.RequestKey) || c.IMEVersion != 0 && c.Source != "ime" {
 		return false
 	}
+	if c.Retry != "" && (c.Action != Offline || !versionPattern.MatchString(c.Retry)) {
+		return false
+	}
 	if c.Source == "ime-result" && !versionPattern.MatchString(c.WordInput) || c.Source != "ime-result" && c.WordInput != "" {
 		return false
 	}
@@ -187,6 +198,9 @@ func (c LocalCommand) valid() bool {
 	}
 	if c.Intake != "" && c.Action != Store {
 		return false
+	}
+	if c.Action == Simulate || c.Action == Offline || c.Simulation != nil {
+		return c.validSimulation()
 	}
 	if c.Action == Export || c.Export != nil {
 		return c.validExport()
@@ -216,7 +230,7 @@ func (c LocalCommand) valid() bool {
 	// 一批合格结果一次决定，不能借用词表、临时上传或原件的决定。
 	if c.Source == "ime-result" {
 		return (c.Action == Store || c.Action == Read) && c.Intake == "" && c.Grant == "" &&
-			(c.Collection == "local" || c.Collection == "sample") && len(c.Records) == 1 && versionPattern.MatchString(c.Records[0])
+			(c.Collection == "local" || c.Collection == "sample" || c.Collection == "offline") && len(c.Records) == 1 && versionPattern.MatchString(c.Records[0])
 	}
 	// 单个显式属性的词条用途独立撤销，不能借目录读权或同文本的另一项代替。
 	if c.Source == "ime-note" {
@@ -297,6 +311,9 @@ func (p *Policy) load() (decisions, error) {
 		c := e.Command
 		id := d.grantID(c.RequestKey)
 		if _, exists := active[id]; exists || c.ExpectedIdentity != d.Namespace || c.ExpectedRevision != uint64(i) || e.Time.IsZero() || !c.valid() || e.Hash == "" || e.Hash != c.hash() {
+			return decisions{}, ErrUnverified
+		}
+		if c.Simulation != nil && !c.Simulation.validAt(e.Time) {
 			return decisions{}, ErrUnverified
 		}
 		if c.Source == "ime-result" {
@@ -414,6 +431,15 @@ func (p *Policy) head(d decisions) Head {
 // Decide 将本机决定、修订与去重回执同时持久化。布尔值只在本次新决定落盘时为真。
 // 保存不明时重交原键原参，返回原修订与最新撤销状态。身份缺失或变更须重新查看并决定，不能换身份重交。
 func (p *Policy) Decide(ctx context.Context, c LocalCommand) (Receipt, bool, error) {
+	// 模拟记录只能在持有原件且复核本进程预览的专门入口建立。
+	if c.Action == Simulate || c.Action == Offline || c.Simulation != nil {
+		return Receipt{}, false, ErrDenied
+	}
+	return p.decide(ctx, c, nil)
+}
+
+// 模拟批准沿用完整的去重和撤销机制。只有新决定才需要仍可使用的预览。
+func (p *Policy) decide(ctx context.Context, c LocalCommand, simulation *simulationDecision) (Receipt, bool, error) {
 	if c.Assignment != nil {
 		assignment := *c.Assignment
 		c.Assignment = &assignment
@@ -454,10 +480,22 @@ func (p *Policy) Decide(ctx context.Context, c LocalCommand) (Receipt, bool, err
 		if e.Command.RequestKey != c.RequestKey {
 			continue
 		}
-		if e.Hash != hash {
+		if simulation != nil {
+			// 原键只核账。模型配置可能已变，按原记录重算命令，仍须核实当下原件与用途。
+			if !simulation.sameReceipt(c, e) {
+				return Receipt{}, false, ErrConflict
+			}
+			if !simulation.plan.Valid(p.status(d)) {
+				return Receipt{}, false, ErrDenied
+			}
+		} else if e.Hash != hash {
 			return Receipt{}, false, ErrConflict
 		}
 		return Receipt{ID: id, Revision: uint64(i) + 1, Current: rev, Revoked: d.revoked(id)}, false, nil
+	}
+	// 只有原件依据时仅可查账。未命中旧键不能继续签发。
+	if simulation != nil && simulation.plan.template == "" {
+		return Receipt{}, false, ErrConflict
 	}
 	if rev != c.ExpectedRevision || c.ExpectedIdentity != p.head(d).Identity {
 		return Receipt{}, false, ErrConflict
@@ -511,7 +549,22 @@ func (p *Policy) Decide(ctx context.Context, c LocalCommand) (Receipt, bool, err
 		}
 		id = d.grantID(c.RequestKey)
 	}
+	if simulation != nil {
+		if simulation.scope != simulation.plan.Digest() {
+			return Receipt{}, false, ErrConflict
+		}
+		status := p.status(d)
+		if err := p.checkPreview(status, simulation.plan, simulation.ticket, p.now()); err != nil {
+			return Receipt{}, false, err
+		}
+		if c.Action == Simulate && status.simulated[simulation.scope].Expires != 0 {
+			return Receipt{}, false, ErrConflict
+		}
+	}
 	now := p.now()
+	if simulation != nil && (!p.observeSimulation(now) || !c.Simulation.validAt(now)) {
+		return Receipt{}, false, ErrConflict
+	}
 	d.Entries = append(d.Entries, entry{Command: c, Hash: hash, Time: now.UTC()})
 	b, err := json.Marshal(d)
 	if err != nil {
@@ -523,6 +576,16 @@ func (p *Policy) Decide(ctx context.Context, c LocalCommand) (Receipt, bool, err
 	// 重交与撤销始终优先于容量拒绝，不允许新决定占用其余许可的撤销空间。
 	if !c.Action.ends() && !d.fits(len(b)) {
 		return Receipt{}, false, ErrCapacity
+	}
+	// 编码大快照也可能跨过期限。最后一次核实须早于中止其他在途操作。
+	if simulation != nil {
+		checked := p.now()
+		if !p.observeSimulation(checked) || !c.Simulation.validAt(checked) {
+			return Receipt{}, false, ErrConflict
+		}
+		if !simulation.plan.note.current() {
+			return Receipt{}, false, ErrDenied
+		}
 	}
 	// 即使落盘报错，也不能假定旧范围继续有效。先令在途处理停在下一项。
 	p.activeExport = ""
