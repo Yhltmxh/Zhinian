@@ -75,14 +75,32 @@ type ResponseRef struct {
 	Step string
 	// Result 绑定原输入和接收方，避免清除其他回答。
 	Result string
+	// answer 和 scope 仅供失权时复核原尝试，不授权恢复或读取。
+	answer, scope string
+}
+
+// WithdrawExpired 仅在业务证据暂不可核时按原尝试撤下已失权的暂存。
+// 不判断业务成功与否，恢复后仍须由原任务核实正式结果。
+func (r ResponseRef) WithdrawExpired(d *local.Data, p *policy.Policy) error {
+	if !p.BoundTo(d) || r.answer == "" || r.scope == "" {
+		return ErrConflict
+	}
+	lock := d.CommitLock()
+	lock.Lock()
+	defer lock.Unlock()
+	if err := p.CheckResponseExpiredLocked(r.Approval); err != nil {
+		return err
+	}
+	_, err := checkOutcomeLocked(d, r, "withdraw", "")
+	return err
 }
 
 // PendingResponses 在所有运行模式下逐项核对，已经开始清理的尝试只补无正文的第二代。
-// 返回暂存仍在的定位号，不处理发送中或送达不明的尝试。单项异常不挡住其他项清理。
+// 返回仍有暂存或须补核发布的定位号，不处理发送中或送达不明的尝试。单项异常不挡住其他项清理。
 func PendingResponses(ctx context.Context, d *local.Data) ([]ResponseRef, error) {
-	ids, err := d.SnapshotIDs("attempts")
+	ids, err := d.ResponseAttemptIDs()
 	if err != nil {
-		return nil, ErrStorage
+		err = ErrStorage
 	}
 	var refs []ResponseRef
 	for _, id := range ids {
@@ -104,11 +122,11 @@ func PendingResponses(ctx context.Context, d *local.Data) ([]ResponseRef, error)
 		if a.Removal == "clearing" {
 			if _, e = checkOutcome(d, i.Job, i.Approval, i.Result, "clean", ""); e != nil {
 				err = ErrStorage
+				continue
 			}
-			continue
 		}
-		if a.Response != "" {
-			refs = append(refs, ResponseRef{Job: i.Job, Approval: i.Approval, Step: i.Step, Result: i.Result})
+		if a.Response != "" || a.NeedsCheck {
+			refs = append(refs, ResponseRef{Job: i.Job, Approval: i.Approval, Step: i.Step, Result: i.Result, answer: a.Answer, scope: i.Scope})
 		}
 	}
 	return refs, err

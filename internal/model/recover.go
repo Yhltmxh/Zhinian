@@ -52,31 +52,40 @@ func ClearResponse(d *local.Data, job, approval string, out Outcome) error {
 }
 
 func checkOutcome(d *local.Data, job, approval, result, action, detail string) (Outcome, error) {
-	if !digestPattern.MatchString(job) || !digestPattern.MatchString(result) {
-		return Outcome{}, ErrInvalid
-	}
 	lock := d.CommitLock()
 	lock.Lock()
 	defer lock.Unlock()
-	id := attemptID(job)
-	ids, err := d.SnapshotIDsWithPrefix("attempts", id)
-	if err != nil || len(ids) > 1 || len(ids) == 1 && ids[0] != id {
-		return Outcome{}, ErrStorage
+	return checkOutcomeLocked(d, ResponseRef{Job: job, Approval: approval, Result: result}, action, detail)
+}
+
+// 调用方持提交锁。每次重新打开原尝试，清理时不能沿用枚举时读到的旧状态。
+func checkOutcomeLocked(d *local.Data, ref ResponseRef, action, detail string) (Outcome, error) {
+	if !digestPattern.MatchString(ref.Job) || !digestPattern.MatchString(ref.Result) {
+		return Outcome{}, ErrInvalid
 	}
-	if len(ids) == 0 {
-		if action == "reject" || action == "release" || action == "discard" {
-			return Outcome{}, ErrConflict
+	id := attemptID(ref.Job)
+	// 已失权或已开始清理的原件按精确尝试号与双槽核验。异常同名前缀不应延长保留期限。
+	// 所有核账、重开与业务决定仍严格检查整个前缀，绝不据不完整清单推断未发。
+	if action != "clean" && action != "withdraw" {
+		ids, err := d.SnapshotIDsWithPrefix("attempts", id)
+		if err != nil || len(ids) > 1 || len(ids) == 1 && ids[0] != id {
+			return Outcome{}, ErrStorage
 		}
-		return Outcome{}, nil
+		if len(ids) == 0 {
+			if action == "reject" || action == "release" || action == "discard" {
+				return Outcome{}, ErrConflict
+			}
+			return Outcome{}, nil
+		}
 	}
 	a, err := readAttempt(d, id)
 	if err != nil {
 		return Outcome{}, err
 	}
-	if a.Intent.Job != job || a.Intent.Approval != approval || a.Intent.Result != result {
+	if a.Intent.Job != ref.Job || a.Intent.Approval != ref.Approval || a.Intent.Result != ref.Result {
 		return Outcome{}, ErrConflict
 	}
-	old := a.State
+	old, deferred := a.State, a.NeedsCheck
 	var cleanupPending bool
 	switch action {
 	case "recover":
@@ -88,18 +97,26 @@ func checkOutcome(d *local.Data, job, approval, result, action, detail string) (
 		case sending:
 			a.State = unknown
 		}
+	case "withdraw":
+		if a.Intent.Mode != "isolated" || a.State != received || a.Answer != ref.answer || a.Intent.Scope != ref.scope || a.Intent.Step != ref.Step {
+			return Outcome{}, ErrConflict
+		}
+		if a.Response != "" {
+			a.NeedsCheck = true
+		}
 	case "release", "discard":
 		if !a.Intent.Loopback || a.State != received || a.Answer != detail {
 			return Outcome{}, ErrConflict
 		}
 		if action == "discard" {
-			if a.Intent.Mode != "isolated" || a.Intent.Step != "chat.ask" && a.Intent.Step != "dictionary.intent" || a.Removal != "" && a.Reason != "unavailable" {
+			if a.Intent.Mode != "isolated" || a.Intent.Step != "chat.ask" && a.Intent.Step != "dictionary.intent" || a.Removal != "" && !deferred && a.Reason != "unavailable" {
 				return Outcome{}, ErrConflict
 			}
 			a.Reason = "unavailable"
 		}
+		a.NeedsCheck = false
 	case "reject":
-		if old != received && old != invalid || old == received && a.Removal != "" {
+		if old != received && old != invalid || old == received && a.Removal != "" && !(deferred && detail == "stage") {
 			return Outcome{}, ErrConflict
 		}
 		if detail != "" {
@@ -108,19 +125,18 @@ func checkOutcome(d *local.Data, job, approval, result, action, detail string) (
 			}
 			a.Reason = detail
 		}
-		a.State, a.Answer = invalid, ""
+		a.State, a.Answer, a.NeedsCheck = invalid, "", false
 	}
 	if old != a.State && !transition(old, a.State) {
 		return Outcome{}, ErrConflict
 	}
 	// 快照保留相邻两代。撤下正文后再提交一代，若中途停机，恢复只需补写无正文的代次。
-	if a.Response != "" && (action == "release" || action == "reject" || action == "discard") {
+	if a.Response != "" && (action == "release" || action == "reject" || action == "discard" || action == "withdraw") {
 		a.Response, a.Removal = "", "clearing"
 		a, err = writeAttempt(d, a)
 		if err != nil {
 			return Outcome{}, err
 		}
-		old = a.State
 	}
 	if a.Removal == "clearing" && action != "" {
 		a.Removal = "cleared"
@@ -128,8 +144,9 @@ func checkOutcome(d *local.Data, job, approval, result, action, detail string) (
 		if err != nil {
 			return Outcome{}, err
 		}
+		old, deferred = a.State, a.NeedsCheck
 	}
-	if old != a.State {
+	if old != a.State || deferred != a.NeedsCheck {
 		if _, err := writeAttempt(d, a); err != nil {
 			return Outcome{}, err
 		}

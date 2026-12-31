@@ -136,6 +136,8 @@ type attempt struct {
 	Response string `json:"response,omitzero"`
 	// Removal 仅用于协议暂存。第一代清除时留下标志，第二代覆盖旧槽才算完成。
 	Removal string `json:"removal,omitzero"`
+	// NeedsCheck 表示暂存已失权，清理时业务证据暂不可核。只有原任务能补判正式结果。
+	NeedsCheck bool `json:"needsCheck,omitzero"`
 	// Answer 只保留完整回答的摘要。普通离线任务仍按随程序交付的固定样本核对。
 	Answer string `json:"answer,omitzero"`
 	// Resumed 仅在用户另批后记下所核对的服务限流记录，完整回答才可解除暂停。
@@ -191,6 +193,9 @@ func (a attempt) valid() bool {
 		return false
 	}
 	if a.Schema != 1 || !a.Simulation || !a.Intent.valid() || a.ID != attemptID(a.Intent.Job) {
+		return false
+	}
+	if a.NeedsCheck && (a.Intent.Mode != "isolated" || a.State != received || a.Removal == "" || a.Reason != "") {
 		return false
 	}
 	if a.Removal != "" {

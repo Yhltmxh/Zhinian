@@ -335,7 +335,7 @@ func (a *App) finishIsolatedChat(ctx context.Context, r chatRecord, out model.Ou
 	}
 	if state == "invalid" {
 		err = model.Reject(a.data, r.Job.ID, r.Job.Approval, r.Result)
-	} else if out.Staged {
+	} else if out.Staged || out.NeedsCheck {
 		err = a.releaseChat(r, out)
 	}
 	if err != nil {

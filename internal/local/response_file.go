@@ -139,3 +139,25 @@ func discardResponseFile(dir *os.Root, key, name, sum string) error {
 	}
 	return syncDirectory(dir)
 }
+
+// ResponseAttemptIDs 仅供到期清理。即使个别入口不合规，也返回可逐项复核的尝试号并报告异常。
+// 派发、去重、恢复与用量汇总仍须用严格的 SnapshotIDs，不得据此判定某个尝试不存在。
+func (d *Data) ResponseAttemptIDs() ([]string, error) {
+	entries, err := d.snapshotEntries("attempts")
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for _, entry := range entries {
+		name := entry.Name()
+		if strings.HasPrefix(name, ".pending-") || !allowedName(name) && entry.Type().IsRegular() {
+			continue
+		}
+		if !entry.IsDir() || !validFingerprint(name) {
+			err = ErrDamaged
+			continue
+		}
+		ids = append(ids, name)
+	}
+	return ids, err
+}

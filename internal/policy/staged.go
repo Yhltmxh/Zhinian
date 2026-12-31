@@ -90,6 +90,19 @@ func (p *Policy) CheckWordAnswerLocked(ctx context.Context, r Staged, result, an
 	return r.checkLocked(ctx, p)
 }
 
+// CheckResponseExpiredLocked 只供清理者持原实例提交锁核实暂存已失权。
+// 对应批准仍有有效暂存许可或不能核对权限记录时，均不得据此清理。
+func (p *Policy) CheckResponseExpiredLocked(approval string) error {
+	d, err := p.load()
+	if err != nil {
+		return err
+	}
+	if _, active := p.status(d).responses[approval]; approval == "" || active {
+		return ErrDenied
+	}
+	return nil
+}
+
 // ResponseDeadline 只向原任务说明当前暂存许可的截止秒数，零表示没有对应许可。
 // 判断正文可用性仍须 AcquireResponse，并核实原尝试没有进入清理。
 func (s Status) ResponseDeadline(approval, job string) int64 {

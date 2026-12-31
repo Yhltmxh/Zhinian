@@ -35,7 +35,7 @@ export function ChatTasks({
   const action = useAction(expire);
   const warning = data?.cleanupPending ? (
     <p role="alert">
-      部分本机暂存文件无法安全清理，后台会继续核对。请检查存储状态，保留现场。
+      部分本机暂存仍需核对，后台会重查。请检查存储状态，保留现场。
     </p>
   ) : null;
   if (!data?.simulation) return error ? <p role="alert">{error}</p> : warning;

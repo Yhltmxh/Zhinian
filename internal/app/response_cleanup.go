@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/Yhltmxh/Zhinian/internal/chat"
@@ -64,7 +65,8 @@ func (a *App) checkResponses(ctx context.Context) time.Duration {
 		expires, e := a.checkResponse(ctx, ref)
 		if e != nil {
 			pending = true
-		} else if expires > 0 {
+		}
+		if expires > 0 {
 			if deadline := time.Unix(expires, 0); deadline.Before(next) {
 				next = deadline
 			}
@@ -88,12 +90,26 @@ func (a *App) checkResponse(ctx context.Context, ref model.ResponseRef) (int64, 
 	if a.stopped || ctx.Err() != nil || a.inFlight.approval == ref.Approval {
 		return 0, nil
 	}
-	out, err := model.Lookup(a.data, ref.Job, ref.Approval, ref.Result)
-	if err != nil || !out.Staged {
-		return 0, err
-	}
 	s, err := a.policy.Status()
 	if err != nil {
+		return 0, err
+	}
+	expires, err := a.checkPublication(ref, s)
+	if err != nil {
+		// 任务、正式结果或相邻目录暂时不可核，仍按原许可的截止时刻唤醒。
+		// 失权后只撤下暂存，不猜测结果是否发布，不能用清理成功掩盖原异常。
+		expires = s.ResponseDeadline(ref.Approval, ref.Job)
+		if expires == 0 {
+			err = errors.Join(err, ref.WithdrawExpired(a.data, a.policy))
+		}
+	}
+	return expires, err
+}
+
+// 只在能够核对原任务时补判保存情况，证据缺失交还独立的失权清理。
+func (a *App) checkPublication(ref model.ResponseRef, s policy.Status) (int64, error) {
+	out, err := model.Lookup(a.data, ref.Job, ref.Approval, ref.Result)
+	if err != nil || !out.Staged && !out.NeedsCheck {
 		return 0, err
 	}
 	if ref.Step == policy.Ask || ref.Step == policy.Understand {
@@ -108,7 +124,7 @@ func (a *App) checkResponse(ctx context.Context, ref model.ResponseRef) (int64, 
 		if saved {
 			return 0, model.ClearResponse(a.data, ref.Job, ref.Approval, out)
 		}
-		if r.Job.Cancelled || !out.MayKeep(s, ref.Approval) || !s.ChatIn(r.Session, "isolated") ||
+		if out.NeedsCheck || r.Job.Cancelled || !out.MayKeep(s, ref.Approval) || !s.ChatIn(r.Session, "isolated") ||
 			s.ChatStore(r.Session) != r.Store || s.ReadGrant("chat", "offline", r.Session) != r.Read {
 			return 0, model.DiscardChat(a.data, ref.Job, ref.Approval, out)
 		}

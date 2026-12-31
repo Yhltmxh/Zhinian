@@ -187,6 +187,8 @@ type Outcome struct {
 	Result string
 	// Staged 只说明该尝试尚有暂存。业务使用时仍须通过 ReadResponse。
 	Staged bool
+	// NeedsCheck 仅请原任务核对正式结果，不允许再取得暂存正文。
+	NeedsCheck bool
 	// CleanupPending 仅在本次恢复发现未发布临时件无法安全清理时为真，不改变送达和用量。
 	CleanupPending bool
 	answer, scope  string
@@ -198,7 +200,7 @@ func (o Outcome) Matches(content string) bool {
 }
 
 func (a attempt) outcome() Outcome {
-	return Outcome{State: a.State, Result: a.Intent.Result, Staged: a.Response != "", answer: a.Answer, scope: a.Intent.Scope}
+	return Outcome{State: a.State, Result: a.Intent.Result, Staged: a.Response != "", NeedsCheck: a.NeedsCheck, answer: a.Answer, scope: a.Intent.Scope}
 }
 
 // Call 只同步移交已批准的一次离线请求。返回前登记尝试并落稳发送意图。

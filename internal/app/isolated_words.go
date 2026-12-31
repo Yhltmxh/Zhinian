@@ -88,6 +88,13 @@ func (a *App) isolatedWords(ctx context.Context, in modelInput, r modelRecord) (
 
 // 回执已落稳后不再取得派发许可。校验完成只保留指纹，等待用户另行保存，执行循环可以领取下一项。
 func (a *App) settleWords(ctx context.Context, r *modelRecord, out model.Outcome) (string, error) {
+	// 原任务仍停在校验之前，没有进入可批准保存的待审状态。
+	if out.NeedsCheck {
+		if r.WordRecord != "" || r.Job.State != "running" {
+			return "", ErrStorage
+		}
+		return "invalid", modelError(model.DiscardWords(a.data, r.Job.ID, r.Job.Approval, r.Result, "stage"))
+	}
 	err := a.withModelInput(ctx, r.Selection, func(in modelInput) error {
 		batch, e := a.isolatedWords(ctx, in, *r)
 		if e == nil {
@@ -122,7 +129,7 @@ func (a *App) releaseWords(r modelRecord) error {
 	if err != nil || out.State != "received" {
 		return ErrStorage
 	}
-	if !out.Staged {
+	if !out.Staged && !out.NeedsCheck {
 		return nil
 	}
 	return modelError(model.ClearResponse(a.data, r.Job.ID, r.Job.Approval, out))
@@ -171,7 +178,7 @@ func (a *App) checkWordStage(ctx context.Context, want modelRecord, sourceLost b
 		_, err = a.saveModel(r, "invalid")
 		return false, err
 	}
-	if !out.Staged {
+	if !out.Staged && !out.NeedsCheck {
 		return false, nil
 	}
 	s, err := a.policy.Status()
@@ -215,8 +222,11 @@ func wordCheckInterrupted(err error) bool {
 		errors.Is(err, ErrStopped) || errors.Is(err, ErrBackingUp) || errors.Is(err, ErrScanning) || errors.Is(err, ErrStorage)
 }
 
-// 刚收到与等待保存时采用相同口径。取消优先，单独撤销派发或换钥不改变本机存取权。
+// 已撤下的暂存保留失权原因，其余按取消、暂存权和来源依次核对。单独撤销派发或换钥不改变本机存取权。
 func wordDiscardReason(r modelRecord, out model.Outcome, s policy.Status, sourceLost bool) string {
+	if out.NeedsCheck {
+		return "stage"
+	}
 	if r.Job.Cancelled {
 		return "declined"
 	}
