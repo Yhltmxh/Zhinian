@@ -91,7 +91,15 @@ func (a *App) processModel(ctx context.Context, r modelRecord) error {
 	if err != nil {
 		return err
 	}
-	_, err = a.saveModel(r, state)
+	// 等待期间取消可以先落稳。只在最新进度上结算，保留该决定及其原键。
+	current, err = a.readModel(r.Job.ID)
+	if err != nil {
+		return err
+	}
+	if current.Job.State != "running" {
+		return ErrConflict
+	}
+	_, err = a.saveModel(current, state)
 	return err
 }
 

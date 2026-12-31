@@ -33,6 +33,8 @@ type ModelJob struct {
 	Approval string `json:"approval"`
 	// State 仅 waiting_review 表示已通过本地校验，阅读时再验全部来源。
 	State string `json:"state"`
+	// Cancelled 表示已明确请求停止，不改变已交接请求的送达事实。
+	Cancelled bool `json:"cancelled"`
 	// Created 是签收时刻。
 	Created time.Time `json:"created"`
 	// Model 是排队时固定的模型名。
@@ -62,6 +64,8 @@ type modelRecord struct {
 	Selection IMEMaterials `json:"selection"`
 	// Recipient 是唯一核对过的选项，不能替换为后来默认。
 	Recipient model.Recipient `json:"recipient"`
+	// Cancel 单独记录任务内的取消键和用户看到的修订。
+	Cancel *CancelCommand `json:"cancel,omitzero"`
 	// Result 绑定步骤、证据、模板与模型参数。
 	Result string `json:"result"`
 }
@@ -83,15 +87,31 @@ func (r modelRecord) valid() bool {
 			return false
 		}
 	}
+	if j.Cancelled != (r.Cancel != nil) {
+		return false
+	}
+	terminal := uint64(3)
+	if r.Cancel != nil {
+		if !r.Cancel.valid() || r.Cancel.Item > 1 {
+			return false
+		}
+		if r.Cancel.ExpectedRevision == 1 {
+			return j.State == "cancelled" && j.Revision == 2
+		}
+		if r.Cancel.ExpectedRevision != 2 {
+			return false
+		}
+		terminal++
+	}
 	switch j.State {
 	case "queued":
-		return j.Revision == 1
+		return !j.Cancelled && j.Revision == 1
 	case "running":
-		return j.Revision == 2
+		return j.Revision == terminal-1
 	case "waiting_review":
-		return j.Revision >= 3
+		return j.Revision >= terminal
 	case "unverified", "not_sent", "unknown", "invalid", "restricted", "limited", "rejected", "paused":
-		return j.Revision == 3
+		return j.Revision == terminal
 	}
 	return false
 }

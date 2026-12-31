@@ -26,7 +26,7 @@ func (a *App) modelHistory(ctx context.Context, records []modelRecord) (model.Re
 		state := attempts[r.Job.ID]
 		delete(attempts, r.Job.ID)
 		switch r.Job.State {
-		case "queued", "paused":
+		case "queued", "paused", "cancelled":
 			if state != "" {
 				return model.Report{}, ErrStorage
 			}
