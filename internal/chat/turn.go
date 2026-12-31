@@ -93,7 +93,8 @@ func (in Input) Digest() string {
 
 // AnswerDigest 只供核对原消息的发布情况。首代输入须与签收时一致，返回空摘要。
 // 第二代只返回本机回答的摘要，调用者还须比对原尝试。此处不交付正文或授予读权。
-func AnswerDigest(d *local.Data, session, job, input string) (string, error) {
+// 仅在原任务还有权续验时传入 verify。首代未补回答时按顺序交给它核实选中的轮次号。
+func AnswerDigest(d *local.Data, session, job, input string, verify func(string) bool) (string, error) {
 	if !digest.MatchString(session) || !digest.MatchString(job) || !digest.MatchString(input) {
 		return "", ErrInput
 	}
@@ -106,10 +107,17 @@ func AnswerDigest(d *local.Data, session, job, input string) (string, error) {
 	if err != nil || !bytes.Equal(raw, body) || r.Input.Digest() != input {
 		return "", local.ErrDamaged
 	}
-	if r.Answer == "" {
-		return "", nil
+	if r.Answer != "" {
+		return textDigest(r.Answer), nil
 	}
-	return textDigest(r.Answer), nil
+	if verify != nil {
+		for _, prior := range r.History {
+			if !verify(prior) {
+				return "", local.ErrDamaged
+			}
+		}
+	}
+	return "", nil
 }
 
 // Load 绑定会话读权和原任务。返回的值不含派发许可，交付时仍须复核。

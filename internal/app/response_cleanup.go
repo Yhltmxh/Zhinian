@@ -113,10 +113,33 @@ func keepChatStage(r chatRecord, out model.Outcome, s policy.Status) bool {
 		s.ChatStore(r.Session) == r.Store && s.ReadGrant("chat", "offline", r.Session) == r.Read
 }
 
-// 双槽完整不能证明消息属于这轮问答。查重、清理和恢复都要核对本轮的输入及回执。
-// 无法核实的第二代不能视为尚未保存，也不能据此丢弃唯一的获准暂存。
+// 查重已持有提交锁。清理和恢复从这里进入，在同一把锁内核对上文的消息与原尝试。
 func (a *App) chatPublished(r chatRecord, out model.Outcome) (bool, error) {
-	answer, err := chat.AnswerDigest(a.data, r.Session, r.Job.ID, r.Input)
+	lock := a.data.CommitLock()
+	lock.Lock()
+	defer lock.Unlock()
+	s, err := a.policy.StatusLocked()
+	if err != nil {
+		return false, err
+	}
+	return a.chatPublishedLocked(r, out, keepChatStage(r, out, s))
+}
+
+// 双槽完整不能证明消息属于这轮问答。查重、清理和恢复都要核对本轮的输入及回执。
+// 只在有权续验首代时检查选中的上文。失权或已保存后，清理不能依赖上文可读。
+func (a *App) chatPublishedLocked(r chatRecord, out model.Outcome, active bool) (bool, error) {
+	var verify func(string) bool
+	if active {
+		verify = func(job string) bool {
+			prev, err := a.readChatJob(job)
+			if err != nil || prev.Session != r.Session || prev.Seq >= r.Seq || prev.Step != policy.Ask || prev.Recipient.Mode != "isolated" || prev.Job.State != "completed" {
+				return false
+			}
+			digest, e := chat.AnswerDigest(a.data, prev.Session, job, prev.Input, nil)
+			return e == nil && model.ConfirmAnswerLocked(a.data, job, prev.Job.Approval, prev.Result, digest)
+		}
+	}
+	answer, err := chat.AnswerDigest(a.data, r.Session, r.Job.ID, r.Input, verify)
 	if err != nil || answer != "" && answer != out.AnswerDigest() {
 		return false, ErrStorage
 	}
@@ -130,12 +153,13 @@ func (a *App) responseAvailable(ref model.ResponseRef, out model.Outcome) bool {
 		if err != nil || r.Step != ref.Step || r.Job.Approval != ref.Approval || r.Result != ref.Result || r.Recipient.Mode != "isolated" {
 			return false
 		}
-		saved, err := a.chatPublished(r, out)
-		if err != nil || saved || !out.Staged {
-			return err == nil && saved
-		}
 		s, err := a.policy.StatusLocked()
-		return err == nil && keepChatStage(r, out, s)
+		if err != nil {
+			return false
+		}
+		active := keepChatStage(r, out, s)
+		saved, err := a.chatPublishedLocked(r, out, active)
+		return err == nil && (saved || active)
 	}
 	r, err := a.readModel(ref.Job)
 	if err != nil || r.Job.Approval != ref.Approval || r.Result != ref.Result || r.Recipient.Mode != "isolated" {

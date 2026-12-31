@@ -97,7 +97,7 @@ func (a *App) CancelChat(ctx context.Context, c ModelCancellation) (ModelJob, er
 		return ModelJob{}, ErrConflict
 	}
 	// 正式回答与进度分开提交。强停后若回答已落稳，只能补进度，不能再接受停止决定。
-	savedAnswer, err := chat.AnswerDigest(a.data, r.Session, r.Job.ID, r.Input)
+	savedAnswer, err := chat.AnswerDigest(a.data, r.Session, r.Job.ID, r.Input, nil)
 	if err != nil {
 		return ModelJob{}, chatError(err)
 	}

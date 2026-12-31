@@ -9,6 +9,13 @@ func Lookup(d *local.Data, job, approval, result string) (Outcome, error) {
 	return checkOutcome(d, job, approval, result, "", "")
 }
 
+// ConfirmAnswerLocked 仅供持有提交锁的调用者查验上文。核对原尝试、批准、结果键和
+// 已保存的回答摘要，不领取正文，不推进恢复，也不重复获取同一把锁。
+func ConfirmAnswerLocked(d *local.Data, job, approval, result, answer string) bool {
+	out, err := checkOutcomeLocked(d, ResponseRef{Job: job, Approval: approval, Result: result}, "", "")
+	return err == nil && answer != "" && out.AnswerDigest() == answer
+}
+
 // Recover 仅供唯一后台在原调用已经退出后使用。已存发送意图按送达不明处理，
 // 只登记未发送意图的尝试才可证实未发。已有回答只在本地继续校验。
 func Recover(d *local.Data, job, approval, result string) (Outcome, error) {
