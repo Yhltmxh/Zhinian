@@ -101,3 +101,26 @@ func TestCompletionResponseOnlyOneTextAnswer(t *testing.T) {
 		}
 	}
 }
+
+func TestCompletionResponseKeepsAttributableUsage(t *testing.T) {
+	for _, c := range []struct {
+		from, to string
+		keep     bool
+	}{
+		{`"choices"`, `"tools":[],"choices"`, true},
+		{`"choices"`, `"created":"wrong","choices"`, true},
+		{`"choices"`, `"choices":null,"choices"`, false},
+		{`"model"`, `"model":"sample-1","model"`, false},
+		{`"usage"`, `"usage":{},"usage"`, false},
+		{`"synthetic-id"`, `" "`, false},
+		{`"sample-1"`, `"other"`, false},
+		{`"chat.completion"`, `"chat.completion.chunk"`, false},
+		{`9}}`, `9}`, false},
+	} {
+		body := strings.Replace(plainResponse, c.from, c.to, 1)
+		out := completionReply(200, "application/json", []byte(body), "sample-1")
+		if out.Finish != "malformed" || out.Content != "" || (usageOf([]byte(out.Usage)).counts().Total == 150) != c.keep || !c.keep && out.Usage != "" {
+			t.Errorf("回答拒绝与用量归属未独立核实，预期保留用量 %t", c.keep)
+		}
+	}
+}
