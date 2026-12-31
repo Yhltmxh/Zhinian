@@ -115,3 +115,35 @@ test("词条来源和处理结果区分撤权、检查占用与过期决定，�
     await assert.rejects(call(), /无法核实.*来源/u);
   }
 });
+
+test("离线任务区分检查占用、授权已满和普通冲突", async (t) => {
+  let error;
+  t.mock.method(globalThis, "fetch", async () =>
+    Response.json({ error, detail: "private_marker" }, { status: 409 }),
+  );
+  for (const path of ["model-jobs", "model-cancel", "model-candidates"]) {
+    const call = () =>
+      request("/api/ime/" + path, "synthetic", {}, AbortSignal.timeout(1500));
+    for (error of ["backup_busy", "scanning"])
+      await assert.rejects(call(), /检查目录或备份/u);
+    error = "capacity";
+    await assert.rejects(call(), /已达容量上限/u);
+    error = "conflict";
+    await assert.rejects(call(), /任务进度.*变化/u);
+  }
+});
+
+test("任务只读轮询的修订冲突提示正在核对，不引导重复确认", async (t) => {
+  t.mock.method(globalThis, "fetch", async () =>
+    Response.json({ error: "conflict" }, { status: 409 }),
+  );
+  await assert.rejects(
+    request(
+      "/api/ime/model-jobs",
+      "synthetic",
+      undefined,
+      AbortSignal.timeout(1500),
+    ),
+    /进度已更新.*自动核对/u,
+  );
+});

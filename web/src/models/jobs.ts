@@ -28,8 +28,14 @@ function modelName(v: unknown): v is string {
   );
 }
 
-/** 签收、取消和列表共用同一个回执格式。 */
-export function modelJob(value: unknown) {
+/** 签收、取消和列表共用同一个回执格式。从预览提交后还要核对模型和指定的复用任务。 */
+export function modelJob(
+  value: unknown,
+  expected?: {
+    /** 已确认的模型标识。 */ model: string;
+    /** 只复用时必须查回原任务。 */ existing?: string;
+  },
+) {
   if (!record(value) || Object.keys(value).length !== 7) return invalid();
   const {
     id,
@@ -48,6 +54,9 @@ export function modelJob(value: unknown) {
     !state(status) ||
     !instant(created) ||
     !modelName(model) ||
+    (expected &&
+      (expected.model !== model ||
+        (expected.existing !== undefined && expected.existing !== id))) ||
     typeof cancelled !== "boolean" ||
     (status === "queued" && (revision !== 1 || cancelled)) ||
     (status === "cancelled" && (!cancelled || revision !== 2)) ||
@@ -55,7 +64,7 @@ export function modelJob(value: unknown) {
     (status !== "queued" &&
       status !== "running" &&
       status !== "cancelled" &&
-      revision < 3)
+      revision < (cancelled ? 4 : 3))
   )
     return invalid();
   return { id, revision, approval, state: status, created, model, cancelled };
@@ -186,6 +195,30 @@ function checkTotals(
   }
 }
 
+// 对应后台按任务核账的结果。正在执行的任务可能尚未登记尝试，也可能刚收到回答。
+function matches(job: ReturnType<typeof modelJob>, state: string | undefined) {
+  switch (job.state) {
+    case "queued":
+    case "paused":
+    case "cancelled":
+      return state === undefined;
+    case "running":
+      return true;
+    case "not_sent":
+      return state === undefined || state === "not_sent";
+    case "waiting_review":
+    case "restricted":
+      return state === "received";
+    case "unverified":
+      return false;
+    case "invalid":
+    case "limited":
+    case "rejected":
+    case "unknown":
+      return state === job.state;
+  }
+}
+
 /** 任务号与尝试号都必须唯一。一个缺口会使汇总不可用，不能渲染为零。 */
 export function modelJobs(value: unknown) {
   if (
@@ -200,7 +233,7 @@ export function modelJobs(value: unknown) {
     !record(value.usage)
   )
     return invalid();
-  const jobs = value.jobs.map(modelJob);
+  const jobs = value.jobs.map((v: unknown) => modelJob(v));
   const { usage, simulation, gap } = value;
   if (
     Object.keys(usage).length !== 4 ||
@@ -216,9 +249,11 @@ export function modelJobs(value: unknown) {
       return grouped(raw);
     });
   const byID = new Map(jobs.map((j) => [j.id, j]));
+  const attempts = new Map(tasks.map((t) => [t.job, t.state]));
   if (
     byID.size !== jobs.length ||
-    new Set(tasks.map((t) => t.job)).size !== tasks.length ||
+    attempts.size !== tasks.length ||
+    (!gap && jobs.some((j) => !matches(j, attempts.get(j.id)))) ||
     new Set(tasks.map((t) => t.attempt)).size !== tasks.length ||
     tasks.some((t) => byID.get(t.job)?.model !== t.model) ||
     new Set(models.map((g) => g.model)).size !== models.length ||

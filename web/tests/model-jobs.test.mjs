@@ -169,3 +169,48 @@ test("接手只复用已核实的任务、选择和字段许可", () => {
     selectionFor(raw, job.id, { ...status, grants: status.grants.slice(0, 2) }),
   );
 });
+
+test("离线进度、尝试、取消修订与提交时核对的模型一致", () => {
+  const empty = {
+    count: 0,
+    uncertain: 0,
+    input: total(),
+    output: total(),
+    total: total(),
+  };
+  const blank = {
+    ...panel,
+    usage: { simulation: true, all: empty, tasks: [], models: [] },
+  };
+  for (const state of [
+    "not_sent",
+    "unknown",
+    "rejected",
+    "invalid",
+    "paused",
+    "limited",
+    "unverified",
+  ]) {
+    assert.throws(() => modelJobs({ ...panel, jobs: [{ ...job, state }] }));
+  }
+  assert.throws(() => modelJobs(blank));
+  assert.throws(() =>
+    modelJobs({ ...panel, jobs: [{ ...job, cancelled: true }] }),
+  );
+  assert.ok(
+    modelJobs({ ...panel, jobs: [{ ...job, cancelled: true, revision: 4 }] }),
+  );
+  assert.ok(modelJobs({ ...blank, gap: true }));
+  assert.ok(modelJobs({ ...blank, jobs: [{ ...job, state: "not_sent" }] }));
+  assert.ok(
+    modelJobs({ ...blank, jobs: [{ ...job, state: "running", revision: 2 }] }),
+  );
+  assert.ok(modelJobs({ ...panel, jobs: [{ ...job, state: "restricted" }] }));
+});
+test("签收与复用的模型必须来自当前预览，指定原任务时要核对任务号", () => {
+  assert.throws(() => modelJob(job, { model: "elsewhere" }));
+  assert.throws(() =>
+    modelJob(job, { model: "demo", existing: "2".repeat(64) }),
+  );
+  assert.deepEqual(modelJob(job, { model: "demo", existing: job.id }), job);
+});
