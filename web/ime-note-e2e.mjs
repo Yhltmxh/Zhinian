@@ -70,7 +70,7 @@ async function instance(browser, executable, run, simulation = false) {
   let stage = "启动",
     bad = false;
   const markers =
-    /重庆|PostgreSQL|内部样本|正文标记|知年评估|chong qing|znpg|zncs/u;
+    /重庆|PostgreSQL|内部样本|正文标记|知年评估|chong qing|znpg|zncs|ZHINIAN-OFFLINE-|demo-account|demo-words/u;
   stdout.on("line", (line) => {
     if (markers.test(line)) bad = true;
   });
@@ -91,7 +91,7 @@ async function instance(browser, executable, run, simulation = false) {
       }
       calls.push(u.pathname);
       if (
-        /^\/api\/ime\/(notes|fields|allow-field|materials|candidates|save-result|read-result|review|check-sources)$/u.test(
+        /^\/api\/ime\/(notes|fields|allow-field|materials|model-preview|candidates|save-result|read-result|review|check-sources)$/u.test(
           u.pathname,
         ) &&
         /重庆|合成编号|PostgreSQL|内部样本/u.test(
@@ -1190,8 +1190,221 @@ async function heldEdit({ page, step }, lost = false) {
   await list.getByText(/原建议.*znpg/u).waitFor();
 }
 
+async function modelFlow({ page, pair, step, calls, target, file }) {
+  step("模型选项与本机示例");
+  await page.setViewportSize({ width: 360, height: 780 });
+  await link(page, "设置").click();
+  const settings = page.getByRole("region", { name: "模型 API 设置" });
+  await button(settings, "编辑模型设置").press("Enter");
+  await button(settings, "填入离线示例").click();
+  assert.equal(await settings.locator('input[type="password"]').count(), 0);
+  const group = settings.getByRole("group", { name: "全局默认" });
+  await group.getByLabel("账号标识").fill("demo-account");
+  await group.getByLabel("服务商").fill("离线  示例");
+  await group.getByLabel("单次输出上限").fill("9000");
+  await button(settings, "保存模型设置").click();
+  await settings.getByRole("alert").waitFor();
+  assert.ok(!calls.includes("/api/ime/model-preview"));
+  await group.getByLabel("单次输出上限").fill("512");
+  await button(settings, "保存模型设置").press("Enter");
+  await settings.getByText(/已保存模型设置/u).waitFor();
+  assert.ok(await page.evaluate(() => document.body.scrollWidth <= innerWidth));
+  step("只按主动点击组合本批和接收方");
+  await link(page, "词表").click();
+  await begin(page);
+  assert.ok(!calls.includes("/api/ime/model-preview"));
+  await button(page, "预览模型请求").press("Enter");
+  const preview = page.getByRole("region", { name: "模型请求预览" });
+  await preview.getByText("demo-account", { exact: true }).waitFor();
+  const text = await preview.innerText();
+  for (const value of [
+    "离线  示例",
+    "全局默认",
+    "仅本机模拟",
+    "chat-completions",
+    "重庆银行接口联调",
+    "PostgreSQL",
+    "8192",
+    "512",
+    "s1",
+    "s2",
+    "为选中笔记建议词条",
+  ])
+    assert.ok(text.includes(value));
+  assert.ok(!/内部样本|合成编号|正文标记|ZHINIAN-OFFLINE-/u.test(text));
+  assert.ok(await page.evaluate(() => document.body.scrollWidth <= innerWidth));
+  step("设置轮询期间不抢走预览按钮的键盘焦点");
+  const close = button(preview, "关闭预览");
+  await close.focus();
+  await page.waitForResponse(
+    (r) =>
+      r.url().endsWith("/api/settings/models") &&
+      r.request().method() === "GET",
+  );
+  await page.evaluate(
+    () =>
+      new Promise((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      ),
+  );
+  assert.ok(await close.evaluate((node) => node === document.activeElement));
+  step("另一页改为词典专用设置，旧页撤下预览");
+  const other = await pair(true);
+  await link(other, "设置").click();
+  await button(other, "编辑模型设置").click();
+  await check(other, "词典使用专用设置").press("Space");
+  const dictionary = other.getByRole("group", { name: "词典专用" });
+  await dictionary.getByLabel("模型标识").fill("demo-words");
+  await dictionary.getByLabel("单次输出上限").fill("256");
+  await button(other, "保存模型设置").click();
+  await other.getByText(/已保存模型设置/u).waitFor();
+  await preview.waitFor({ state: "detached" });
+  await button(page, "预览模型请求").click();
+  await preview.getByText("demo-words", { exact: true }).waitFor();
+  const changed = await preview.innerText();
+  assert.ok(changed.includes("词典专用") && changed.includes("256"));
+  await button(preview, "关闭预览").click();
+  await preview.waitFor({ state: "detached" });
+  assert.equal(calls.filter((p) => p === "/api/ime/model-preview").length, 2);
+  assert.ok(
+    !calls.some((p) =>
+      /ime\/(?:prepare|exports|save|candidates)|attempts|usage/u.test(p),
+    ),
+  );
+  assert.equal(await readFile(file, "utf8"), noteText);
+  assert.deepEqual(await readdir(target), []);
+  step("短暂占用后重新核实选材，重试成功撤下错误");
+  await page.route(
+    "**/api/ime/model-preview",
+    (route) => route.fulfill({ status: 409, json: { error: "scanning" } }),
+    { times: 1 },
+  );
+  await button(page, "预览模型请求").click();
+  const noteError = page
+    .getByRole("alert")
+    .filter({ hasText: "检查目录或备份" });
+  await noteError.waitFor();
+  await button(page, "预览模型请求").click();
+  await preview.waitFor();
+  assert.equal(await noteError.count(), 0);
+  await button(preview, "关闭预览").click();
+  step("明确拒绝后立即撤下整批，不等待下次原件轮询");
+  const hold = Promise.withResolvers();
+  const stall = async (route) => {
+    await hold.promise;
+    if (!route.request().failure()) await route.abort();
+  };
+  await page.route("**/api/ime/fields", stall);
+  try {
+    await writeFile(file, noteText + "外改");
+    await button(page, "预览模型请求").click();
+    await page.getByRole("alert").filter({ hasText: "重新预览" }).waitFor();
+    assert.equal(
+      await page.getByRole("region", { name: "本次选材" }).count(),
+      0,
+    );
+    assert.equal(
+      await page.getByText("重庆银行接口联调", { exact: true }).count(),
+      0,
+    );
+  } finally {
+    hold.resolve();
+    await page.unroute("**/api/ime/fields", stall);
+  }
+}
+
+async function modelSettingsConflict({ page, pair, step, calls }) {
+  step("旧设置页退出前禁止覆盖，保留待核对输入");
+  const other = await pair(true);
+  for (const p of [page, other]) {
+    await link(p, "设置").click();
+    await button(p, "编辑模型设置").click();
+    await button(p, "填入离线示例").click();
+  }
+  await other.getByLabel("账号标识").fill("older-user");
+  const updated = other.waitForResponse((r) =>
+    r.url().endsWith("/api/permissions"),
+  );
+  await other.evaluate(() =>
+    document.dispatchEvent(new Event("visibilitychange")),
+  );
+  await updated;
+  await other.getByLabel("账号标识").waitFor();
+  assert.equal(await other.getByLabel("账号标识").inputValue(), "older-user");
+  await button(page, "保存模型设置").click();
+  await page.getByText(/已保存模型设置/u).waitFor();
+  await other.getByText(/模型设置已变化/u).waitFor();
+  assert.ok(await button(other, "保存模型设置").isDisabled());
+  assert.equal(await other.getByLabel("账号标识").inputValue(), "older-user");
+  await button(other, "退出编辑").click();
+  await button(other, "编辑模型设置").click();
+  assert.equal(await other.getByLabel("账号标识").inputValue(), "demo-account");
+  step("保存已落盘后关闭响应，重查不重发");
+  let writes = 0;
+  await other.route("**/api/settings/models", async (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    writes++;
+    const result = await route.fetch();
+    assert.equal(result.status(), 200);
+    await route.abort();
+  });
+  await other.getByLabel("模型标识").fill("demo-updated");
+  await button(other, "保存模型设置").click();
+  await other.getByText(/未收到有效回执/u).waitFor();
+  await other.getByText(/demo-updated.*修订 2/u).waitFor();
+  await page.getByText(/demo-updated.*修订 2/u).waitFor();
+  assert.equal(writes, 1);
+  assert.ok(!calls.includes("/api/ime/model-preview"));
+}
+
+async function modelInFlight({ page, pair, step }) {
+  step("两个编辑器同时提交，晚到的保存收到拒绝后保留原草稿");
+  const other = await pair(true);
+  for (const p of [page, other]) {
+    await link(p, "设置").click();
+    await button(p, "编辑模型设置").click();
+    await button(p, "填入离线示例").click();
+  }
+  const entered = Promise.withResolvers(),
+    resume = Promise.withResolvers();
+  await other.route("**/api/settings/models", async (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    entered.resolve();
+    await resume.promise;
+    await route.continue();
+  });
+  await other.getByLabel("账号标识").fill("older-user");
+  const rejected = other.waitForResponse(
+    (r) => r.url().endsWith("/api/settings/models") && r.status() === 409,
+  );
+  await button(other, "保存模型设置").click();
+  try {
+    await entered.promise;
+    await button(page, "保存模型设置").click();
+    await page.getByText(/已保存模型设置/u).waitFor();
+  } finally {
+    resume.resolve();
+  }
+  await rejected;
+  await other
+    .getByText(/模型设置已变化/u)
+    .first()
+    .waitFor();
+  await button(other, "退出编辑").waitFor({ timeout: 2000 });
+  assert.equal(await other.getByLabel("账号标识").inputValue(), "older-user");
+}
+
+/** 只在新建的临时数据根运行模型设置与本机请求试用。 */
+export async function checkModelFlow(browser, executable) {
+  await instance(browser, executable, modelInFlight);
+  await instance(browser, executable, modelFlow);
+  await instance(browser, executable, modelSettingsConflict);
+  console.log("模型设置、词典覆盖、跨页刷新与本机请求预览通过");
+}
+
 /** 普通实例只提供本地挑词，模拟回答限独立启动的试用副本。 */
 export async function checkNotes(browser, executable) {
+  await checkModelFlow(browser, executable);
   for (const test of [
     heldEdit,
     (s) => heldEdit(s, true),

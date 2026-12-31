@@ -1,5 +1,6 @@
 /** 本机设置只汇总当前会话能核实的状态。授权仍从各项操作进入，撤销沿用同一份决定。 */
 import { useEffect, useRef, useState } from "react";
+import { ModelSettings } from "../models/ModelSettings.tsx";
 import { Grants } from "../Grants.tsx";
 import { usePermissions } from "../usePermissions.ts";
 import { StopControl } from "./Stop.tsx";
@@ -76,6 +77,7 @@ export function Settings({ token, expire, stop, reminders }: SettingsProps) {
           </section>
           <ReminderControl state={reminders} />
         </div>
+        <ModelSettings token={token} expire={expire} verified={!!status} />
         {status && (
           <Grants
             key={status.head.identity + "-" + status.head.revision}

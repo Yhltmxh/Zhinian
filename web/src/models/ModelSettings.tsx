@@ -1,0 +1,325 @@
+/** 本机设置只接受非敏感服务身份和选项。合成凭据只在后台生成。 */
+import { useRef, useState } from "react";
+import { feedback, Rejected, request, requestKey } from "../api.ts";
+import { useAction } from "../action.ts";
+import { useVisibleQuery } from "../useVisibleQuery.ts";
+import {
+  modelQuery,
+  profile,
+  savedSettings,
+  type Profile,
+  type Profiles,
+  type Settings,
+} from "./options.ts";
+
+const example: Profile = {
+  provider: "离线示例",
+  account: "demo-account",
+  endpoint: "https://api.example.invalid/v1/chat/completions",
+  protocol: "chat-completions",
+  name: "demo-general",
+  contextTokens: 8192,
+  outputTokens: 512,
+};
+const blank: Profile = {
+  ...example,
+  account: "",
+  provider: "",
+  endpoint: "",
+  name: "",
+};
+
+/** 只编辑一个完整的接收方。关闭覆盖时保留未提交内容直到退出编辑。 */
+interface FieldsProps {
+  /** 说明选项来源，读屏可按组导航。 */ title: string;
+  /** 本页未保存的选项。 */ value: Profile;
+  /** 每次只替换被编辑的这一组。 */ change: (next: Profile) => void;
+}
+
+function Fields({ title, value, change }: FieldsProps) {
+  return (
+    <fieldset className="model-fields">
+      <legend>{title}</legend>
+      <div>
+        <label>
+          服务商
+          <input
+            required
+            maxLength={128}
+            value={value.provider}
+            onChange={(e) => change({ ...value, provider: e.target.value })}
+          />
+        </label>
+        <label>
+          账号标识
+          <input
+            required
+            maxLength={128}
+            placeholder="仅填别名"
+            value={value.account}
+            onChange={(e) => change({ ...value, account: e.target.value })}
+          />
+        </label>
+        <label className="model-endpoint">
+          HTTPS 端点
+          <input
+            required
+            maxLength={512}
+            spellCheck={false}
+            placeholder="完整地址，不带密钥和查询参数"
+            value={value.endpoint}
+            onChange={(e) => change({ ...value, endpoint: e.target.value })}
+          />
+        </label>
+        <label>
+          协议
+          <select value={value.protocol} disabled>
+            <option>chat-completions</option>
+          </select>
+        </label>
+        <label>
+          模型标识
+          <input
+            required
+            maxLength={128}
+            spellCheck={false}
+            value={value.name}
+            onChange={(e) => change({ ...value, name: e.target.value })}
+          />
+        </label>
+        <label>
+          上下文容量（Token）
+          <input
+            type="number"
+            min={2}
+            max={2 ** 24}
+            required
+            value={value.contextTokens || ""}
+            onChange={(e) =>
+              change({ ...value, contextTokens: Number(e.target.value) })
+            }
+          />
+        </label>
+        <label>
+          单次输出上限（Token）
+          <input
+            type="number"
+            min={1}
+            required
+            value={value.outputTokens || ""}
+            onChange={(e) =>
+              change({ ...value, outputTokens: Number(e.target.value) })
+            }
+          />
+        </label>
+      </div>
+    </fieldset>
+  );
+}
+
+/** 编辑期间保留进入表单时的原修订，不能读到更新后静默替换。 */
+interface EditorProps {
+  /** 打开表单时的本机设置。 */ initial: Settings;
+  /** 等待提交时锁定表单。 */ pending: boolean;
+  /** 当前设置变化后只允许放弃重看。 */ stale: boolean;
+  /** 明确保存时提交整组选项。 */ save: (v: Profiles) => void;
+  /** 返回设置摘要，不提交。 */ close: () => void;
+}
+
+function Editor({ initial, pending, stale, save, close }: EditorProps) {
+  const [global, setGlobal] = useState(initial.profiles?.global ?? blank);
+  const [special, setSpecial] = useState(initial.profiles?.dictionary ?? null);
+  const [own, setOwn] = useState(!!special);
+  const [error, setError] = useState("");
+  function submit() {
+    if (!profile(global) || (own && !profile(special))) {
+      setError(
+        "请核对服务商、账号别名、模型标识和 HTTPS 地址。地址不能含凭据、查询或片段，输出上限须低于上下文容量。",
+      );
+      return;
+    }
+    setError("");
+    save({ global, dictionary: own ? special : null });
+  }
+  return (
+    <form
+      autoComplete="off"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (!pending && !stale) submit();
+      }}
+    >
+      <fieldset className="model-edit" disabled={pending || stale}>
+        <legend>编辑模型设置</legend>
+        <p>请只填合成示例，不要粘贴密钥。保存后须重新核对请求。</p>
+        {!initial.profiles && (
+          <button
+            type="button"
+            onClick={() => {
+              setGlobal(example);
+              setError("");
+            }}
+          >
+            填入离线示例
+          </button>
+        )}
+        <Fields title="全局默认" value={global} change={setGlobal} />
+        <label className="row">
+          <input
+            type="checkbox"
+            checked={own}
+            onChange={(e) => {
+              if (e.target.checked && !special) setSpecial(global);
+              setOwn(e.target.checked);
+            }}
+          />
+          词典使用专用设置
+        </label>
+        {own && special ? (
+          <Fields title="词典专用" value={special} change={setSpecial} />
+        ) : (
+          <p>保存后，词典沿用全局默认，已有专用设置将被移除。</p>
+        )}
+        {error && <p role="alert">{error}</p>}
+      </fieldset>
+      {stale && <p role="alert">模型设置已变化，请退出编辑后重新核对。</p>}
+      <div className="row">
+        <button className="primary" disabled={pending || stale}>
+          {pending ? "正在保存…" : "保存模型设置"}
+        </button>
+        <button type="button" disabled={pending} onClick={close}>
+          退出编辑
+        </button>
+      </div>
+    </form>
+  );
+}
+
+/** 与本机配对和页面生命周期一致。 */
+interface Props {
+  /** 权限刷新期间隐藏输入，不能保存。 */ verified: boolean;
+  /** 当前短会话。 */ token: string;
+  /** 配对过期时清除设置。 */ expire: () => void;
+}
+
+/** 工作台保存后主动重查并通知其他页，不广播选项。未收到回执时不自动重交。 */
+export function ModelSettings({ token, expire, verified }: Props) {
+  const view = useVisibleQuery(token, expire, modelQuery, verified);
+  const action = useAction(expire);
+  const [initial, setInitial] = useState<Settings | null>(null);
+  const [notice, setNotice] = useState("");
+  const title = useRef<HTMLHeadingElement>(null);
+  function close() {
+    setInitial(null);
+    title.current?.focus();
+  }
+  function finish(message: string) {
+    close();
+    setNotice(message);
+    view.refresh();
+    if (typeof BroadcastChannel === "undefined") return;
+    const bus = new BroadcastChannel(modelQuery.channel);
+    bus.postMessage("refresh");
+    bus.close();
+  }
+  function save(profiles: Profiles) {
+    if (!initial) return;
+    const cmd = {
+      profiles,
+      expectedRevision: initial.revision,
+      requestKey: requestKey(),
+    };
+    action.submit(
+      async (signal) =>
+        savedSettings(
+          await request(
+            modelQuery.path,
+            token,
+            cmd,
+            AbortSignal.any([signal, AbortSignal.timeout(8000)]),
+          ),
+          cmd,
+        ),
+      (saved) =>
+        finish("已保存模型设置，修订 " + saved.revision + "。未连接服务。"),
+      (err) => {
+        if (err instanceof Rejected) {
+          // 明确拒绝时保留用户原输入，绝不把新的修订补到旧决定中。
+          setNotice(feedback(err));
+          view.refresh();
+          return;
+        }
+        finish("未收到有效回执，请核对重新读取的设置。未自动重交。");
+      },
+    );
+  }
+  const saved = view.data?.profiles;
+  const active = saved?.dictionary ?? saved?.global;
+  return (
+    <section
+      hidden={!verified}
+      className="panel model-settings"
+      aria-label="模型 API 设置"
+    >
+      <div className="row spread">
+        <h2 tabIndex={-1} ref={title}>
+          模型 API 设置
+        </h2>
+        <span className="tag">仅本机模拟</span>
+      </div>
+      <p>
+        可在「词表」用选中的标题和标签预览请求。不会探测端点、调用模型或产生用量记录。费用由
+        API 平台管理。
+      </p>
+      {notice && (
+        <p role="status" className="notice">
+          {notice}
+        </p>
+      )}
+      {view.error && <p role="alert">{view.error}</p>}
+      {initial ? (
+        <>
+          {!view.error && !view.data && <p role="status">正在核对模型设置…</p>}
+          {/* 收到其他页的刷新信号时保留草稿，核实修订前不得提交。 */}
+          <div hidden={!view.data}>
+            <Editor
+              initial={initial}
+              pending={action.pending}
+              stale={initial.revision !== view.data?.revision}
+              save={save}
+              close={close}
+            />
+          </div>
+        </>
+      ) : view.error ? null : !view.data ? (
+        <p role="status">正在核对模型设置…</p>
+      ) : (
+        <>
+          <p>
+            {active ? (
+              <>
+                <strong>
+                  {saved?.dictionary ? "词典专用" : "词典沿用全局默认"}
+                </strong>{" "}
+                · {active.provider} / {active.name} · 修订 {view.data.revision}
+              </>
+            ) : (
+              "尚未设置。编辑时可填入离线示例。"
+            )}
+          </p>
+          <div className="row">
+            <button
+              onClick={() => {
+                setNotice("");
+                setInitial(view.data);
+              }}
+            >
+              编辑模型设置
+            </button>
+            {active && <a href="#ime">到词表选材</a>}
+          </div>
+        </>
+      )}
+    </section>
+  );
+}

@@ -232,8 +232,18 @@ export async function request(
       if (res.status === 503)
         throw new RequestError("暂时无法核实建议来源，请检查主库和本机存储。");
     }
+    if (path === "/api/settings/models") {
+      if (res.status === 409)
+        throw new Rejected("模型设置已变化，请核对最新设置再编辑。");
+      if (res.status === 503)
+        throw new RequestError("暂时无法核实模型设置，请检查本机存储。");
+      if (res.status === 400)
+        throw new Rejected("请核对模型设置的格式、端点和输出上限。");
+    }
+    if (path === "/api/ime/model-preview" && res.status === 400)
+      throw new Rejected("请先保存模型设置，再核对本批选材。");
     const noteSelection =
-      /^\/api\/ime\/(notes|fields|allow-field|materials|candidates)$/u.test(
+      /^\/api\/ime\/(notes|fields|allow-field|materials|model-preview|candidates)$/u.test(
         path,
       );
     if (noteSelection) {
@@ -336,6 +346,8 @@ export async function request(
         );
       if (reviewing)
         throw new Rejected("审阅决定、来源或版本已变化，请重新核对本批。");
+      if (path === "/api/ime/model-preview")
+        throw new Rejected("笔记、模型设置或许可已变化，请核对后重新预览。");
       if (noteSelection)
         throw new Rejected(
           "笔记、位置或许可已变化，或其他检查仍在进行。请稍后重新列出笔记。",

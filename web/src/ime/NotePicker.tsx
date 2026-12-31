@@ -22,6 +22,7 @@ import {
   type NoteRef,
 } from "./notes.ts";
 import type { DraftActions } from "./review.ts";
+import { ModelPreview } from "../models/ModelPreview.tsx";
 import { CandidatePane } from "./CandidatePane.tsx";
 import { sameHead, type History } from "./versions.ts";
 
@@ -443,7 +444,7 @@ export function NotePicker({ token, access, expire, list, draft }: Props) {
                     : "预览所选文字"}
                 </button>
               </fieldset>
-              {visible.preview && (
+              {visible.preview && status && (
                 <section aria-label="本次选材" className="ime-materials">
                   <h3>本次选材 · {visible.preview.items.length} 项</h3>
                   {visible.preview.items.map((f) => (
@@ -451,6 +452,34 @@ export function NotePicker({ token, access, expire, list, draft }: Props) {
                       <small>{label[f.kind]}</small> <bdi>{f.text}</bdi>
                     </p>
                   ))}
+                  <ModelPreview
+                    key={
+                      status.head.identity +
+                      "-" +
+                      status.head.revision +
+                      "-" +
+                      visible.preview.selection.fields
+                        .map((f) => f.id)
+                        .join("-")
+                    }
+                    token={token}
+                    expire={expire}
+                    head={status.head}
+                    choice={visible.preview}
+                    start={() => setFailure("")}
+                    reject={(err) => {
+                      setVerified(null);
+                      if (
+                        err instanceof Rejected &&
+                        !(err instanceof NoteBusy)
+                      ) {
+                        setChoice(null);
+                        setChecked([]);
+                      }
+                      setFailure(feedback(err));
+                      refresh();
+                    }}
+                  />
                 </section>
               )}
             </>
