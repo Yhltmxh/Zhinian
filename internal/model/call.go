@@ -87,16 +87,21 @@ func (q Request) ResultKey() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return resultKey(plan, q.Recipient.Profile, body)
+	return q.resultKey(plan, body)
 }
 
-func resultKey(plan policy.ModelPlan, p Profile, body string) (string, error) {
+func (q Request) resultKey(plan policy.ModelPlan, body string) (string, error) {
 	// 问答按实际会话和轮次复用回执。两个独立提问即使文字相同，也不能复用回答。
 	var key []any
 	if plan.Step() == policy.Ask || plan.Step() == policy.Understand {
 		key = []any{"offline-chat-v1", plan.Digest(), body}
 	} else {
-		key = []any{"offline-words-v1", p, plan.Evidence(), body}
+		// 协议请求只有指令和编号字段，不能从正文恢复模板用途与版本。
+		if q.loopback {
+			key = []any{"loopback-words-v1", q.Recipient.Profile, plan.Evidence(), q.Template, body}
+		} else {
+			key = []any{"offline-words-v1", q.Recipient.Profile, plan.Evidence(), body}
+		}
 	}
 	b, err := json.Marshal(key)
 	if err != nil {
@@ -105,19 +110,47 @@ func resultKey(plan policy.ModelPlan, p Profile, body string) (string, error) {
 	return hashBytes(b), nil
 }
 
-// Reply 是单次离线替身的回应。禁止放置实际凭据或真实平台报文。
+// Reply 是一次离线模拟的最小回应。原始协议报文和凭据不得传给业务层。
 type Reply struct {
 	// Finish 仅 stop 表示完整，limit 和 refused 是明确拒绝，timeout 不能证明送达。
 	Finish string
-	// Content 只允许随程序提供的固定模拟回答，按指纹续验。
+	// Content 限固定样本或隔离接收端核实过的单条文本。
 	Content string
 	// Usage 是合成回执的用量子对象，不保存原文。
 	Usage string
 }
 
-// Transfer 在短锁内同步接管一次不可变请求。返回的等待函数和迟到用量回调只能在锁外调用。
-// 接收方只可用离线替身。回调由本次尝试绑定，不能自行指定任务或覆盖结果。
+// Transport 只允许本包提供的传输。先核对实际目的地，接管后才在锁外处理等待和迟到用量。
+type Transport interface {
+	destination() (string, bool)
+	accept(delivery) func(context.Context) Reply
+}
+
+type delivery struct {
+	recipient Recipient
+	body      string
+	late      func(string) error
+}
+
+// Transfer 仅作进程内离线替身。回调由本次尝试绑定，不能自行指定任务或覆盖结果。
 type Transfer func(Recipient, string, func(string) error) func(context.Context) Reply
+
+func (f Transfer) destination() (string, bool) { return "", f != nil }
+func (f Transfer) accept(v delivery) func(context.Context) Reply {
+	return f(v.recipient, v.body, v.late)
+}
+
+// 即使预览字节和模型设置完全相同，试验端与进程内固定回答也不能相互代发。
+func matchesTransport(send Transport, loopback bool, r Recipient) bool {
+	if send == nil {
+		return false
+	}
+	target, valid := send.destination()
+	if loopback {
+		return valid && target != "" && target == r.Profile.Endpoint
+	}
+	return valid && target == ""
+}
 
 // Wait 在提交锁和原件保护释放后执行。重复查询同一返回值，不再次请求。
 type Wait func(context.Context) (Outcome, error)
@@ -131,7 +164,7 @@ type Outcome struct {
 	answer string
 }
 
-// Matches 从随程序提供的固定离线样本找回原字节。样本变了就停下，不能拿新回答顶替。
+// Matches 只核对完整回答的摘要。调用方须从固定样本或原尝试的授权暂存取得字节。
 func (o Outcome) Matches(content string) bool {
 	return o.State == received && o.answer == hashBytes([]byte(content))
 }
@@ -142,24 +175,24 @@ func (a attempt) outcome() Outcome {
 
 // Call 只同步移交已批准的一次离线请求。返回前登记尝试并落稳发送意图。
 // 错误可能发生在登记之后，需按原任务查账，禁止更换键或接收方重发。
-func Call(ctx context.Context, d *local.Data, p *policy.Policy, q Request, send Transfer) (Wait, error) {
+func Call(ctx context.Context, d *local.Data, p *policy.Policy, q Request, send Transport) (Wait, error) {
 	return call(ctx, d, p, q, send, nil)
 }
 
 // checkpoint 仅供离线测试在已落稳的两个边界中断，不能替代交接复核。
-func call(ctx context.Context, d *local.Data, p *policy.Policy, q Request, send Transfer, checkpoint func(string)) (Wait, error) {
-	if send == nil || p == nil || !p.BoundTo(d) {
+func call(ctx context.Context, d *local.Data, p *policy.Policy, q Request, send Transport, checkpoint func(string)) (Wait, error) {
+	if !matchesTransport(send, q.loopback, q.Recipient) || p == nil || !p.BoundTo(d) {
 		return nil, ErrInvalid
 	}
 	plan, body, err := q.freeze()
 	if err != nil {
 		return nil, err
 	}
-	result, err := resultKey(plan, q.Recipient.Profile, body)
+	result, err := q.resultKey(plan, body)
 	if err != nil {
 		return nil, err
 	}
-	c := intent{Job: q.Job, Step: plan.Step(), Scope: plan.Digest(), Approval: q.Approval, Recipient: q.Recipient.Fingerprint(), Model: q.Recipient.Profile.Name, Service: q.Recipient.service(), Request: hashBytes([]byte(body)), Result: result, Evidence: plan.Evidence()}
+	c := intent{Loopback: q.loopback, Job: q.Job, Step: plan.Step(), Scope: plan.Digest(), Approval: q.Approval, Recipient: q.Recipient.Fingerprint(), Model: q.Recipient.Profile.Name, Service: q.Recipient.service(), Request: hashBytes([]byte(body)), Result: result, Evidence: plan.Evidence()}
 	grant, release, err := p.AcquireOffline(ctx, q.Approval, plan)
 	if err != nil {
 		return nil, err
@@ -203,13 +236,13 @@ func call(ctx context.Context, d *local.Data, p *policy.Policy, q Request, send 
 			if work != nil {
 				reply = work(wait)
 			}
-			out, failure = receive(d, a, reply)
+			out, failure = receive(wait, d, p, plan, a, reply)
 		})
 		return out, failure
 	}, nil
 }
 
-func handoff(ctx context.Context, d *local.Data, p *policy.Policy, plan policy.ModelPlan, a attempt, r Recipient, body string, send Transfer) (func(context.Context) Reply, error) {
+func handoff(ctx context.Context, d *local.Data, p *policy.Policy, plan policy.ModelPlan, a attempt, r Recipient, body string, send Transport) (func(context.Context) Reply, error) {
 	g, release, err := p.AcquireOffline(ctx, a.Intent.Approval, plan)
 	if err != nil {
 		return nil, err
@@ -220,13 +253,13 @@ func handoff(ctx context.Context, d *local.Data, p *policy.Policy, plan policy.M
 		return nil, err
 	}
 	c := a.Intent
-	if saved.revision != a.revision || saved.State != sending || !saved.Intent.same(c) || g.Retry != c.Retry || g.Job != c.Job || g.Scope != c.Scope || g.Step != c.Step || g.Recipient != r.Fingerprint() || c.Request != hashBytes([]byte(body)) || !g.Current() {
+	if !matchesTransport(send, c.Loopback, r) || saved.revision != a.revision || saved.State != sending || !saved.Intent.same(c) || g.Retry != c.Retry || g.Job != c.Job || g.Scope != c.Scope || g.Step != c.Step || g.Recipient != r.Fingerprint() || c.Request != hashBytes([]byte(body)) || !g.Current() {
 		return nil, ErrConflict
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return send(r, body, func(raw string) error { return supplement(d, c, []byte(raw)) }), nil
+	return send.accept(delivery{r, body, func(raw string) error { return supplement(d, c, []byte(raw)) }}), nil
 }
 
 // 发送意图已经落盘，恢复代码没有这份现场证据。禁止从其他入口回退状态。
@@ -246,12 +279,25 @@ func abortBeforeTransfer(d *local.Data, a attempt) error {
 	return err
 }
 
-func receive(d *local.Data, a attempt, r Reply) (Outcome, error) {
+func receive(ctx context.Context, d *local.Data, p *policy.Policy, plan policy.ModelPlan, a attempt, r Reply) (Outcome, error) {
 	// 替身可能先交付用量，等待期间不持锁。以最新读数合并，不能让先到回执冲掉主响应。
 	u := usageOf([]byte(r.Usage))
-	lock := d.CommitLock()
-	lock.Lock()
-	defer lock.Unlock()
+	// policy 与尝试记录共用本数据根的提交锁。已锁住保存许可时直接提交，不能再取一次锁。
+	var release func()
+	if a.Intent.Loopback && r.Finish == "stop" {
+		var err error
+		release, err = p.AcquireResponse(ctx, plan)
+		if err != nil {
+			// 撤权后仍需核算已发生的传输，不保存正文。
+			r.Content, r.Finish = "", "malformed"
+		}
+	}
+	if release == nil {
+		lock := d.CommitLock()
+		lock.Lock()
+		release = lock.Unlock
+	}
+	defer release()
 	stored, err := readAttempt(d, a.ID)
 	if err != nil {
 		return Outcome{}, err
@@ -267,6 +313,13 @@ func receive(d *local.Data, a attempt, r Reply) (Outcome, error) {
 		if len(r.Content) > 64<<10 || !utf8.ValidString(r.Content) {
 			a.State = invalid
 			break
+		}
+		if a.Intent.Loopback {
+			if r.Content == "" {
+				a.State = invalid
+				break
+			}
+			a.Response = r.Content
 		}
 		a.State, a.Answer = received, hashBytes([]byte(r.Content))
 	case "limit":

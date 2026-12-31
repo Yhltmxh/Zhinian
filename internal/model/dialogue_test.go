@@ -47,7 +47,7 @@ func TestCallChatDoesNotBorrowWordApprovalOrHistory(t *testing.T) {
 	p, words := offlineCase(t, d)
 	q := chatCase(t, d, p, "7", words.Recipient)
 	var calls int
-	send := func(r Recipient, b string, late func(string) error) func(context.Context) Reply {
+	var send Transfer = func(r Recipient, b string, late func(string) error) func(context.Context) Reply {
 		calls++
 		if strings.Contains(b, q.Dialogue.Session) || !strings.Contains(b, "我的问题") || strings.Contains(b, "PostgreSQL") {
 			t.Fatal("请求范围错误")
@@ -135,7 +135,7 @@ func TestCallThreeSeparatePurposes(t *testing.T) {
 	}
 	intent.Approval, intent.Job = grant.ID, policy.OfflineJob(h.Identity, key)
 	var n int
-	send := func(r Recipient, b string, f func(string) error) func(context.Context) Reply {
+	var send Transfer = func(r Recipient, b string, f func(string) error) func(context.Context) Reply {
 		n++
 		return Fixed("合成回执")(r, b, f)
 	}

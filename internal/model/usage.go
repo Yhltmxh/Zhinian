@@ -246,6 +246,8 @@ func UsageReport(ctx context.Context, d *local.Data) (Report, error) {
 		if err != nil {
 			return Report{}, err
 		}
+		// 用量汇总和后续按用途归组都不需要留存暂验的回答。
+		a.Response = ""
 		rows = append(rows, a)
 	}
 	return summarize(rows), nil

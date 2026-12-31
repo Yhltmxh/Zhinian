@@ -82,3 +82,23 @@ func (p *Policy) offlinePermit(ctx context.Context, grant string, plan ModelPlan
 	}
 	return permit, ctx.Err()
 }
+
+// AcquireResponse 在隔离回执落盘前复核原来的会话保存和阅读或字段用途许可。
+// 接管后只撤销派发不追溯已发请求。此时已释放笔记原件，业务续验时还须重新固定来源。
+func (p *Policy) AcquireResponse(ctx context.Context, plan ModelPlan) (func(), error) {
+	p.mu.Lock()
+	if err := ctx.Err(); err != nil {
+		p.mu.Unlock()
+		return nil, err
+	}
+	d, err := p.load()
+	if err != nil {
+		p.mu.Unlock()
+		return nil, err
+	}
+	if !plan.canUse(p.status(d)) {
+		p.mu.Unlock()
+		return nil, ErrDenied
+	}
+	return p.mu.Unlock, nil
+}

@@ -37,6 +37,8 @@ var (
 
 // 每个任务只签收一个逻辑步骤和一次发送。审批、请求与去重各用自己的证据。
 type intent struct {
+	// Loopback 只指本机合成协议试验。缺省仍为进程内固定回答。
+	Loopback bool `json:"loopback,omitzero"`
 	// Job 是签收号，丢回执后仍按同一编号核对。
 	Job string `json:"job"`
 	// Step 固定业务用途，模型或模板变化不影响未决检查。
@@ -117,7 +119,11 @@ type attempt struct {
 	State string `json:"state"`
 	// Started 记录首次登记时间，查询时不随重启或补报改变。
 	Started time.Time `json:"started"`
-	// Answer 只允许完整离线回答的摘要。对应字节由随程序交付的固定样本保留。
+	// Response 仅隔离协议试验暂存已收到的合成纯文本。凭据、扩展和原报文不落盘。
+	Response string `json:"response,omitzero"`
+	// Removal 仅用于协议暂存。第一代清除时留下标志，第二代覆盖旧槽才算完成。
+	Removal string `json:"removal,omitzero"`
+	// Answer 只保留完整回答的摘要。普通离线任务仍按随程序交付的固定样本核对。
 	Answer string `json:"answer,omitzero"`
 	// Resumed 仅在用户另批后记下所核对的服务限流记录，完整回答才可解除暂停。
 	Resumed string `json:"resumed,omitzero"`
@@ -142,6 +148,17 @@ func (a attempt) valid() bool {
 		return false
 	}
 	if a.Schema != 1 || !a.Simulation || !a.Intent.valid() || a.ID != attemptID(a.Intent.Job) {
+		return false
+	}
+	if a.Removal != "" {
+		if !a.Intent.Loopback || a.Response != "" || a.State != received && a.State != invalid || a.Removal != "clearing" && a.Removal != "cleared" {
+			return false
+		}
+	} else if a.Intent.Loopback && a.State == received {
+		if a.Response == "" || len(a.Response) > 64<<10 || hashBytes([]byte(a.Response)) != a.Answer {
+			return false
+		}
+	} else if a.Response != "" {
 		return false
 	}
 	switch a.State {

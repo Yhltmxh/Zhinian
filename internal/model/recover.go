@@ -6,22 +6,28 @@ import (
 
 // Lookup 只按原任务、批准和结果键核账。没有登记时返回空状态，损坏或错配时拒绝。
 func Lookup(d *local.Data, job, approval, result string) (Outcome, error) {
-	return checkOutcome(d, job, approval, result, "")
+	return checkOutcome(d, job, approval, result, "", "")
 }
 
 // Recover 仅供唯一后台在原调用已经退出后使用。已存发送意图按送达不明处理，
 // 只登记未发送意图的尝试才可证实未发。已有回答只在本地继续校验。
 func Recover(d *local.Data, job, approval, result string) (Outcome, error) {
-	return checkOutcome(d, job, approval, result, "recover")
+	return checkOutcome(d, job, approval, result, "recover", "")
 }
 
-// Reject 在业务校验失败时废弃本次固定回答的引用。保留送达和用量，不批准重试。
+// Reject 在业务校验失败时废弃本次回答和暂存。保留送达和用量，不批准重试。
 func Reject(d *local.Data, job, approval, result string) error {
-	_, err := checkOutcome(d, job, approval, result, "reject")
+	_, err := checkOutcome(d, job, approval, result, "reject", "")
 	return err
 }
 
-func checkOutcome(d *local.Data, job, approval, result, action string) (Outcome, error) {
+// 调用方已保存并按权重读业务结果。按原任务、批准与回答指纹清理，不影响用量或复用。
+func releaseResponse(d *local.Data, job, approval, result, answer string) error {
+	_, err := checkOutcome(d, job, approval, result, "release", hashBytes([]byte(answer)))
+	return err
+}
+
+func checkOutcome(d *local.Data, job, approval, result, action, answer string) (Outcome, error) {
 	if !digestPattern.MatchString(job) || !digestPattern.MatchString(result) {
 		return Outcome{}, ErrInvalid
 	}
@@ -34,7 +40,7 @@ func checkOutcome(d *local.Data, job, approval, result, action string) (Outcome,
 		return Outcome{}, ErrStorage
 	}
 	if len(ids) == 0 {
-		if action == "reject" {
+		if action == "reject" || action == "release" {
 			return Outcome{}, ErrConflict
 		}
 		return Outcome{}, nil
@@ -55,16 +61,36 @@ func checkOutcome(d *local.Data, job, approval, result, action string) (Outcome,
 		case sending:
 			a.State = unknown
 		}
+	case "release":
+		if !a.Intent.Loopback || a.State != received || a.Answer != answer {
+			return Outcome{}, ErrConflict
+		}
 	case "reject":
-		if old != received && old != invalid {
+		if old != received && old != invalid || old == received && a.Removal != "" {
 			return Outcome{}, ErrConflict
 		}
 		a.State, a.Answer = invalid, ""
 	}
-	if old != a.State {
-		if !transition(old, a.State) {
-			return Outcome{}, ErrConflict
+	if old != a.State && !transition(old, a.State) {
+		return Outcome{}, ErrConflict
+	}
+	// 快照保留相邻两代。撤下正文后再提交一代，若中途停机，恢复只需补写无正文的代次。
+	if a.Response != "" && (action == "release" || action == "reject") {
+		a.Response, a.Removal = "", "clearing"
+		a, err = writeAttempt(d, a)
+		if err != nil {
+			return Outcome{}, err
 		}
+		old = a.State
+	}
+	if a.Removal == "clearing" && action != "" {
+		a.Removal = "cleared"
+		a, err = writeAttempt(d, a)
+		if err != nil {
+			return Outcome{}, err
+		}
+	}
+	if old != a.State {
 		if _, err := writeAttempt(d, a); err != nil {
 			return Outcome{}, err
 		}

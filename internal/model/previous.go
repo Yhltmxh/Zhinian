@@ -51,7 +51,7 @@ func (q Request) Previous(ctx context.Context, d *local.Data) (Previous, error) 
 	if err != nil {
 		return Previous{}, err
 	}
-	result, err := resultKey(plan, q.Recipient.Profile, body)
+	result, err := q.resultKey(plan, body)
 	if err != nil {
 		return Previous{}, err
 	}
