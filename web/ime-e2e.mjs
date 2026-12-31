@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { chromium } from "playwright";
+import { checkNotes } from "./ime-note-e2e.mjs";
 import {
   checkExportJobs,
   checkPublication,
@@ -18,6 +19,7 @@ const button = (page, name) => page.getByRole("button", { name, exact: true });
 
 /** 复用 full 的浏览器，每轮单独建立临时资料与配置区，退出前先停止子进程。 */
 export async function checkIME(browser, executable) {
+  await checkNotes(browser, executable);
   const dir = await mkdtemp(join(tmpdir(), "知年词表-"));
   const root = join(dir, "data");
   const exportRoot = join(dir, "合成发布");

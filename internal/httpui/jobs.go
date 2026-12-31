@@ -14,6 +14,12 @@ import (
 func (s *Server) command(w http.ResponseWriter, r *http.Request, dst any) bool {
 	limit := int64(4096)
 	switch dst.(type) {
+	case *app.IMESourceCheck:
+		// 本页临时票是整表输入的子集，允许的字节数不超过一次词表预览。
+		limit = app.MaxIMEBytes
+	case *app.IMEMaterials, *app.IMECandidateQuery, *app.IMEResultPermit, *app.IMEReview:
+		// 标题和至多 64 个标签各带字段与用途编号。
+		limit = 16 << 10
 	case *app.SampleQuery:
 		// 各容纳 1000 条入选和临时排除的选择，以及当前圈选参数。
 		limit = 192 << 10
@@ -33,6 +39,33 @@ func (s *Server) command(w http.ResponseWriter, r *http.Request, dst any) bool {
 	}
 	var required []string
 	switch dst.(type) {
+	case *app.IMECandidateQuery:
+		// 空表版本号和未批准对照都要明确提供。null 编码不能解释成有意清空。
+		var against map[string]jsontext.Value
+		if json.Unmarshal(fields["against"], &against) != nil || against["version"].Kind() != '0' || against["read"].Kind() != '"' {
+			fail(w, 400, "invalid")
+			return false
+		}
+		if raw := fields["codes"]; raw != nil {
+			var codes []jsontext.Value
+			if json.Unmarshal(raw, &codes) != nil {
+				fail(w, 400, "invalid")
+				return false
+			}
+			for _, c := range codes {
+				if c.Kind() != '"' {
+					fail(w, 400, "invalid")
+					return false
+				}
+			}
+		}
+		required = []string{"selection", "mode", "against"}
+	case *app.IMEResultPermit:
+		required = []string{"selection", "mode", "id", "requestKey"}
+	case *app.IMEReview:
+		required = []string{"selection", "mode", "id", "read", "store", "item", "revision", "choice", "requestKey"}
+	case *app.IMESourceCheck:
+		required = []string{"versions", "tickets"}
 	case *app.IMEPrepare:
 		required = []string{"base"}
 	case *app.IMESave:
@@ -66,7 +99,7 @@ func (s *Server) command(w http.ResponseWriter, r *http.Request, dst any) bool {
 		}
 	}
 	switch dst.(type) {
-	case *app.IMEPrepare, *app.IMESave, *app.IMERead, *app.IMEExportQuery, *app.IMEExportCommand, *app.BackupCommand, *app.ReviewBackupCommand, *app.Decision, *app.ImportCommand, *app.ReadCommand, *app.RevokeCommand, *app.UploadCommand, *app.DirectoryCommand, *app.CategoryCommand, *app.RestrictCommand, *app.RemoveRuleCommand, *app.SampleQuery:
+	case *app.IMEFieldPermit, *app.IMEResultPermit, *app.IMEPrepare, *app.IMESave, *app.IMERead, *app.IMEExportQuery, *app.IMEExportCommand, *app.BackupCommand, *app.ReviewBackupCommand, *app.Decision, *app.ImportCommand, *app.ReadCommand, *app.RevokeCommand, *app.UploadCommand, *app.DirectoryCommand, *app.CategoryCommand, *app.RestrictCommand, *app.RemoveRuleCommand, *app.SampleQuery:
 		// 修订 0 也必须明确提交，不能把漏传当成同意首次授权。
 		if fields["expectedRevision"] == nil || fields["expectedIdentity"] == nil {
 			fail(w, 400, "invalid")
@@ -80,6 +113,11 @@ func (s *Server) command(w http.ResponseWriter, r *http.Request, dst any) bool {
 		}
 	}
 	if json.Unmarshal(data, dst, json.RejectUnknownMembers(true)) != nil {
+		fail(w, 400, "invalid")
+		return false
+	}
+	// 显式要求复核预览时不能用空号降为仅检查草稿票。
+	if cmd, ok := dst.(*app.IMESourceCheck); ok && fields["preview"] != nil && cmd.Preview == "" {
 		fail(w, 400, "invalid")
 		return false
 	}

@@ -143,6 +143,7 @@ func (a *App) listIMEExports(ctx context.Context) (IMEExports, error) {
 	if err != nil {
 		return IMEExports{}, err
 	}
+	defer b.proof.close()
 	t, d := a.imeDestination()
 	panel := IMEExports{Head: b.status.Head, Revision: b.revision(), Target: d}
 	point := h.at(d.ID, "")
@@ -163,6 +164,11 @@ func (a *App) listIMEExports(ctx context.Context) (IMEExports, error) {
 		if b.ref(version).Read == "" {
 			panel.Blocked = "denied"
 			panel.Needed = version
+		} else if _, err := a.openIME(ctx, b, b.ref(version)); err != nil {
+			if !imeSourceRestricted(err) {
+				return IMEExports{}, err
+			}
+			panel.Blocked, panel.Needed = "denied", version
 		} else if err := a.verifyReceipt(ctx, b, t, point.last); err != nil {
 			if !errors.Is(err, ErrIMETarget) {
 				return IMEExports{}, err
@@ -242,7 +248,9 @@ func (a *App) imeTicket(order imeOrder) string {
 func (a *App) PreviewIMEExport(ctx context.Context, q IMEExportQuery) (IMEExportPreview, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	plan, err := a.imePlan(ctx, q)
+	proof := newIMEProof()
+	defer proof.close()
+	plan, err := a.imePlan(ctx, q, proof)
 	if err != nil {
 		return IMEExportPreview{}, err
 	}
@@ -261,7 +269,7 @@ func (p imePlan) preview() IMEExportPreview {
 	return IMEExportPreview{ID: p.order.Command.id(), Query: p.order.Command.IMEExportQuery, Ticket: p.order.Command.Ticket, LastVersion: p.order.Last.Version, BaselineVersion: p.order.Baseline.Version, Result: p.output, Changes: p.changes}
 }
 
-func (a *App) imePlan(ctx context.Context, q IMEExportQuery) (imePlan, error) {
+func (a *App) imePlan(ctx context.Context, q IMEExportQuery, proof *imeProof) (imePlan, error) {
 	if !q.valid() {
 		return imePlan{}, ErrInvalid
 	}
@@ -269,6 +277,7 @@ func (a *App) imePlan(ctx context.Context, q IMEExportQuery) (imePlan, error) {
 	if err != nil {
 		return imePlan{}, err
 	}
+	b.proof = proof
 	if q.ExpectedIdentity != b.status.Head.Identity || q.ExpectedRevision != b.status.Head.Revision || h.find(q.id()) != nil {
 		return imePlan{}, ErrConflict
 	}
@@ -379,11 +388,29 @@ func (a *App) planFor(ctx context.Context, b imeBook, h imeHistory, q IMEExportQ
 			return imePlan{}, err
 		}
 	}
+	if err := a.confirmProof(ctx, b); err != nil {
+		return imePlan{}, err
+	}
 	order := imeOrder{
 		Command: IMEExportCommand{IMEExportQuery: q, Keep: output.NeedsKeep()},
 		Last:    last, Baseline: base, Dictionary: checksum([]byte(output.Dictionary)), Table: checksum([]byte(output.Table)),
 	}
 	return imePlan{target: target, space: point.space, order: order, output: output.Result, changes: changes}, nil
+}
+
+// 只查已经签收的任务，不能凭孤立的许可补建签收记录。
+func (a *App) priorIMEExport(h imeHistory, cmd IMEExportCommand) (IMEExportJob, error) {
+	old := h.find(cmd.id())
+	if old == nil {
+		return IMEExportJob{}, nil
+	}
+	if old.damaged {
+		return IMEExportJob{}, ErrIsolated
+	}
+	if old.record.Order.Command != cmd {
+		return IMEExportJob{}, ErrConflict
+	}
+	return old.view(a.imeActive.id), nil
 }
 
 // SubmitIMEExport 先查同键旧回执。仅新命令可以凭原预览签收，离开页面不取消已经签收的任务。
@@ -397,14 +424,9 @@ func (a *App) SubmitIMEExport(ctx context.Context, cmd IMEExportCommand) (IMEExp
 	if err != nil {
 		return IMEExportJob{}, err
 	}
-	if old := h.find(cmd.id()); old != nil {
-		if old.damaged {
-			return IMEExportJob{}, ErrIsolated
-		}
-		if old.record.Order.Command != cmd {
-			return IMEExportJob{}, ErrConflict
-		}
-		return old.view(a.imeActive.id), nil
+	defer b.proof.close()
+	if j, err := a.priorIMEExport(h, cmd); j.ID != "" || err != nil {
+		return j, err
 	}
 	if a.imeActive.id != "" || b.status.Head.Identity != cmd.ExpectedIdentity || b.status.Head.Revision != cmd.ExpectedRevision {
 		return IMEExportJob{}, ErrConflict
@@ -414,6 +436,16 @@ func (a *App) SubmitIMEExport(ctx context.Context, cmd IMEExportCommand) (IMEExp
 	}
 	plan, err := a.planFor(ctx, b, h, cmd.IMEExportQuery, nil)
 	if err != nil {
+		// 读来源期间另一页可能完成了签收。只能重读原任务，不能重做计划或授权。
+		if b.proof.stale {
+			_, current, check := a.readIMELedger(ctx)
+			if check != nil {
+				return IMEExportJob{}, check
+			}
+			if j, check := a.priorIMEExport(current, cmd); j.ID != "" || check != nil {
+				return j, check
+			}
+		}
 		if errors.Is(err, ErrIMETarget) {
 			a.imeSecret = ""
 		}
@@ -455,6 +487,9 @@ func (a *App) SubmitIMEExport(ctx context.Context, cmd IMEExportCommand) (IMEExp
 		return IMEExportJob{}, permissionError(err)
 	}
 	defer unlock()
+	if !b.proof.valid() {
+		return IMEExportJob{}, ErrConflict
+	}
 	if err = a.saveIMETask(&t, imeRecord{Schema: 1, Order: plan.order, Grant: receipt.ID, State: "queued"}); err != nil {
 		return IMEExportJob{}, err
 	}

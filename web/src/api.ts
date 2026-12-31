@@ -121,6 +121,12 @@ export class RequestError extends Error {}
 /** 后台明确拒绝本次命令。可调整参数重新决定，不能将回执丢失等同于拒绝。 */
 export class Rejected extends RequestError {}
 
+/** 仅候选格式不合法，允许继续改码。来源或版本拒绝须撤下旧核对。 */
+export class InvalidCandidate extends Rejected {}
+
+/** 明确的扫描或备份占用。暂停展示，待空闲再核对同一原件。 */
+export class NoteBusy extends Rejected {}
+
 /** 每次新的明确决定生成独立键。核对丢失的回执时须复用当时的键和参数。 */
 export function requestKey() {
   return crypto.randomUUID().replaceAll("-", "");
@@ -210,6 +216,34 @@ export async function request(
       throw new RequestError("刚刚申请过配对码，请等 5 秒再试。");
     if (res.status === 503 && path === "/api/ticket")
       throw new RequestError("无法显示新配对码，请检查知年启动窗口。");
+    if (path === "/api/ime/candidates" && res.status === 400)
+      throw new InvalidCandidate(
+        "候选不符合规则，请核对拼音或短码和选词范围。",
+      );
+    const reviewing =
+      /^\/api\/ime\/(save-result|read-result|review|check-sources)$/u.test(
+        path,
+      );
+    if (reviewing) {
+      if (res.status === 403 || res.status === 410)
+        throw new Rejected(
+          "请核对笔记用途、处理结果和词表许可，再重新选择或读取。",
+        );
+      if (res.status === 503)
+        throw new RequestError("暂时无法核实建议来源，请检查主库和本机存储。");
+    }
+    const noteSelection =
+      /^\/api\/ime\/(notes|fields|allow-field|materials|candidates)$/u.test(
+        path,
+      );
+    if (noteSelection) {
+      if (res.status === 403 || res.status === 410)
+        throw new Rejected("笔记阅读或词条用途已失效，请核对后重新列出笔记。");
+      if (res.status === 503)
+        throw new RequestError(
+          "暂时无法核实笔记，请检查主库和本机存储后重新列出笔记。",
+        );
+    }
     if (path === "/api/ime/prepare" || path === "/api/ime/preview") {
       if (res.status === 403 || res.status === 410)
         throw new Rejected(
@@ -266,6 +300,12 @@ export async function request(
             "请核对导出目录、已有文件和待核对任务，暂勿复制或重发。",
           );
       }
+      if (
+        (noteSelection || reviewing) &&
+        record(detail) &&
+        (detail.error === "scanning" || detail.error === "backup_busy")
+      )
+        throw new NoteBusy("正在检查目录或备份，请稍后重试。");
       if (record(detail) && detail.error === "backup_busy")
         throw new Rejected("正在备份，请稍后再试。可在任务页查看进度。");
       if (
@@ -293,6 +333,12 @@ export async function request(
       if (record(detail) && detail.error === "capacity")
         throw new Rejected(
           "本机授权记录已达容量上限，仍可查看和撤销原有许可。",
+        );
+      if (reviewing)
+        throw new Rejected("审阅决定、来源或版本已变化，请重新核对本批。");
+      if (noteSelection)
+        throw new Rejected(
+          "笔记、位置或许可已变化，或其他检查仍在进行。请稍后重新列出笔记。",
         );
       if (
         path.startsWith("/api/ime/") &&

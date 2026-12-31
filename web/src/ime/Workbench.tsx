@@ -6,6 +6,10 @@ import { usePermissions } from "../usePermissions.ts";
 import type { Permissions } from "../permissions.ts";
 import { Comparison } from "./Comparison.tsx";
 import { ExportPane } from "./ExportPane.tsx";
+import { NotePicker } from "./NotePicker.tsx";
+import type { DraftActions } from "./review.ts";
+import type { Entry } from "./rows.ts";
+import { useSourceCheck } from "./useSourceCheck.ts";
 import { Editor } from "./Editor.tsx";
 import { Tables } from "./Tables.tsx";
 import {
@@ -85,6 +89,8 @@ export function Workbench({ token, expire, onDirty }: Props) {
     source: null,
     rebuild: false,
   });
+  // 所有入口共用同一批编辑行，尚未保存的候选也只能在这里出现一次。
+  const [rows, setRows] = useState<Entry[]>([]);
   const [exporting, setExporting] = useState(false);
   const [generation, setGeneration] = useState(0);
   const [editingBusy, setEditingBusy] = useState(false);
@@ -102,6 +108,7 @@ export function Workbench({ token, expire, onDirty }: Props) {
     },
     [onDirty],
   );
+  const focusRow = useRef<((line: number) => void) | null>(null);
   const title = useRef<HTMLHeadingElement>(null);
   const result = useRef<HTMLElement>(null);
   const original = edit?.source ?? null;
@@ -116,12 +123,36 @@ export function Workbench({ token, expire, onDirty }: Props) {
     !view &&
     !exporting &&
     (!original || readable(status, original));
+  const displayed = visible && working ? original : view;
+  const tickets =
+    visible && working
+      ? rows.flatMap((r) =>
+          r.origin && r.origin.reference.length > 32
+            ? [r.origin.reference]
+            : [],
+        )
+      : [];
+  // 首次授权阅读前，清单尚未标明有无建议。重查后与回执不符时整版都不能显示。
+  const listed = list?.versions.find((v) => v.version === displayed?.version);
+  const inconsistent = !!(
+    displayed &&
+    list &&
+    (!listed ||
+      listed.read !== displayed.read ||
+      !!listed.linked !== displayed.rows.some((r) => r.origin))
+  );
+  const sourceCheck = useSourceCheck(token, status, expire, {
+    versions: displayed && listed?.linked && !inconsistent ? [displayed] : [],
+    tickets,
+  });
+  const verified = !inconsistent && sourceCheck.verified;
   useEffect(() => {
     title.current?.focus();
   }, []);
   useEffect(() => {
     if (!status) return;
     if (original && !readable(status, original)) {
+      setRows([]);
       setEdit(null);
       markDirty(false);
       setNotice("原版阅读许可已失效，已撤下相关草稿。重新授权后请重新打开。");
@@ -131,7 +162,50 @@ export function Workbench({ token, expire, onDirty }: Props) {
       setNotice("此版阅读许可已失效，旧内容已撤下。");
     }
   }, [status, original, view, markDirty]);
-  const viewing = list && view?.read;
+  function matches(row: Entry, id: string, item: number) {
+    const ref = row.origin;
+    return (
+      !!ref && ref.reference.length > 32 && ref.id === id && ref.item === item
+    );
+  }
+  function withdraw(remove: (row: Entry) => boolean) {
+    setRows((current) => {
+      const next = current.filter((row) => !remove(row));
+      // 仅撤回刚加入的建议时，恢复原数组以免误报尚有编辑。
+      return original &&
+        original.rows.length === next.length &&
+        next.every((r, i) => r === original.rows[i])
+        ? original.rows
+        : next;
+    });
+  }
+  const draft: DraftActions | null =
+    working && !edit?.rebuild
+      ? {
+          locked:
+            !visible || !verified || !current || editingBusy || action.pending,
+          full: rows.length >= 1000,
+          has: (id, item) => rows.some((row) => matches(row, id, item)),
+          add(row) {
+            const ref = row.origin;
+            if (!ref) return;
+            setRows((current) =>
+              current.length >= 1000 ||
+              current.some((r) => matches(r, ref.id, ref.item))
+                ? current
+                : [...current, row],
+            );
+          },
+          locate(id, item) {
+            const index = rows.findIndex((r) => matches(r, id, item));
+            if (index >= 0) focusRow.current?.(index + 1);
+          },
+          withdraw(id, item) {
+            withdraw((r) => matches(r, id, item));
+          },
+        }
+      : null;
+  const viewing = verified && list && view?.read;
   useEffect(() => {
     if (viewing) result.current?.focus();
   }, [viewing]);
@@ -152,6 +226,7 @@ export function Workbench({ token, expire, onDirty }: Props) {
     markDirty(rebuild);
     // 即使重开同一版，也不能复用上次编辑状态。
     setGeneration((n) => n + 1);
+    setRows(source?.rows ?? []);
     setEdit({ source, base, rebuild });
     setView(null);
     setNotice("");
@@ -172,6 +247,7 @@ export function Workbench({ token, expire, onDirty }: Props) {
     )
       return;
     releaseDraft(() => {
+      setRows([]);
       setEdit(null);
       markDirty(false);
       setNotice("已取消重建，本页草稿已丢弃。若已提交保存，请核对版本清单。");
@@ -233,6 +309,7 @@ export function Workbench({ token, expire, onDirty }: Props) {
   }
   function saved(version: number) {
     intakes.current.clear();
+    setRows([]);
     setEdit(null);
     setView(null);
     setChoice(version);
@@ -272,7 +349,7 @@ export function Workbench({ token, expire, onDirty }: Props) {
           {dirty && <span className="tag">未保存 · 仅本页</span>}
         </div>
         <p>
-          手填个人词和快捷短语，核对雾凇全拼。知年不读取输入记录和输入法目录。
+          管理个人词和快捷短语，核对雾凇全拼。知年不读取输入记录和输入法目录。
         </p>
       </header>
       {notice && (
@@ -282,6 +359,15 @@ export function Workbench({ token, expire, onDirty }: Props) {
       )}
       {(permissions.error || error) && (
         <p role="alert">{permissions.error || error}</p>
+      )}
+      {!exporting && !view && (
+        <NotePicker
+          draft={draft}
+          token={token}
+          access={permissions}
+          list={list}
+          expire={expire}
+        />
       )}
       {exporting && (
         <ExportPane
@@ -407,7 +493,36 @@ export function Workbench({ token, expire, onDirty }: Props) {
           </details>
         </section>
       )}
-      {view && list && status && readable(status, view) && (
+      {(sourceCheck.denied || inconsistent) && (
+        <section className="panel ime-unavailable">
+          <p role="alert">
+            无法核实笔记来源或审阅决定，已经隐藏整版和有关草稿。请核对许可，或从可读旧版、空表重建。
+          </p>
+          <div className="row">
+            {inconsistent ? (
+              <p>版本与出处信息不一致，请重新打开该版。</p>
+            ) : (
+              <button onClick={sourceCheck.retry}>重新核实来源</button>
+            )}
+            {tickets.length > 0 && (
+              <button
+                disabled={action.pending || editingBusy}
+                onClick={() =>
+                  withdraw(
+                    (row) => !!row.origin && row.origin.reference.length > 32,
+                  )
+                }
+              >
+                撤回待保存的建议
+              </button>
+            )}
+          </div>
+          {tickets.length > 0 && (
+            <small>撤回将同时移除这些新建议的修改和副本，保留其他编辑。</small>
+          )}
+        </section>
+      )}
+      {view && list && status && verified && readable(status, view) && (
         <section ref={result} tabIndex={-1} className="panel ime-output">
           <p className="ime-origin">
             正在查看第 {view.version} 版 · 不改变当前编辑
@@ -418,6 +533,8 @@ export function Workbench({ token, expire, onDirty }: Props) {
       {edit && (
         <Editor
           key={generation}
+          rows={rows}
+          setRows={setRows}
           opening={action.pending}
           onBusy={setEditingBusy}
           original={original}
@@ -427,10 +544,12 @@ export function Workbench({ token, expire, onDirty }: Props) {
           onAbandon={abandon}
           permissions={permissions}
           currentVersion={current}
-          visible={visible && working}
+          visible={visible && working && verified}
           token={token}
           expire={expire}
           onDirty={markDirty}
+          focusRow={focusRow}
+          report={setNotice}
           onSaved={saved}
         />
       )}

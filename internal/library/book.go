@@ -34,7 +34,7 @@ func validBase(b local.Baseline) bool {
 
 // 空保护只允许出现在助手回执与文件连续相符、没有失联或身份疑点的记录上。
 func (b binding) valid() bool {
-	if !bindingID.MatchString(b.Key) || !validBase(b.Seen) || b.Stable != "" && !noteID.MatchString(b.Stable) ||
+	if !bindingID.MatchString(b.Key) || b.Continuity != "" && !bindingID.MatchString(b.Continuity) || !validBase(b.Seen) || b.Stable != "" && !noteID.MatchString(b.Stable) ||
 		!notePath(b.Path) || b.Previous != "" && !notePath(b.Previous) ||
 		b.Written != (local.Baseline{}) && !validBase(b.Written) {
 		return false

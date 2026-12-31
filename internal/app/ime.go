@@ -23,6 +23,10 @@ type IMEPreview struct {
 	Grant string `json:"grant"`
 	// Expires 为原接收许可过期时间，UTC。
 	Expires time.Time `json:"expires"`
+	// Changes 为对照当前可读编辑起点重算的选用项差异。
+	Changes *ime.Difference `json:"changes,omitzero"`
+	// Blocked 表示来自建议的行仍有未处理的重码，禁止借用手填保留选项。
+	Blocked bool `json:"blocked,omitzero"`
 	// Result 只包含本批诊断和按勾选生成的文本。
 	ime.Result
 }
@@ -36,6 +40,11 @@ type imeSelection struct {
 	until time.Time
 	// rows 仅在整批通过校验后保留，内容不与调用者共享。
 	rows []ime.Row
+	// origins 和 adopted 只在通过整表检查后保留，随原预览一起释放。
+	origins []imeOrigin
+	adopted []imeAdoption
+	// response 绑定原本要交付的诊断、两表及差异，不与调用方共享可变切片。
+	response string
 }
 
 // PrepareIME 核实起始修订和读权，记录本机用户对本批的接收决定。原键不重开已用窗口。
@@ -117,7 +126,7 @@ func (a *App) PreviewIME(ctx context.Context, grant string, source io.Reader) (I
 		return IMEPreview{}, err
 	}
 	stop := interruptRead(readCtx, source)
-	rows, err := readIMERows(source)
+	incoming, err := readIMERows(source)
 	stop()
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -132,35 +141,43 @@ func (a *App) PreviewIME(ctx context.Context, grant string, source io.Reader) (I
 	if err != nil {
 		return IMEPreview{}, err
 	}
+	defer b.proof.close()
 	d := a.imeDraft
 	original, err := a.editSource(ctx, b, d.prepare)
 	if err != nil {
 		return IMEPreview{}, err
 	}
+	rows, origins, err := a.draftRows(b, d.prepare, grant, original, incoming)
+	if err != nil {
+		return IMEPreview{}, err
+	}
 	version := b.revision() + 1
+	_, uses, err := a.traceRows(ctx, b, rows, origins, version)
+	if err != nil {
+		return IMEPreview{}, err
+	}
+	if a.imeDraft != d {
+		return IMEPreview{}, ErrConflict
+	}
 	view := IMEPreview{Grant: grant, Expires: until.UTC(), Version: version, Result: ime.Preview(version, rows)}
 	if len(view.Errors) == 0 {
-		// 页面给出的新增编号只在草稿内有效。只有获准起点中同类型的原行可以继承历史编号。
-		known := make(map[string]string, len(original))
-		for _, row := range original {
-			known[row.ID] = row.Kind
+		view.Blocked = suggestionConflict(rows, origins, view.Result)
+		if original.Version != 0 {
+			changes := ime.Diff(original.Rows, rows)
+			view.Changes = &changes
 		}
-		for i, row := range rows {
-			if known[row.ID] != "" {
-				if known[row.ID] != row.Kind {
-					return IMEPreview{}, ErrInvalid
-				}
-			} else {
-				rows[i].ID = checksum([]byte(grant + "\x00" + row.ID))[:32]
-			}
-		}
-		d.rows, d.until = rows, until
+		d.rows, d.origins, d.adopted, d.until = rows, origins, uses, until
 	}
+	raw, err := json.Marshal(view)
+	if err != nil {
+		return IMEPreview{}, ErrInvalid
+	}
+	d.response = checksum(raw)
 	return view, nil
 }
 
 // 在线路边界区分缺项、null 和明确排除。未知字段、重名键、无效 UTF-8 和尾随数据均拒绝。
-func readIMERows(source io.Reader) ([]ime.Row, error) {
+func readIMERows(source io.Reader) ([]imeDraftRow, error) {
 	raw, err := io.ReadAll(io.LimitReader(source, MaxIMEBytes+1))
 	if len(raw) > MaxIMEBytes {
 		return nil, ErrUploadLimit
@@ -190,6 +207,8 @@ func readIMERows(source io.Reader) ([]ime.Row, error) {
 		Rows []struct {
 			// ID 为草稿中的稳定行号。
 			ID *string `json:"id"`
+			// Origin 只有建议及其副本携带。行号不能代替出处校验。
+			Origin string `json:"origin,omitzero"`
 			// Kind 由用户选择的表决定。
 			Kind *string `json:"kind"`
 			// Text 不裁剪，保留空串以便定位到行。
@@ -203,12 +222,12 @@ func readIMERows(source io.Reader) ([]ime.Row, error) {
 	if json.Unmarshal(raw, &body, json.RejectUnknownMembers(true)) != nil || body.Rows == nil {
 		return nil, ErrInvalid
 	}
-	rows := make([]ime.Row, len(body.Rows))
+	rows := make([]imeDraftRow, len(body.Rows))
 	for i, r := range body.Rows {
 		if r.ID == nil || r.Kind == nil || r.Text == nil || r.Code == nil || r.Selected == nil {
 			return nil, ErrInvalid
 		}
-		rows[i] = ime.Row{ID: *r.ID, Kind: *r.Kind, Text: *r.Text, Code: *r.Code, Selected: *r.Selected}
+		rows[i] = imeDraftRow{origin: r.Origin, Row: ime.Row{ID: *r.ID, Kind: *r.Kind, Text: *r.Text, Code: *r.Code, Selected: *r.Selected}}
 	}
 	return rows, nil
 }

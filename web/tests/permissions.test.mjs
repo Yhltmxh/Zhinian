@@ -188,3 +188,24 @@ test("整库阅读单独标明目录类型，不能代替原文权限或上传�
     }
   }
 });
+
+test("词条结果分开确认保存和阅读，只认本地挑词与隔离模拟两类", () => {
+  for (const [collection, label] of [
+    ["local", "本地挑词"],
+    ["sample", "模拟建议"],
+  ]) {
+    for (const action of ["read", "store"]) {
+      const g = { ...grant, source: "ime-result", collection, action };
+      assert.deepEqual(permissions({ head, grants: [g] }).grants, [g]);
+      assert.equal(sourceLabel(g), label + " · 处理结果");
+      for (const bad of [
+        { action: "collect", count: 0 },
+        { action: "export" },
+        { collection: "real" },
+        { count: 2 },
+        { imeVersion: 2 },
+      ])
+        assert.throws(() => permissions({ head, grants: [{ ...g, ...bad }] }));
+    }
+  }
+});

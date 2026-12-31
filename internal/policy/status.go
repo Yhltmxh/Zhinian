@@ -43,12 +43,21 @@ type Status struct {
 	categories map[string]string
 	// 历史保存号和命令摘要只供词表目录核账，含后来撤销的保存。
 	imeStores map[string]string
+	// 最近的结果存储决定。已撤销的键对应空值，曾保存过不等于允许继续写。
+	resultStores map[string]string
 	// 包含已撤销的阅读决定，只校验曾获准的版本不能从清单消失。
 	imeLatestRead uint64
 	// 所有词表导出决定只供应用复核，不在工作台列出路径、来源记录或命令。
 	imeExports []IMEApproval
 	// 仅由本次选样已核实的历史派生，不能跨修订保留。
 	projectBlocks map[string]string
+}
+
+// ResultStore 返回最近的结果保存许可和是否曾决定保存。空许可不得写入后续决定。
+// 已保存结果须另验阅读许可，历史决定也不能证明文件已落稳。
+func (s Status) ResultStore(mode, record string) (string, bool) {
+	grant, had := s.resultStores[mode+record]
+	return grant, had
 }
 
 // RecordedIME 供核实历史保存依据，不能代替读取、保存或导出许可。
@@ -77,7 +86,7 @@ func (p *Policy) Status() (Status, error) {
 
 // 当前修订内重建有效决定。单次备份由签收任务展示和撤销，不列作可继续使用的权限。
 func (p *Policy) status(d decisions) Status {
-	result := Status{Head: p.head(d), reads: make(map[string]string), categories: make(map[string]string), imeStores: make(map[string]string)}
+	result := Status{Head: p.head(d), reads: make(map[string]string), categories: make(map[string]string), imeStores: make(map[string]string), resultStores: make(map[string]string)}
 	revoked := map[string]bool{}
 	seen := map[string]bool{}
 	now := p.now()
@@ -114,6 +123,18 @@ func (p *Policy) status(d decisions) Status {
 		}
 		if c.Source == "ime" && c.Action == Store {
 			result.imeStores[id] = e.Hash
+		}
+		if c.Source == "ime-result" && c.Action == Store {
+			key := c.Collection + c.Records[0]
+			if _, seen := result.resultStores[key]; !seen {
+				if revoked[id] {
+					result.resultStores[key] = ""
+				} else {
+					result.resultStores[key] = id
+				}
+			} else {
+				continue
+			}
 		}
 		count := len(c.Records)
 		if c.Action == Read {
@@ -195,7 +216,7 @@ func (p *Policy) AcquireStore(ctx context.Context, grant string, c LocalCommand)
 		return nil, err
 	}
 	// 词表保存可能依赖已读版本。本次决定之后修订再变化，须重新核对来源与选择。
-	if c.Source == "ime" && uint64(len(d.Entries)) != c.ExpectedRevision+1 {
+	if (c.Source == "ime" || c.Source == "ime-result") && uint64(len(d.Entries)) != c.ExpectedRevision+1 {
 		p.mu.Unlock()
 		return nil, ErrDenied
 	}

@@ -28,19 +28,24 @@ func launch(ctx context.Context, args []string, out io.Writer, browse func(strin
 	sources := flags.String("sources", "", "已有资料库")
 	backup := flags.String("backup", "", "已有的库外备份目录")
 	imeExport := flags.String("ime-export", "", "已有的独立词表导出目录，须为本机绝对路径")
+	demo := flags.Bool("ime-demo", false, "在独立合成目录启用词表模拟建议")
 	manual := flags.Bool("no-browser", false, "只显示本机地址")
 	if err := flags.Parse(args); err != nil || flags.NArg() != 0 {
 		return os.ErrInvalid
 	}
 	chosen, empty := false, false
 	flags.Visit(func(f *flag.Flag) {
-		if f.Name != "no-browser" && f.Value.String() == "" {
+		if f.Name != "no-browser" && f.Name != "ime-demo" && f.Value.String() == "" {
 			empty = true
 		}
 		if f.Name == "data" {
 			chosen = true
 		}
 	})
+	// 模拟回答只用于用户明确指定的三处隔离目录，绝不回落到日用数据根。
+	if *demo && (!chosen || *vault == "" || *imeExport == "" || *backup != "" || *sources != "") {
+		return os.ErrInvalid
+	}
 	if empty {
 		return os.ErrInvalid
 	}
@@ -78,7 +83,7 @@ func launch(ctx context.Context, args []string, out io.Writer, browse func(strin
 	if err != nil {
 		return err
 	}
-	return run(ctx, l, out, data, browse, 5*time.Second)
+	return run(ctx, l, out, data, browse, 5*time.Second, *demo)
 }
 
 // notify 只连接已校验的本机地址。端口可能已经重用，拒绝代理与重定向，

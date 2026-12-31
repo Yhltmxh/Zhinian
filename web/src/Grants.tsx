@@ -87,7 +87,10 @@ export function Grants({ token, status, expire, refresh }: GrantsProps) {
                   <div>
                     <strong>
                       {purpose[g.action]} · {sourceLabel(g)}
-                      {g.count && g.source !== "markdown" && g.source !== "ime"
+                      {g.count &&
+                      g.source !== "markdown" &&
+                      g.source !== "ime" &&
+                      g.source !== "ime-result"
                         ? " · " + g.count + " 条"
                         : ""}
                     </strong>
@@ -123,9 +126,15 @@ export function Grants({ token, status, expire, refresh }: GrantsProps) {
                     <p tabIndex={-1} ref={panel}>
                       {g.source === "markdown"
                         ? "依赖此许可的扫描将停止，相关清单与原文会隐藏。磁盘文件和单独授权的归档阅读不受影响。"
-                        : g.source === "ime"
-                          ? imeImpact[g.action]
-                          : impact[g.action]}
+                        : g.source === "ime-result"
+                          ? g.action === "read"
+                            ? "将隐藏这批建议、依赖它的版本和差异，相关版本将无法导出。"
+                            : "本批不能再记录审阅决定或新采用。已保存的结果仍须单独授权阅读。"
+                          : g.source === "ime-note"
+                            ? "本项词条用途将失效。相关选材、建议及版本会隐藏，无法继续导出。笔记原件和已保存的文件仍保留。"
+                            : g.source === "ime"
+                              ? imeImpact[g.action]
+                              : impact[g.action]}
                       未完成的备份可能因撤权而停止。
                       {g.action !== "export" &&
                         status.grants.some(

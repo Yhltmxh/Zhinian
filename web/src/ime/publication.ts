@@ -7,7 +7,7 @@ import {
   type Permissions,
 } from "../permissions.ts";
 import { exportJob } from "./exports.ts";
-import { difference } from "./compare.ts";
+import { difference } from "./rows.ts";
 import { parseTables, type Entry } from "./preview.ts";
 import {
   readable,

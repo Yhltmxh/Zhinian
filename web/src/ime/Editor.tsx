@@ -1,14 +1,29 @@
 /** 本页按全表编辑与预览，搜索和选择不改变行号。 */
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  type Ref,
+  useImperativeHandle,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { useAction } from "../action.ts";
 import { requestKey, feedback } from "../api.ts";
 import type { usePermissions } from "../usePermissions.ts";
 import { saveVersion, type Opened } from "./versions.ts";
+import { Difference } from "./Comparison.tsx";
+import { derivedID } from "./review.ts";
+import { useSourceCheck } from "./useSourceCheck.ts";
 import { Tables } from "./Tables.tsx";
 import { explain, previewBatch, type Entry, type Problem } from "./preview.ts";
 
 /** 同一编辑起点在组件的整个生命周期内不变。 */
 interface Props {
+  /** 只公开跳转行的动作，不把编辑器状态交给选材面板。 */ focusRow: Ref<
+    (line: number) => void
+  >;
+  /** 当前两表的全部行，含排除行。 */ rows: Entry[];
+  /** 保持与候选审阅共用同一份草稿。 */ setRows: (rows: Entry[]) => void;
   /** 切换版本时暂缓录入，避免迟到响应覆盖新编辑。 */ opening: boolean;
   /** 正在预览或保存时禁用历史选择。 */ onBusy: (busy: boolean) => void;
   /** 当前权限和跨页失效检查。 */ permissions: ReturnType<
@@ -21,6 +36,9 @@ interface Props {
   /** 已获准的原版，首次手填或明确选空表时为空。 */ original: Opened | null;
   /** 只在未被新版超越时允许继续保存。 */ currentVersion: boolean;
   /** 查看旧版或临时失联时保留内存，移除正文节点。 */ visible: boolean;
+  /** 保存结果不明时即使草稿已受限，也要能核对历史。 */ report: (
+    notice: string,
+  ) => void;
   /** 保存回执到达后清空本次编辑。 */ onSaved: (version: number) => void;
   /** 本次短会话，不落浏览器存储。 */ token: string;
   /** 失去配对时卸载全部私有视图。 */ expire: () => void;
@@ -49,8 +67,22 @@ const labels = {
 };
 const filterNames = ["全部", "已选用", "已排除", "有错误"];
 
-/** 手填草稿只在组件中持有。失联或改权撤下预览，允许继续修改自己的输入。 */
+// 新建议及其副本至少选用一行才构成采用。已落版的行可以全部排除。
+function unselected(rows: Entry[]) {
+  const pending = new Map<string, boolean>();
+  for (const { origin, selected } of rows) {
+    if (!origin || origin.reference.length === 32) continue;
+    const key = origin.id + "-" + origin.item;
+    pending.set(key, selected || pending.get(key) === true);
+  }
+  return Array.from(pending.values()).some((v) => !v);
+}
+
+/** 手填草稿只在本页持有。失联或改权撤下预览，允许继续修改自己的输入。 */
 export function Editor({
+  focusRow,
+  rows,
+  setRows,
   token,
   expire,
   onDirty,
@@ -65,6 +97,7 @@ export function Editor({
   onBusy,
   visible,
   onSaved,
+  report,
 }: Props) {
   const { status, changed, watch } = permissions;
   const action = useAction(expire);
@@ -74,7 +107,7 @@ export function Editor({
     onBusy(action.pending);
     return () => onBusy(false);
   }, [action.pending, onBusy]);
-  const [rows, setRows] = useState<Entry[]>(original?.rows ?? []);
+  const incomplete = unselected(rows);
   const [kind, setKind] = useState<Entry["kind"]>("word");
   const [panes, setPanes] = useState({ word: pane, phrase: pane });
   const { draft, filter, search } = panes[kind];
@@ -86,9 +119,35 @@ export function Editor({
     }));
   }
   const [notice, setNotice] = useState("");
-  const [result, setResult] = useState<Awaited<
-    ReturnType<typeof previewBatch>
-  > | null>(null);
+  const [result, setResult] = useState<
+    | (Awaited<ReturnType<typeof previewBatch>> & {
+        /** 暂缓、拒绝等决定不一定推进策略修订，跨页失效也要撤下旧确认。 */ valid: ReturnType<
+          typeof watch
+        >;
+        /** 只允许在同一批未经改动的行上确认。 */ rows: Entry[];
+      })
+    | null
+  >(null);
+  const prior = useRef(rows);
+  useEffect(() => {
+    const previous = prior.current;
+    prior.current = rows;
+    const last = rows.at(-1);
+    if (rows.length > previous.length && last?.origin) {
+      // 新加入或复制的建议要在对应表中看得见，不改变尚未添加的手填内容。
+      const target = last.kind;
+      setKind(target);
+      setPanes((p) => ({
+        ...p,
+        [target]: { ...p[target], search: "", filter: "全部" },
+      }));
+    }
+    if (result && result.rows !== rows) {
+      setResult(null);
+      setKeep(false);
+      setNotice("");
+    }
+  }, [rows, result]);
   const typing = !!(draft.text || draft.code);
   const hasInput = Object.values(panes).some(
     ({ draft }) => draft.text || draft.code,
@@ -97,13 +156,24 @@ export function Editor({
     rebuild ||
     hasInput ||
     (original ? rows !== original.rows : rows.length > 0);
-  const preview =
+  const proposed = rows.some((r) => r.origin && r.origin.reference.length > 32);
+  const checked =
     result &&
+    result.rows === rows &&
     status?.head.identity === result.head.identity &&
     status.head.revision === result.head.revision &&
-    status.grants.some((g) => g.id === result.view.grant)
+    status.grants.some((g) => g.id === result.view.grant) &&
+    (!proposed || result.valid(status, result.view.grant))
       ? result.view
       : null;
+  // 草稿中的单项仍可用，不代表本批采用序号未变。收起选材后也要按原接收号重核。
+  const reviewCheck = useSourceCheck(token, status, expire, {
+    preview:
+      visible && proposed && checked && !checked.errors.length
+        ? checked.grant
+        : "",
+  });
+  const preview = reviewCheck.verified ? checked : null;
   const first = useRef<HTMLTextAreaElement>(null);
   const output = useRef<HTMLElement>(null);
   useEffect(() => {
@@ -146,6 +216,11 @@ export function Editor({
       requestAnimationFrame(() => document.getElementById(id)?.focus());
     },
     [rows],
+  );
+  useImperativeHandle(
+    focusRow,
+    () => (line) => focusProblem({ line, field: "text" }),
+    [focusProblem],
   );
   useEffect(() => {
     if (!visible || !preview) return;
@@ -195,7 +270,7 @@ export function Editor({
     edit(rows.map((r, i) => (indices.has(i + 1) ? { ...r, selected } : r)));
   }
   function inspect() {
-    if (!status || hasInput || !currentVersion) return;
+    if (!status || hasInput || incomplete || !currentVersion) return;
     setKeep(false);
     setNotice("");
     setResult(null);
@@ -207,7 +282,7 @@ export function Editor({
           status,
           rows,
           current,
-          signal,
+          AbortSignal.any([signal, AbortSignal.timeout(12000)]),
           original
             ? {
                 base,
@@ -218,10 +293,11 @@ export function Editor({
               ? { base, rebuildEmpty: true }
               : { base },
           rebuild ? remember : undefined,
+          original?.rows,
         ),
       (value) => {
-        setResult(value);
         changed();
+        setResult({ ...value, rows, valid: watch() });
       },
       (err) => {
         setNotice(feedback(err));
@@ -238,6 +314,7 @@ export function Editor({
     if (
       !status ||
       !preview ||
+      preview.blocked ||
       !currentVersion ||
       action.pending ||
       !watch()(status, preview.grant)
@@ -245,7 +322,15 @@ export function Editor({
       return;
     setSaving(true);
     action.submit(
-      (signal) => saveVersion(token, status, preview, keep, rebuild, signal),
+      (signal) =>
+        saveVersion(
+          token,
+          status,
+          preview,
+          keep,
+          rebuild,
+          AbortSignal.any([signal, AbortSignal.timeout(12000)]),
+        ),
       (version) => {
         setSaving(false);
         onSaved(version);
@@ -253,7 +338,7 @@ export function Editor({
       (err) => {
         setSaving(false);
         setResult(null);
-        setNotice(feedback(err) + " 请先核对版本清单，未自动重试。");
+        report(feedback(err) + " 请先核对版本清单，未自动重试。");
         changed();
       },
     );
@@ -450,13 +535,47 @@ export function Editor({
                       aria-invalid={issue?.field === "code"}
                       aria-describedby={issue ? prefix + "issue" : undefined}
                     />
-                    <button
-                      className="quiet"
-                      aria-label={"移除" + label}
-                      onClick={() => edit(rows.filter((r) => r !== entry))}
-                    >
-                      移除
-                    </button>
+                    {entry.origin && entry.id.length === 32 ? (
+                      <small>可排除</small>
+                    ) : (
+                      <button
+                        className="quiet"
+                        aria-label={"移除" + label}
+                        onClick={() => edit(rows.filter((r) => r !== entry))}
+                      >
+                        移除
+                      </button>
+                    )}
+                    {entry.origin && (
+                      <div className="ime-trace row">
+                        <small>
+                          {entry.origin.mode === "sample"
+                            ? "模拟建议"
+                            : "本地挑词"}{" "}
+                          · 出处 <bdi>{entry.origin.source}</bdi> · 原文{" "}
+                          <bdi>{entry.origin.text}</bdi> ·{" "}
+                          {entry.origin.code || "原建议缺码"}
+                        </small>
+                        <button
+                          className="quiet"
+                          disabled={rows.length >= 1000}
+                          aria-label={"复制" + label}
+                          onClick={() => {
+                            if (entry.origin)
+                              edit([
+                                ...rows,
+                                {
+                                  ...entry,
+                                  selected: true,
+                                  id: derivedID(entry.origin.reference),
+                                },
+                              ]);
+                          }}
+                        >
+                          复制并保留出处
+                        </button>
+                      </div>
+                    )}
                     {issue && (
                       <p role="alert" id={prefix + "issue"}>
                         {label} · {explain(issue)}
@@ -480,6 +599,7 @@ export function Editor({
               !currentVersion ||
               (!rows.length && !original && !rebuild) ||
               hasInput ||
+              incomplete ||
               action.pending
             }
             onClick={inspect}
@@ -487,12 +607,22 @@ export function Editor({
             {action.pending ? "正在核对…" : "允许临时接收并预览"}
           </button>
           <p>
-            {hasInput
-              ? "请先添加两表中正在填写的内容，或清空对应的输入框。"
-              : "本次将两表全部行交给本机后台校验，含排除项。预览不会保存词条。"}
+            {incomplete
+              ? "每条新建议至少选用一行。暂不采用时，请撤回本项或移除尚未保存的行。"
+              : hasInput
+                ? "请先添加两表中正在填写的内容，或清空对应的输入框。"
+                : "本次将两表全部行交给本机后台校验，含排除项。预览不会保存词条。"}
           </p>
         </div>
         {notice && <p role="alert">{notice}</p>}
+        {proposed &&
+          result &&
+          result.rows === rows &&
+          (!checked || reviewCheck.denied) && (
+            <p role="alert">
+              原保存确认已失效或无法核实。草稿仍在，请重新预览。
+            </p>
+          )}
         {preview?.errors[0] && (
           <button
             className="quiet"
@@ -506,27 +636,42 @@ export function Editor({
       </fieldset>
       {preview && !preview.errors.length && currentVersion && (
         <section className="panel ime-output" ref={output} tabIndex={-1}>
+          {preview.changes && (
+            <>
+              <h2>相对第 {original?.version} 版的选用项</h2>
+              <Difference changes={preview.changes} />
+            </>
+          )}
           <Tables
             value={preview}
             rows={rows}
             locate={(line) => focusProblem({ line, field: "code" })}
           />
           <div className="ime-save">
-            {needsKeep && (
-              <label className="ime-choice">
-                <input
-                  type="checkbox"
-                  checked={keep}
-                  onChange={(e) => setKeep(e.currentTarget.checked)}
-                  disabled={action.pending}
-                />
-                保留已核对的短码冲突
-              </label>
+            {preview.blocked ? (
+              <p role="alert">建议行与现有编码冲突，请先换码或排除冲突项。</p>
+            ) : (
+              needsKeep && (
+                <label className="ime-choice">
+                  <input
+                    type="checkbox"
+                    checked={keep}
+                    onChange={(e) => setKeep(e.currentTarget.checked)}
+                    disabled={action.pending}
+                  />
+                  保留已核对的短码冲突
+                </label>
+              )
             )}
             <div className="stats">
               <button
                 className="primary"
-                disabled={action.pending || opening || (!!needsKeep && !keep)}
+                disabled={
+                  action.pending ||
+                  opening ||
+                  preview.blocked ||
+                  (!!needsKeep && !keep)
+                }
                 onClick={save}
               >
                 {saving
