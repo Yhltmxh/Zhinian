@@ -147,3 +147,18 @@ test("任务只读轮询的修订冲突提示正在核对，不引导重复确�
     /进度已更新.*自动核对/u,
   );
 });
+
+test("笔记预览超出上下文时提示减少选材或调整输出上限", async (t) => {
+  t.mock.method(globalThis, "fetch", async () =>
+    Response.json({ error: "chat_length" }, { status: 413 }),
+  );
+  await assert.rejects(
+    request(
+      "/api/ime/model-preview",
+      "synthetic",
+      {},
+      AbortSignal.timeout(1000),
+    ),
+    /选材.+输出上限/u,
+  );
+});

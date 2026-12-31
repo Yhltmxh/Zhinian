@@ -161,6 +161,30 @@ test("三种用途按同一时点核账，不能漏项、重复或混入任务�
     overall: total,
   };
   assert.equal(chatJobs(valued).overall.total.known, "40");
+  // 旧离线演示允许相同的服务商名称。缺省模式必须沿用原回答和原用量。
+  const legacy = {
+    ...recipient,
+    profile: { ...profile, provider: "DeepSeek" },
+  };
+  const view = {
+    session,
+    head,
+    revision: 1,
+    usage: intent,
+    turns: [
+      {
+        step: "chat.ask",
+        job: id,
+        task: row.task,
+        recipient: legacy,
+        question: "问题",
+        answer: "原回答",
+        history: [],
+      },
+    ],
+  };
+  assert.equal(conversation(view, id).turns[0].answer, "原回答");
+  assert.throws(() => conversation(view, id, "isolated"));
   const other = "b".repeat(64);
   const doubled = {
     ...total,

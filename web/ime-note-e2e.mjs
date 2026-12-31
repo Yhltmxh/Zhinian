@@ -34,9 +34,11 @@ async function instance(
   run,
   simulation = false,
   blank = false,
+  restartDemo,
+  existingData,
 ) {
   const dir = await mkdtemp(join(tmpdir(), "知年选材-"));
-  const data = join(dir, "data"),
+  const data = existingData ?? join(dir, "data"),
     vault = join(dir, "合成主库"),
     target = join(dir, "合成导出"),
     profile = join(dir, "用户区");
@@ -174,6 +176,26 @@ async function instance(
       );
     }
     assert.ok(!bad);
+    if (restartDemo) {
+      stage = "演示模式重开当前设置";
+      await context.close();
+      child.kill("SIGINT");
+      const timer = setTimeout(() => child.kill("SIGKILL"), 8000);
+      try {
+        await done;
+      } finally {
+        clearTimeout(timer);
+      }
+      await instance(
+        browser,
+        executable,
+        restartDemo,
+        true,
+        false,
+        undefined,
+        data,
+      );
+    }
     return result;
   } catch (e) {
     const line = /ime-note-e2e\.mjs:(\d+):/u.exec(e.stack ?? "")?.[1];
@@ -2275,6 +2297,19 @@ export async function checkLocalDeepSeek(browser, executable) {
     },
     false,
     true,
+    async ({ page, step, posts }) => {
+      step("已保存 DeepSeek 后切回演示并明确选择示例");
+      await link(page, "设置").click();
+      const s = page.getByRole("region", { name: "模型 API 设置" });
+      await s.getByText(/deepseek-v4-pro/u).waitFor();
+      await button(s, "编辑模型设置").click();
+      await button(s, "填入离线示例").click();
+      await button(s, "保存模型设置").click();
+      await s.getByText(/已保存模型设置，修订 2/u).waitFor();
+      await s.getByText(/demo-general/u).waitFor();
+      assert.equal(posts.filter((p) => p === "/api/settings/models").length, 1);
+      assert.ok(!posts.includes("/api/settings/credentials"));
+    },
   );
 }
 

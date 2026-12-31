@@ -324,3 +324,27 @@ test("只承认 DeepSeek 独立对象模板，普通预览不能暗含已批准�
   ])
     await assert.rejects(read(patch));
 });
+
+test("旧版同名离线配置可以重配，不能据此新建 DeepSeek 许可", async () => {
+  const { modelQuery, recipient } = await import("../src/models/options.ts");
+  for (const old of [
+    { ...profile, provider: "DeepSeek" },
+    { ...profile, endpoint: "https://old.test/other" },
+    { ...profile, endpoint: "https://test.INVALID/other" },
+    { ...profile, endpoint: "https://service.999/other" },
+  ]) {
+    const value = { revision: 3, profiles: { global: old, dictionary: null } };
+    assert.deepEqual(modelQuery.parse(value), { revision: 3, profiles: null });
+    assert.throws(() => settings(value));
+    assert.throws(() =>
+      modelQuery.parse({
+        ...value,
+        profiles: { ...value.profiles, global: { ...old, secret: "无效" } },
+      }),
+    );
+    const target = { profile: old, revision: 3, override: false };
+    assert.deepEqual(recipient(target, false, ""), target);
+    assert.throws(() => recipient(target, false, "isolated"));
+    assert.throws(() => recipient(target, false, "local"));
+  }
+});

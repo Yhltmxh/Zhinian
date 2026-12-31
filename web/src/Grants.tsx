@@ -3,7 +3,12 @@ import { useRef, useState } from "react";
 import { useDecision } from "./LocalDecisions.tsx";
 import type { useAction } from "./action.ts";
 import { request, feedback } from "./api.ts";
-import { receipt, sourceLabel, type Permissions } from "./permissions.ts";
+import {
+  receipt,
+  sourceLabel,
+  type Grant,
+  type Permissions,
+} from "./permissions.ts";
 
 /** 设置与归档按同一策略修订同步清单。切换修订时父组件卸载旧的确认表单。 */
 interface GrantsProps {
@@ -25,6 +30,9 @@ const purpose = {
   simulate: "模拟批准",
   offline: "离线派发",
 };
+function grantName(g: Grant) {
+  return g.source === "model-response" ? "暂存回答" : purpose[g.action];
+}
 const exportImpact = "撤销会阻止尚未发布的这次导出。已发布的文件仍会保留。";
 const impact = {
   offline:
@@ -75,7 +83,7 @@ export function Grants({ token, status, action, refresh }: GrantsProps) {
         refresh(
           selected.action === "simulate"
             ? "已撤销模拟批准。"
-            : "已撤销" + purpose[selected.action] + "许可。",
+            : "已撤销" + grantName(selected) + "许可。",
         ),
       (err) => refresh(feedback(err) + " 请核对最新许可清单。"),
     );
@@ -100,7 +108,7 @@ export function Grants({ token, status, action, refresh }: GrantsProps) {
                 <div className="row spread">
                   <div>
                     <strong>
-                      {purpose[g.action]} · {sourceLabel(g)}
+                      {grantName(g)} · {sourceLabel(g)}
                       {g.count &&
                       g.source !== "markdown" &&
                       g.source !== "ime" &&
@@ -126,6 +134,15 @@ export function Grants({ token, status, action, refresh }: GrantsProps) {
                           到期。
                         </small>
                       )}
+                    {g.source === "model-response" && g.expires && (
+                      <small>
+                        只处理本次离线回答。重启后仍可在原期限内续验，不能重发。到期时间{" "}
+                        {new Date(g.expires * 1000).toLocaleString("zh-CN", {
+                          hour12: false,
+                        })}
+                        。
+                      </small>
+                    )}
                     {g.source === "markdown" && (
                       <small>
                         还包括附件名称和以后新增的文件。请对照归档页的许可编号。
@@ -140,9 +157,7 @@ export function Grants({ token, status, action, refresh }: GrantsProps) {
                   </div>
                   <button
                     className="stop"
-                    aria-label={
-                      "撤销" + purpose[g.action] + " #" + g.id.slice(-8)
-                    }
+                    aria-label={"撤销" + grantName(g) + " #" + g.id.slice(-8)}
                     disabled={action.pending || !!selected}
                     onClick={(e) => {
                       trigger.current = e.currentTarget;
@@ -156,28 +171,30 @@ export function Grants({ token, status, action, refresh }: GrantsProps) {
                 {g.id === confirm && (
                   <div className="confirm-revoke">
                     <p tabIndex={-1} ref={panel}>
-                      {g.source === "chat"
-                        ? g.action === "read"
-                          ? "将隐藏这段会话及其上文，不能继续提问。"
-                          : g.action === "store"
-                            ? "不能继续保存问答。仍获准的原有消息可以查看。"
-                            : "这次输入不能再用于预览和发送。"
-                        : g.source === "chat-model"
-                          ? (g.collection === "dictionary.intent"
-                              ? "未派发的意图理解"
-                              : "未派发的问答") +
-                            "将停止，接管后尽力停止，已保存的内容保留。"
-                          : g.source === "markdown"
-                            ? "依赖此许可的扫描将停止，相关清单与原文会隐藏。磁盘文件和单独授权的归档阅读不受影响。"
-                            : g.source === "ime-result"
-                              ? g.action === "read"
-                                ? "将隐藏这批建议、依赖它的版本和差异，相关版本将无法导出。"
-                                : "本批不能再记录审阅决定或新采用。已保存的结果仍须单独授权阅读。"
-                              : g.source === "ime-note"
-                                ? "本项词条用途将失效。相关选材、建议及版本会隐藏，无法继续导出。笔记原件和已保存的文件仍保留。"
-                                : g.source === "ime"
-                                  ? imeImpact[g.action]
-                                  : impact[g.action]}
+                      {g.source === "model-response"
+                        ? "将停止尚未接管的请求，清理未保存的暂存回答。已正式保存的内容保留。"
+                        : g.source === "chat"
+                          ? g.action === "read"
+                            ? "将隐藏这段会话及其上文，不能继续提问。"
+                            : g.action === "store"
+                              ? "不能继续保存问答。仍获准的原有消息可以查看。"
+                              : "这次输入不能再用于预览和发送。"
+                          : g.source === "chat-model"
+                            ? (g.collection === "dictionary.intent"
+                                ? "未派发的意图理解"
+                                : "未派发的问答") +
+                              "将停止，接管后尽力停止，已保存的内容保留。"
+                            : g.source === "markdown"
+                              ? "依赖此许可的扫描将停止，相关清单与原文会隐藏。磁盘文件和单独授权的归档阅读不受影响。"
+                              : g.source === "ime-result"
+                                ? g.action === "read"
+                                  ? "将隐藏这批建议、依赖它的版本和差异，相关版本将无法导出。"
+                                  : "本批不能再记录审阅决定或新采用。已保存的结果仍须单独授权阅读。"
+                                : g.source === "ime-note"
+                                  ? "本项词条用途将失效。相关选材、建议及版本会隐藏，无法继续导出。笔记原件和已保存的文件仍保留。"
+                                  : g.source === "ime"
+                                    ? imeImpact[g.action]
+                                    : impact[g.action]}
                       未完成的备份可能因撤权而停止。
                       {g.action !== "export" &&
                         status.grants.some(

@@ -202,7 +202,7 @@ export function ModelJobs({ token, expire, editor }: Props) {
     <section className="panel model-jobs" aria-label="离线词条任务">
       <div className="row spread">
         <h2>离线词条任务</h2>
-        <span className="tag">本机模拟 · 固定回答</span>
+        <span className="tag">离线验证 · 合成回答</span>
       </div>
       <p>
         仅统计模拟 Token，未连接模型服务。

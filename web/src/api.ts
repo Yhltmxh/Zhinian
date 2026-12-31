@@ -271,7 +271,9 @@ export async function request(
       );
     if (path.startsWith("/api/chat/")) {
       if (res.status === 413)
-        throw new Rejected("超出本轮容量。请缩短问题或减少勾选的上文。");
+        throw new Rejected(
+          "超出本轮容量。请缩短问题、减少勾选的上文或降低单次输出上限。",
+        );
       if (res.status === 400)
         throw new Rejected(
           "请核对本轮输入和模型设置。使用 DeepSeek 时须为对应账号录入合成凭据。",
@@ -328,6 +330,8 @@ export async function request(
       if (res.status === 503)
         throw new RequestError("暂时无法核对离线任务，请检查本机存储。");
     }
+    if (path === "/api/ime/model-preview" && res.status === 413)
+      throw new Rejected("请求超出本轮容量。请缩小选材或降低单次输出上限。");
     if (path === "/api/ime/model-preview" && res.status === 400)
       throw new Rejected("请先保存模型设置，再核对本批选材。");
     if (path === "/api/ime/model-approve") {

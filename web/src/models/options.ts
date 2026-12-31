@@ -74,8 +74,8 @@ export const deepSeek: Profile = {
   outputTokens: 2048,
 };
 
-/** 表单和返回值共用同一组字段限制，未知字段整组拒绝。 */
-export function profile(v: unknown): v is Profile {
+// 旧离线配置允许任意合法的服务商名称。名称本身不能改变旧会话的模式。
+function storedProfile(v: unknown): v is Profile {
   return (
     record(v) &&
     Object.keys(v).length === 7 &&
@@ -89,17 +89,30 @@ export function profile(v: unknown): v is Profile {
     count(v.contextTokens) &&
     v.outputTokens > 0 &&
     v.outputTokens < v.contextTokens &&
-    v.contextTokens <= 2 ** 24 &&
-    (v.provider !== "DeepSeek" ||
-      (v.endpoint === deepSeek.endpoint &&
+    v.contextTokens <= 2 ** 24
+  );
+}
+
+/** 新提交只接受固定 DeepSeek 选项或完整的离线示例。 */
+export function profile(v: unknown): v is Profile {
+  return (
+    storedProfile(v) &&
+    (v.provider !== "DeepSeek"
+      ? /^https:\/\/[^/:]+\.invalid(?::\d+)?(?:\/|$)/u.test(v.endpoint) &&
+        !/^(?:sk-|zhinian-offline-)/iu.test(v.name)
+      : v.endpoint === deepSeek.endpoint &&
         (v.name === deepSeek.name || v.name === "deepseek-v4-pro") &&
         v.contextTokens <= 1000000 &&
-        v.outputTokens <= 384000))
+        v.outputTokens <= 384000)
   );
 }
 
 /** 设置必须是明确的初始状态或完整的一组有效选项。 */
 export function settings(value: unknown): Settings {
+  return parseSettings(value, false);
+}
+
+function parseSettings(value: unknown, stored: boolean): Settings {
   if (
     !record(value) ||
     Object.keys(value).length !== 2 ||
@@ -112,15 +125,20 @@ export function settings(value: unknown): Settings {
     !revision ||
     !record(profiles) ||
     Object.keys(profiles).length !== 2 ||
-    !profile(profiles.global) ||
-    !(
-      profiles.dictionary === null ||
-      (profile(profiles.dictionary) &&
-        (profiles.dictionary.provider === "DeepSeek") ===
-          (profiles.global.provider === "DeepSeek"))
-    )
+    !storedProfile(profiles.global) ||
+    (profiles.dictionary !== null && !storedProfile(profiles.dictionary))
   )
     return invalid();
+  if (
+    !profile(profiles.global) ||
+    (profiles.dictionary !== null &&
+      (!profile(profiles.dictionary) ||
+        (profiles.dictionary.provider === "DeepSeek") !==
+          (profiles.global.provider === "DeepSeek")))
+  ) {
+    // 不再支持的新提交格式仍允许显式重配。只保留原修订，避免把旧字段用作当前许可。
+    return stored ? { revision, profiles: null } : invalid();
+  }
   return {
     revision,
     profiles: { global: profiles.global, dictionary: profiles.dictionary },
@@ -161,7 +179,7 @@ export const modelQuery = {
   channel: "zhinian-models",
   interval: 3000,
   timeout: "核对模型设置超时，请刷新。",
-  parse: settings,
+  parse: (value: unknown) => parseSettings(value, true),
 };
 
 /** 按启动模式核对完整接收方。历史核对不要求原凭据仍在，预览另查当前版本。 */
@@ -172,7 +190,8 @@ export function recipient(v: unknown, dictionary: boolean, mode: Mode) {
     !v.revision ||
     typeof v.override !== "boolean" ||
     (!dictionary && v.override) ||
-    !profile(v.profile)
+    !storedProfile(v.profile) ||
+    (!!mode && !profile(v.profile))
   )
     return invalid();
   const base = {
@@ -181,8 +200,7 @@ export function recipient(v: unknown, dictionary: boolean, mode: Mode) {
     override: v.override,
   };
   if (!mode) {
-    if (Object.keys(v).length !== 3 || v.profile.provider === "DeepSeek")
-      return invalid();
+    if (Object.keys(v).length !== 3) return invalid();
     return base;
   }
   if (

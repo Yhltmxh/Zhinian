@@ -265,3 +265,35 @@ test("本机会话和问答派发的决定独立展示，不能借用笔记批�
   ])
     assert.throws(() => permissions({ head, grants: [g] }));
 });
+
+test("三种离线用途的暂存许可只准同一条回应，不能充作派发、保存结果或阅读", () => {
+  const at = Math.floor(Date.parse(grant.time) / 1000);
+  const read = (x) => permissions({ head, grants: [x] }).grants[0];
+  for (const collection of [
+    "chat.ask",
+    "dictionary.intent",
+    "dictionary.suggest",
+  ]) {
+    const stage = {
+      ...grant,
+      source: "model-response",
+      action: "store",
+      collection,
+      count: 1,
+      expires: at + 900,
+    };
+    assert.deepEqual(read(stage), stage);
+    assert.match(sourceLabel(stage), /暂存/u);
+    for (const patch of [
+      { expires: undefined },
+      { expires: at },
+      { expires: at + 901 },
+      { action: "offline" },
+      { action: "read" },
+      { collection: "other" },
+      { count: 2 },
+      { reply: "原文" },
+    ])
+      assert.throws(() => read({ ...stage, ...patch }));
+  }
+});

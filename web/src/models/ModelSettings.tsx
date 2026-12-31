@@ -1,4 +1,4 @@
-/** 本机设置只接受非敏感服务身份和选项。合成凭据只在后台生成。 */
+/** 页面只提交选项和凭据操作。普通实例在 Windows 录入，隔离测试由后台生成合成凭据。 */
 import { useRef, useState } from "react";
 import { feedback, Rejected, request, requestKey } from "../api.ts";
 import { useAction } from "../action.ts";
@@ -193,7 +193,7 @@ function Editor({ mode, initial, pending, stale, save, close }: EditorProps) {
             改用 DeepSeek
           </button>
         )}
-        {mode !== "isolated" && !initial.profiles && (
+        {mode !== "isolated" && (!compatible || deep) && (
           <button
             type="button"
             onClick={() => {
@@ -369,12 +369,21 @@ export function ModelSettings({ token, expire, verified }: Props) {
                 </strong>{" "}
                 · {active.provider} / {active.name} · 修订 {view.data.revision}
               </>
+            ) : view.data.revision ? (
+              "已有旧版离线设置。请编辑并重新选择本轮支持的配置。"
             ) : valid.mode ? (
               "尚未设置。选择 DeepSeek 并填写账号别名，保存后可录入合成凭据。"
             ) : (
               "尚未设置。编辑时可填入离线示例。"
             )}
           </p>
+          {saved &&
+            (!valid.mode
+              ? saved.global.provider === "DeepSeek"
+              : valid.mode === "isolated" &&
+                saved.global.provider !== "DeepSeek") && (
+              <p>此配置不适用于当前模式。请编辑并重新选择设置。</p>
+            )}
           <div className="row">
             <button
               disabled={action.pending}

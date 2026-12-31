@@ -23,7 +23,7 @@ const source = {
   timeout: "核对问答和用量超时。",
 };
 
-/** 本机模拟进度与三种用途的合计。单一任务仅在自己的一组中列明细。 */
+/** 固定演示和本机 HTTPS 验证的进度与三种用途合计。单一任务仅在自己的一组中列明细。 */
 export function ChatTasks({
   token,
   expire,

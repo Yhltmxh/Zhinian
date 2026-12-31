@@ -25,6 +25,7 @@ export interface Grant {
     | "ime-result"
     | "ime-model"
     | "chat"
+    | "model-response"
     | "chat-model";
   /** 限定同源内的集合。 */
   collection: string;
@@ -32,7 +33,7 @@ export interface Grant {
   count: number;
   /** 保存和读取按词表版本授权，导出标记本次输出版本。 */
   imeVersion?: number;
-  /** 演示批准与离线派发设截止时刻，以 Unix 秒计。 */
+  /** 演示批准、离线派发与单次暂存设截止时刻，以 Unix 秒计。 */
   expires?: number;
   /** 当初确认的时刻。 */
   time: string;
@@ -89,6 +90,15 @@ export function sourceScope(source: unknown, collection: unknown) {
 export function sourceLabel(
   value: Pick<Grant, "source" | "collection" | "imeVersion">,
 ) {
+  if (value.source === "model-response") {
+    const step =
+      value.collection === "chat.ask"
+        ? "普通问答"
+        : value.collection === "dictionary.intent"
+          ? "词典意图理解"
+          : "词条建议";
+    return step + " · 本机暂存";
+  }
   if (value.source === "chat") return "离线会话";
   if (value.source === "chat-model")
     return value.collection === "dictionary.intent"
@@ -136,11 +146,21 @@ function grant(v: unknown): Grant {
     (action === "collect") !== (v.count === 0)
   )
     return invalid();
-  if (action === "simulate" || action === "offline") {
+  if (
+    source === "model-response" ||
+    action === "simulate" ||
+    action === "offline"
+  ) {
     const at = Math.floor(Date.parse(time) / 1000);
     if (
       Object.keys(v).length !== 7 ||
       !(
+        (source === "model-response" &&
+          action === "store" &&
+          v.count === 1 &&
+          (collection === "chat.ask" ||
+            collection === "dictionary.intent" ||
+            collection === "dictionary.suggest")) ||
         (source === "ime-model" && collection === "dictionary") ||
         (source === "chat-model" &&
           (collection === "chat.ask" || collection === "dictionary.intent") &&
