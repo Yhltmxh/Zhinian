@@ -7,6 +7,7 @@ import (
 	"strconv"
 
 	"github.com/Yhltmxh/Zhinian/internal/distill"
+	"github.com/Yhltmxh/Zhinian/internal/library"
 	"github.com/Yhltmxh/Zhinian/internal/model"
 	"github.com/Yhltmxh/Zhinian/internal/policy"
 )
@@ -76,9 +77,17 @@ func (a *App) deliverModel(ctx context.Context, v ModelPreview) error {
 	})
 }
 
-// 先在应用锁外固定一篇笔记，取锁后只按当前授权和设置构造请求。
-// 释放句柄前完成核对，回调不能等待用户或执行传输。
-func (a *App) withModelPlan(ctx context.Context, q IMEMaterials, apply func(ModelPreview, policy.WordPlan) error) error {
+// 只供同一操作持有原件期间构造当前预览，或在选项无法核实时查回旧回执。
+type modelInput struct {
+	selection IMEMaterials
+	fields    []library.WordField
+	status    policy.Status
+	proof     policy.NoteProof
+}
+
+// 先在应用锁外固定一篇笔记，取锁后分别核对目录和用途。
+// 释放句柄前完成处理，回调不能等待用户或执行传输。
+func (a *App) withModelInput(ctx context.Context, q IMEMaterials, apply func(modelInput) error) error {
 	if len(q.Fields) == 0 || len(q.Fields) > 65 {
 		return ErrInvalid
 	}
@@ -107,23 +116,38 @@ func (a *App) withModelPlan(ctx context.Context, q IMEMaterials, apply func(Mode
 	if err != nil {
 		return permissionError(err)
 	}
-	recipient, err := a.simulation.Resolve(a.data)
-	if err != nil {
-		return modelError(err)
-	}
-	v := ModelPreview{Head: status.Head, Simulation: true, Recipient: recipient, Template: distill.WordTemplate(), selection: q}
-	for i, f := range fields {
-		v.Fields = append(v.Fields, policy.Fragment{Ref: "s" + strconv.Itoa(i+1), Field: f.Kind, Text: f.Text})
-	}
-	plan, err := proof.Bind(v.Fields, v.Template, recipient.Fingerprint())
-	if err != nil {
-		return permissionError(err)
-	}
-	v.Scope = plan.Digest()
-	v.Recorded = status.RecordedSimulation(v.Scope)
-	v.head, v.scope = v.Head, v.Scope
 	if err := a.checkFields(ctx, s, status.Head, fields, true); err != nil {
 		return err
 	}
-	return apply(v, plan)
+	return apply(modelInput{selection: q, fields: fields, proof: proof, status: status})
+}
+
+func (a *App) withModelPlan(ctx context.Context, q IMEMaterials, apply func(ModelPreview, policy.WordPlan) error) error {
+	return a.withModelInput(ctx, q, func(in modelInput) error {
+		v, plan, err := a.modelPlan(in)
+		if err != nil {
+			return err
+		}
+		return apply(v, plan)
+	})
+}
+
+// 只有预览、交付和新决定依赖当下设置。原回执的接收方只能取自当时的决定。
+func (a *App) modelPlan(in modelInput) (ModelPreview, policy.WordPlan, error) {
+	recipient, err := a.simulation.Resolve(a.data)
+	if err != nil {
+		return ModelPreview{}, policy.WordPlan{}, modelError(err)
+	}
+	v := ModelPreview{Head: in.status.Head, Simulation: true, Recipient: recipient, Template: distill.WordTemplate(), selection: in.selection}
+	for i, f := range in.fields {
+		v.Fields = append(v.Fields, policy.Fragment{Ref: "s" + strconv.Itoa(i+1), Field: f.Kind, Text: f.Text})
+	}
+	plan, err := in.proof.Bind(v.Fields, v.Template, recipient.Fingerprint())
+	if err != nil {
+		return ModelPreview{}, policy.WordPlan{}, permissionError(err)
+	}
+	v.Scope = plan.Digest()
+	v.Recorded = in.status.RecordedSimulation(v.Scope)
+	v.head, v.scope = v.Head, v.Scope
+	return v, plan, nil
 }

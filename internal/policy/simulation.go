@@ -84,7 +84,7 @@ func (p *Policy) observeSimulation(now time.Time) bool {
 
 // 只允许在策略锁内调用。时间、授权、原件和模板须同时有效。
 func (p *Policy) checkPreview(status Status, plan WordPlan, ticket PreviewSeal, now time.Time) error {
-	if !p.observeSimulation(now) || ticket.Expires <= now.Unix() || ticket.Expires > now.Unix()+previewSeconds ||
+	if !status.simulationTime || !p.observeSimulation(now) || ticket.Expires <= now.Unix() || ticket.Expires > now.Unix()+previewSeconds ||
 		!hmac.Equal([]byte(ticket.Seal), []byte(p.sealPreview(status.Head, plan.Digest(), ticket.Expires))) {
 		return ErrConflict
 	}
@@ -130,6 +130,12 @@ func (p *Policy) PreviewWords(ctx context.Context, h Head, plan WordPlan, previo
 		return ticket, "", nil
 	}
 	return ticket, g.ID, nil
+}
+
+// WordReceipt 只按原命令和当前原件查账。缺少模板和接收方的依据不能创建新决定。
+func (p *Policy) WordReceipt(ctx context.Context, c LocalCommand, n NoteProof, scope string, ticket PreviewSeal) (Receipt, error) {
+	r, _, err := p.ApproveWords(ctx, c, WordPlan{note: n}, scope, ticket)
+	return r, err
 }
 
 // ApproveWords 只按原预览和重新取得的依据保存模拟决定。先核对同键回执，

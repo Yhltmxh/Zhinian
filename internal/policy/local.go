@@ -488,6 +488,10 @@ func (p *Policy) decide(ctx context.Context, c LocalCommand, simulation *simulat
 		}
 		return Receipt{ID: id, Revision: uint64(i) + 1, Current: rev, Revoked: d.revoked(id)}, false, nil
 	}
+	// 只有原件依据时仅可查账。未命中旧键不能继续签发。
+	if simulation != nil && simulation.plan.template == "" {
+		return Receipt{}, false, ErrConflict
+	}
 	if rev != c.ExpectedRevision || c.ExpectedIdentity != p.head(d).Identity {
 		return Receipt{}, false, ErrConflict
 	}

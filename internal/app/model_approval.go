@@ -28,9 +28,22 @@ func (a *App) ApproveModel(ctx context.Context, c ModelApproval) (policy.Receipt
 		return policy.Receipt{}, ErrInvalid
 	}
 	var receipt policy.Receipt
-	err := a.withModelPlan(ctx, c.Selection, func(_ ModelPreview, plan policy.WordPlan) error {
-		// 策略先查原键，在同一把锁内对新决定验原修订与原预览，不在此处补填最新值。
-		r, _, err := a.policy.ApproveWords(ctx, c.command(policy.Simulate), plan, c.Scope, c.Ticket)
+	err := a.withModelInput(ctx, c.Selection, func(in modelInput) error {
+		// 修订已推进时只可能查回原决定，即使当前配置损坏也不能用默认项替代。
+		cmd := c.command(policy.Simulate)
+		if c.head() != in.status.Head {
+			r, err := a.policy.WordReceipt(ctx, cmd, in.proof, c.Scope, c.Ticket)
+			if err != nil {
+				return permissionError(err)
+			}
+			receipt = r
+			return nil
+		}
+		_, plan, err := a.modelPlan(in)
+		if err != nil {
+			return err
+		}
+		r, _, err := a.policy.ApproveWords(ctx, cmd, plan, c.Scope, c.Ticket)
 		if err != nil {
 			return permissionError(err)
 		}

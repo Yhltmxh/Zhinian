@@ -363,3 +363,29 @@ func TestSimulationObservedTime(t *testing.T) {
 		})
 	}
 }
+
+func TestWordApprovalDuringClockRecovery(t *testing.T) {
+	p, plan, c := simulationFixture(t)
+	ctx := t.Context()
+	now := time.Unix(time.Now().Unix()+1, 800000000)
+	p.now = func() time.Time { return now }
+	ticket := issuePreview(t, p, plan, "")
+	once, _, err := p.ApproveWords(ctx, c, plan, plan.Digest(), ticket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again := issuePreview(t, p, plan, once.ID)
+	c.RequestKey, c.ExpectedRevision = strings.Repeat("5", 32), once.Current
+	calls := 0
+	p.now = func() time.Time {
+		calls++
+		if calls == 1 {
+			return now.Add(-600 * time.Millisecond)
+		}
+		return now
+	}
+	if _, fresh, err := p.ApproveWords(ctx, c, plan, plan.Digest(), again); err == nil || fresh {
+		t.Fatal("回拨复原间隙对已批准的同一范围再次签收")
+	}
+	issuePreview(t, p, plan, once.ID)
+}

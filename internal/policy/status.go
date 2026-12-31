@@ -51,6 +51,8 @@ type Status struct {
 	imeLatestRead uint64
 	// 模拟记录只供重新固定原件并核对当前选项后辨认。不会授予传输能力。
 	simulated map[string]Grant
+	// 本次列举已观察到时钟回拨时，必须重建清单，不能在同次决定中假定时间已经恢复。
+	simulationTime bool
 	// 所有词表导出决定只供应用复核，不在工作台列出路径、来源记录或命令。
 	imeExports []IMEApproval
 	// 仅由本次选样已核实的历史派生，不能跨修订保留。
@@ -94,7 +96,7 @@ func (p *Policy) status(d decisions) Status {
 	revoked := map[string]bool{}
 	seen := map[string]bool{}
 	now := p.now()
-	simulationTime := p.observeSimulation(now)
+	result.simulationTime = p.observeSimulation(now)
 	for _, e := range slices.Backward(d.Entries) {
 		c := e.Command
 		if c.Action == Classify {
@@ -131,7 +133,7 @@ func (p *Policy) status(d decisions) Status {
 			}
 			// 退出后台即结束模拟。新进程不掌握旧签名依据，历史编号不进可用许可清单。
 			result.simulated[key] = Grant{ID: id}
-			if !simulationTime || now.Before(e.Time) || now.Unix() >= c.Simulation.Expires {
+			if !result.simulationTime || now.Before(e.Time) || now.Unix() >= c.Simulation.Expires {
 				continue
 			}
 			previous := Head{Identity: c.ExpectedIdentity, Revision: c.ExpectedRevision}

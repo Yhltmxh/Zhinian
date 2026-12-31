@@ -318,3 +318,26 @@ func TestApprovalReceiptAfterSettingsChange(t *testing.T) {
 		t.Fatal("已无材料用途仍提供回执")
 	}
 }
+
+func TestApprovalReceiptWhenSettingsUnavailable(t *testing.T) {
+	f, q, v := setupModelPreview(t)
+	a, ctx := f.a, t.Context()
+	c := modelDecision(t, a, q, v)
+	once, err := a.ApproveModel(ctx, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.data.SaveSnapshot("settings", "models", 1, []byte(`{"schema":2}`)); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := a.ApproveModel(ctx, c); err != nil || got != once {
+		t.Fatal("配置损坏时应能按原键查回", err)
+	}
+	c.Decision = imeDecision(t, a)
+	if _, err := a.ApproveModel(ctx, c); !errors.Is(err, ErrStorage) {
+		t.Fatal("设置不可靠仍接受新批准", err)
+	}
+	if got, err := a.PreviewModel(ctx, q); !errors.Is(err, ErrStorage) || len(got.Fields) != 0 {
+		t.Fatal("设置损坏仍得到原文", err)
+	}
+}
