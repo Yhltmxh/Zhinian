@@ -101,13 +101,19 @@ type attempt struct {
 	// Intent 在首次登记后不可变。
 	Intent intent `json:"intent"`
 	// State 记录送达事实，不能据用量反推。
-	State    string `json:"state"`
+	State string `json:"state"`
+	// Tokens 只留三个读数，缺失时与已知为零分别处理。
+	Tokens   *reading `json:"tokens,omitzero"`
 	revision uint64
 }
 
 func attemptID(job string) string { return hashBytes([]byte("offline-attempt-v1\x00" + job)) }
 
 func (a attempt) valid() bool {
+	u := a.usage()
+	if u.Input < -2 || u.Output < -2 || u.Total < -2 || u.consistent() != u || a.Tokens != nil && a.State != unknown {
+		return false
+	}
 	return a.Schema == 1 && a.Simulation && a.Intent.valid() && a.ID == attemptID(a.Intent.Job) &&
 		(a.State == prepared || a.State == sending || a.State == unknown || a.State == notSent)
 }

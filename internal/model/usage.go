@@ -1,0 +1,248 @@
+package model
+
+import (
+	"context"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
+	"math"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/Yhltmxh/Zhinian/internal/local"
+)
+
+// 只有这三个计数能写入尝试。-1 为未知，-2 为已有矛盾证据，不能被下一次重复投递覆盖。
+type reading struct {
+	// Input 包含服务已计入的缓存部分。
+	Input int64 `json:"input"`
+	// Output 包含服务已计入的推理部分。
+	Output int64 `json:"output"`
+	// Total 优先取服务总数，不据此倒推两项明细。
+	Total int64 `json:"total"`
+}
+
+func missingUsage() reading { return reading{-1, -1, -1} }
+
+type protocolUsage struct {
+	// Prompt 保留原始数字以区分未提供、明确零与非法类型。
+	Prompt jsontext.Value `json:"prompt_tokens"`
+	// Completion 同样不接受浮点数或字符串。
+	Completion jsontext.Value `json:"completion_tokens"`
+	// Total 仅在整个字段缺席时允许按本模拟协议相加。
+	Total jsontext.Value `json:"total_tokens"`
+}
+
+func tokenValue(v jsontext.Value) int64 {
+	if len(v) == 0 || v[0] < '0' || v[0] > '9' {
+		return -1
+	}
+	n, err := strconv.ParseInt(string(v), 10, 64)
+	if err != nil {
+		return -1
+	}
+	return n
+}
+
+// 仅在离线适配处传入 usage 子对象。明细、金额、未知扩展和原报文都不落盘。
+func usageOf(raw []byte) reading {
+	var u protocolUsage
+	if len(raw) > 8192 || json.Unmarshal(raw, &u) != nil {
+		return missingUsage()
+	}
+	r := reading{tokenValue(u.Prompt), tokenValue(u.Completion), tokenValue(u.Total)}
+	if len(u.Total) == 0 && r.Input >= 0 && r.Output >= 0 && r.Input <= math.MaxInt64-r.Output {
+		r.Total = r.Input + r.Output
+	}
+	return r.consistent()
+}
+
+func (r reading) consistent() reading {
+	if r.Total >= 0 {
+		// 只有本适配器承诺输入与输出可相加。相互矛盾时不能自行选择更像真的读数。
+		if r.Input >= 0 && r.Output >= 0 && r.Input != r.Total-r.Output {
+			return reading{-2, -2, -2}
+		}
+		if r.Input > r.Total {
+			r.Input, r.Total = -2, -2
+		}
+		if r.Output > r.Total && r.Total >= 0 {
+			r.Output, r.Total = -2, -2
+		}
+	}
+	return r
+}
+
+func mergeCount(old, next int64) int64 {
+	switch {
+	case old == -1:
+		return next
+	case next == -1 || old == next:
+		return old
+	default:
+		return -2
+	}
+}
+
+func (r reading) merge(other reading) reading {
+	return reading{mergeCount(r.Input, other.Input), mergeCount(r.Output, other.Output), mergeCount(r.Total, other.Total)}.consistent()
+}
+
+func (a attempt) usage() reading {
+	if a.Tokens == nil {
+		return missingUsage()
+	}
+	return *a.Tokens
+}
+
+// 来自同一次传输的迟到用量只能补原尝试。只改计数，不变更送达、业务结果或任务终态。
+func supplement(d *local.Data, c intent, usage []byte) error {
+	lock := d.CommitLock()
+	lock.Lock()
+	defer lock.Unlock()
+	a, err := readAttempt(d, attemptID(c.Job))
+	if err != nil {
+		return err
+	}
+	if !a.Intent.same(c) || a.State != unknown {
+		return ErrConflict
+	}
+	v := a.usage().merge(usageOf(usage))
+	if v == a.usage() {
+		return nil
+	}
+	a.Tokens = &v
+	_, err = writeAttempt(d, a)
+	return err
+}
+
+// Count 汇总同一个维度，区分未知、零、冲突和上溢。
+type Count struct {
+	// Known 是非负十进制字符串，避免跨页面传输丢精度。全未知或上溢时为空。
+	Known string `json:"known"`
+	// Missing 仅计已进入送达核对但此项未知的尝试。
+	Missing int `json:"missing"`
+	// Conflicts 是 Missing 中有矛盾证据的次数。
+	Conflicts int `json:"conflicts"`
+	// Overflow 为真时没有可展示的合计，保留分项。
+	Overflow bool `json:"overflow"`
+}
+
+func (c *Count) add(n int64) {
+	if n < 0 {
+		c.Missing++
+		if n == -2 {
+			c.Conflicts++
+		}
+		return
+	}
+	if c.Overflow {
+		return
+	}
+	old, _ := strconv.ParseInt(c.Known, 10, 64)
+	if old > math.MaxInt64-n {
+		c.Known = ""
+		c.Overflow = true
+		return
+	}
+	c.Known = strconv.FormatInt(old+n, 10)
+}
+
+// Totals 按唯一尝试计算，只是查询视图，不作为恢复或重发依据。
+type Totals struct {
+	// Count 是已接管或不能排除已接管的尝试数。
+	Count int `json:"count"`
+	// Uncertain 单列送达不明或仍在发送的次数。
+	Uncertain int `json:"uncertain"`
+	// Input 单独汇总已知输入。
+	Input Count `json:"input"`
+	// Output 单独汇总已知输出。
+	Output Count `json:"output"`
+	// Total 单独汇总已知总数，不跨不同尝试拼接明细。
+	Total Count `json:"total"`
+}
+
+func (t *Totals) add(a attempt) {
+	if a.State == prepared || a.State == notSent {
+		return
+	}
+	t.Count++
+	if a.State == unknown || a.State == sending {
+		t.Uncertain++
+	}
+	u := a.usage()
+	t.Input.add(u.Input)
+	t.Output.add(u.Output)
+	t.Total.add(u.Total)
+}
+
+// ModelUsage 以实际选中的模型名分组。不同任务各计各自的回执。
+type ModelUsage struct {
+	// Model 来自登记时的配置，不使用当前默认值。
+	Model string `json:"model"`
+	// Totals 仅含该模型。
+	Totals Totals `json:"totals"`
+}
+
+// TaskUsage 一次离线任务限一次尝试。未登记时不创建空回执。
+type TaskUsage struct {
+	// Job 仅用于本机定位原任务。
+	Job string `json:"job"`
+	// Attempt 用于核对同一送达事实。
+	Attempt string `json:"attempt"`
+	// State 描述传输证据，不能代替业务完成状态。
+	State string `json:"state"`
+	// ModelUsage 是单任务的读数，不应与模型汇总相加。
+	ModelUsage
+}
+
+// Report 只含本机离线记录。查询不会派发、恢复或写入任何任务。
+type Report struct {
+	// Simulation 当前必须为真。后续实际调用须单独汇总。
+	Simulation bool `json:"simulation"`
+	// All 每份尝试仅计一次。
+	All Totals `json:"all"`
+	// Tasks 逐个列出签收号和尝试号。
+	Tasks []TaskUsage `json:"tasks"`
+	// Models 按模型标识排序。
+	Models []ModelUsage `json:"models"`
+}
+
+// UsageReport 在同一提交锁内重读回执，不能核对任何一份时拒绝给出不完整的总计。
+func UsageReport(ctx context.Context, d *local.Data) (Report, error) {
+	lock := d.CommitLock()
+	lock.Lock()
+	defer lock.Unlock()
+	if err := ctx.Err(); err != nil {
+		return Report{}, err
+	}
+	ids, err := d.SnapshotIDs("attempts")
+	if err != nil {
+		return Report{}, ErrStorage
+	}
+	result := Report{Simulation: true}
+	groups := make(map[string]Totals)
+	for _, id := range ids {
+		if err := ctx.Err(); err != nil {
+			return Report{}, err
+		}
+		a, err := readAttempt(d, id)
+		if err != nil {
+			return Report{}, err
+		}
+		name := a.Intent.Model
+		t := TaskUsage{Job: a.Intent.Job, Attempt: a.ID, State: a.State}
+		t.Model = name
+		t.Totals.add(a)
+		result.Tasks = append(result.Tasks, t)
+		totals := groups[name]
+		totals.add(a)
+		groups[name] = totals
+		result.All.add(a)
+	}
+	for name, t := range groups {
+		result.Models = append(result.Models, ModelUsage{name, t})
+	}
+	slices.SortFunc(result.Models, func(a, b ModelUsage) int { return strings.Compare(a.Model, b.Model) })
+	return result, nil
+}

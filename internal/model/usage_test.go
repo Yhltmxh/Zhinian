@@ -1,0 +1,164 @@
+package model
+
+import (
+	"bytes"
+	"encoding/json/v2"
+	"errors"
+	"math"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/Yhltmxh/Zhinian/internal/local"
+)
+
+func TestUsageReceipts(t *testing.T) {
+	for _, v := range []struct {
+		s    string
+		want reading
+	}{
+		{`{"prompt_tokens":120,"completion_tokens":30,"prompt_tokens_details":{"cached_tokens":110},"cost":1}`, reading{120, 30, 150}},
+		{`{"total_tokens":40}`, reading{-1, -1, 40}},
+		{`{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}`, reading{0, 0, 0}},
+		{`{}`, reading{-1, -1, -1}},
+		{`null`, reading{-1, -1, -1}},
+		{`{"prompt_tokens":-1,"completion_tokens":"2","total_tokens":1.5}`, reading{-1, -1, -1}},
+		{`{"prompt_tokens":1,"completion_tokens":2,"total_tokens":null}`, reading{1, 2, -1}},
+		{`{"total_tokens":18446744073709551616}`, reading{-1, -1, -1}},
+		{`{"prompt_tokens":9223372036854775807,"completion_tokens":1}`, reading{math.MaxInt64, 1, -1}},
+		{`{"total_tokens":1,"total_tokens":2}`, reading{-1, -1, -1}},
+		{`{"prompt_tokens":120,"completion_tokens":30,"total_tokens":1}`, reading{-2, -2, -2}},
+		{`{"text":"total_tokens = 500","provider_price":33}`, reading{-1, -1, -1}},
+	} {
+		if got := usageOf([]byte(v.s)); got != v.want {
+			t.Errorf("读数 %v，预期 %v", got, v.want)
+		}
+	}
+}
+
+func pendingAttempt(t *testing.T, d *local.Data, c intent) attempt {
+	t.Helper()
+	a, fresh, err := prepare(t.Context(), d, c)
+	if err != nil || !fresh {
+		t.Fatal("未登记", err)
+	}
+	for _, state := range []string{sending, unknown} {
+		a.State = state
+		a, err = updateAttempt(d, a)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	return a
+}
+
+func TestUsageRecovery(t *testing.T) {
+	path := t.TempDir()
+	var first, second attempt
+	one := []byte(`{"prompt_tokens":120,"completion_tokens":30,"total_tokens":150,"cost":"NO-FEE-MARKER"}`)
+	withModelData(t, path, func(d *local.Data) {
+		c := firstIntent()
+		first = pendingAttempt(t, d, c)
+		var wg sync.WaitGroup
+		for range 4 {
+			wg.Go(func() {
+				if err := supplement(d, first.Intent, one); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+		wg.Wait()
+		s, err := d.ReadSnapshot("attempts", first.ID)
+		if err != nil || s.Revision != 4 || bytes.Contains(s.Body, []byte("NO-FEE-MARKER")) || bytes.Contains(s.Body, []byte("cost")) {
+			t.Fatal("重复统计或保存了金额", err)
+		}
+		c.Job = id("b")
+		c.Approval = "G" + id("c")
+		c.Evidence = []string{id("d")}
+		c.Result = id("e")
+		c.Model = "offline-two"
+		second = pendingAttempt(t, d, c)
+		c.Job = id("e")
+		c.Approval = "G" + id("f")
+		c.Evidence = []string{id("a")}
+		c.Result = id("9")
+		a, _, err := prepare(t.Context(), d, c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		a.State = notSent
+		if _, err := updateAttempt(d, a); err != nil {
+			t.Fatal(err)
+		}
+		if err := supplement(d, c, one); err != ErrConflict {
+			t.Fatal("给证实未发的尝试加用量", err)
+		}
+	})
+	withModelData(t, path, func(d *local.Data) {
+		report, err := UsageReport(t.Context(), d)
+		if err != nil || !report.Simulation || len(report.Tasks) != 3 || len(report.Models) != 2 || report.All.Count != 2 || report.All.Uncertain != 2 || report.All.Total.Known != "150" || report.All.Total.Missing != 1 || report.All.Input.Known != "120" || report.All.Output.Known != "30" {
+			t.Fatal("重启后总数错误", err)
+		}
+		late := []byte(`{"total_tokens":40}`)
+		bad := second.Intent
+		bad.Approval = first.Intent.Approval
+		if err := supplement(d, bad, late); err != ErrConflict {
+			t.Fatal("接受错误归属", err)
+		}
+		for range 2 {
+			if err := supplement(d, second.Intent, late); err != nil {
+				t.Fatal(err)
+			}
+		}
+		report, err = UsageReport(t.Context(), d)
+		if err != nil || report.All.Total.Known != "190" || report.All.Total.Missing != 0 || report.All.Input.Missing != 1 || report.All.Output.Missing != 1 || report.Models[1].Totals.Total.Known != "40" {
+			t.Fatal("迟到回执未分别核算", err)
+		}
+		raw, err := json.Marshal(report)
+		if err != nil || strings.Contains(string(raw), "NO-FEE-MARKER") {
+			t.Fatal("暴露平台字段")
+		}
+		for _, value := range []string{"41", "40"} {
+			if err := supplement(d, second.Intent, []byte(`{"total_tokens":`+value+"}")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		report, err = UsageReport(t.Context(), d)
+		if err != nil || report.All.Total.Known != "150" || report.All.Total.Conflicts != 1 || report.All.Total.Missing != 1 || report.Models[1].Totals.Total.Known != "" {
+			t.Fatal("冲突回执应持续待核对", err)
+		}
+		if _, _, err := prepare(t.Context(), d, second.Intent); err != nil {
+			t.Fatal(err)
+		}
+		if a, err := readAttempt(d, second.ID); err != nil || a.State != unknown {
+			t.Fatal("用量改变送达状态", err)
+		}
+	})
+}
+
+func TestUsageOverflowAndNoConsumption(t *testing.T) {
+	d := open(t, t.TempDir())
+	if u, err := UsageReport(t.Context(), d); err != nil || u.All.Count != 0 || u.All.Total.Known != "" {
+		t.Fatal("无记录时伪造了用量")
+	}
+	var c Count
+	c.add(math.MaxInt64)
+	c.add(1)
+	c.add(0)
+	if !c.Overflow || c.Known != "" {
+		t.Fatal("汇总上溢未标明")
+	}
+	c = Count{}
+	c.add(0)
+	c.add(-1)
+	if c.Known != "0" || c.Missing != 1 {
+		t.Fatal("零与未知未分开")
+	}
+	a := pendingAttempt(t, d, firstIntent())
+	if _, err := d.SaveSnapshot("attempts", a.ID, a.revision, []byte("{}")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := UsageReport(t.Context(), d); !errors.Is(err, ErrStorage) {
+		t.Fatal("漏报损坏项")
+	}
+}
