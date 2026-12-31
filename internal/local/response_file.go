@@ -115,7 +115,7 @@ func (d *Data) DiscardResponseWrites(id string) (err error) {
 
 func discardResponseFile(dir *os.Root, key, name, sum string) error {
 	fi, err := dir.Lstat(name)
-	if err != nil || !fi.Mode().IsRegular() || fi.Size() > SnapshotLimit+1024 {
+	if err != nil || !fi.Mode().IsRegular() {
 		return err
 	}
 	f, err := openListed(dir, name)
@@ -129,6 +129,10 @@ func discardResponseFile(dir *os.Root, key, name, sum string) error {
 	base := Baseline{Identity: id.id(), Digest: sum}
 	if name != responseName(key, base) {
 		return nil
+	}
+	// 超限也可能是原件遭到扩写。按身份排除外来文件后再报损坏，不读取超限正文。
+	if fi.Size() > SnapshotLimit+1024 {
+		return ErrDamaged
 	}
 	held, err := guardOutput(dir, name, fi.Size(), base, true)
 	if err != nil {

@@ -10,7 +10,7 @@ import (
 
 // 关闭后、发布前即使原名仍在，也不能把他人移动、编辑或增加别名的文件纳入尝试。
 func TestStagedResponseRequiresOriginalFile(t *testing.T) {
-	for _, change := range []string{"replace", "edit", "link"} {
+	for _, change := range []string{"replace", "edit", "link", "oversized", "foreign-oversized"} {
 		t.Run(change, func(t *testing.T) {
 			root := t.TempDir()
 			d := own(t, root)
@@ -40,10 +40,16 @@ func TestStagedResponseRequiresOriginalFile(t *testing.T) {
 					t.Fatal("未找到同步完成的原件", err)
 				}
 				switch change {
-				case "replace":
+				case "replace", "foreign-oversized":
+					if change == "foreign-oversized" {
+						want = append(want, make([]byte, SnapshotLimit+1025-len(want))...)
+					}
 					if err = os.Rename(path, filepath.Join(dir, "parked")); err == nil {
 						err = os.WriteFile(path, want, 0600)
 					}
+				case "oversized":
+					want = append(want, make([]byte, SnapshotLimit+1025-len(want))...)
+					err = os.WriteFile(path, want, 0600)
 				case "edit":
 					want = bytes.Replace(want, []byte("synthetic"), []byte("different"), 1)
 					err = os.WriteFile(path, want, 0600)
@@ -61,7 +67,7 @@ func TestStagedResponseRequiresOriginalFile(t *testing.T) {
 				t.Fatal("两代被外来改动破坏", err)
 			}
 			// 替换件不属本次写入。原件身份相同但内容或链接异常时须保留现场并报告。
-			if err := d.DiscardResponseWrites(id); (err == nil) != (change == "replace") {
+			if err := d.DiscardResponseWrites(id); (err == nil) != (change == "replace" || change == "foreign-oversized") {
 				t.Fatal("清理未区分外来文件和受损原件", err)
 			}
 			if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, want) {

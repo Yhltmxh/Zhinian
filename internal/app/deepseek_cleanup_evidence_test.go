@@ -10,6 +10,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/Yhltmxh/Zhinian/internal/local"
 	"github.com/Yhltmxh/Zhinian/internal/model"
 	"github.com/Yhltmxh/Zhinian/internal/policy"
 )
@@ -17,7 +18,7 @@ import (
 // 双槽之外的文件已遭编辑或新增硬链接。保留现场并报告清理受阻，仍按发送意图核账。
 func TestIsolatedSealedDamage(t *testing.T) {
 	for _, step := range []string{policy.Ask, policy.Understand, trialWordStep} {
-		for _, change := range []string{"edit", "link"} {
+		for _, change := range []string{"edit", "link", "oversized"} {
 			t.Run(step+"/"+change, func(t *testing.T) {
 				root := forceIsolatedStop(t, step, "sealed")
 				ctx, data := t.Context(), filepath.Join(root, "data")
@@ -50,6 +51,9 @@ func TestIsolatedSealedDamage(t *testing.T) {
 					err = os.Link(path, alias)
 				} else {
 					preserved = append(bytes.Clone(raw), ' ')
+					if change == "oversized" {
+						preserved = append(preserved, make([]byte, local.SnapshotLimit+1025-len(preserved))...)
+					}
 					err = os.WriteFile(path, preserved, 0600)
 				}
 				if err != nil {
