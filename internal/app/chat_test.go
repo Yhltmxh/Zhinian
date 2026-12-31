@@ -51,7 +51,7 @@ func TestChatRequiresExplicitAccessAndIsolatedMode(t *testing.T) {
 	a := chatDemo(t, t.TempDir())
 	id := setupChat(t, a)
 	panel, err := a.ListChats(ctx)
-	if err != nil || !panel.Simulation || len(panel.Sessions) != 1 || panel.Sessions[0].ID != id || panel.Sessions[0].Read == "" {
+	if err != nil || !panel.Simulation || len(panel.Sessions) != 1 || panel.Sessions[0].ID != id || panel.Sessions[0].Read == "" || panel.Sessions[0].Created.IsZero() {
 		t.Fatal("未列出可读会话", err)
 	}
 	if err = a.ConfirmDelivery(ctx, panel); err != nil {

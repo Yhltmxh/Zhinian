@@ -5,6 +5,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"slices"
+	"time"
 
 	"github.com/Yhltmxh/Zhinian/internal/chat"
 	"github.com/Yhltmxh/Zhinian/internal/model"
@@ -23,6 +24,8 @@ type ChatRead struct {
 type ChatSession struct {
 	// ID 在本机离线模式中稳定。
 	ID string `json:"id"`
+	// Created 用于按时间和编号区分无标题会话。
+	Created time.Time `json:"created"`
 	// Store 为空时不能追加消息。
 	Store string `json:"store"`
 	// Read 为空时不能查询消息。
@@ -122,7 +125,7 @@ func (a *App) listChats(ctx context.Context) (Chats, error) {
 }
 
 func chatSession(s policy.Status, id string) ChatSession {
-	return ChatSession{ID: id, Store: s.ChatStore(id), Read: s.ReadGrant("chat", "offline", id)}
+	return ChatSession{ID: id, Created: s.ChatCreated(id), Store: s.ChatStore(id), Read: s.ReadGrant("chat", "offline", id)}
 }
 
 // ChatEntry 由后台将本轮进度与有权打开的消息合并。只有 completed 可选为上文。

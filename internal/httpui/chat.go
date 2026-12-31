@@ -59,15 +59,40 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 		v, err := s.App.ChatTurns(ctx, q.Session)
 		s.sendReading(w, r, v, err)
 	case "/api/chat/preview":
-		var q app.ChatQuery
-		if !s.command(w, r, &q) {
+		session, grant, ok := chatBody(r)
+		if !ok {
+			fail(w, 400, "invalid")
 			return
 		}
-		v, err := s.App.PreviewChat(ctx, q)
-		s.sendReading(w, r, v, err)
+		parsed := true
+		v, err := s.App.ReceiveChatPreview(ctx, session, grant, func() (app.ChatQuery, error) {
+			var q app.ChatQuery
+			parsed = s.command(w, r, &q)
+			if !parsed {
+				return q, app.ErrInvalid
+			}
+			return q, nil
+		})
+		if parsed {
+			s.sendReading(w, r, v, err)
+		}
 	case "/api/chat/send":
+		session, grant, ok := chatBody(r)
+		seal := r.Header.Get("X-Zhinian-Preview")
+		if !ok || seal == "" || !single(r, "X-Zhinian-Preview", seal) {
+			fail(w, 400, "invalid")
+			return
+		}
+		if err := s.App.BeginChatBody(ctx, session, grant, seal); err != nil {
+			businessReply(w, 202, nil, err)
+			return
+		}
 		var c app.ChatSubmission
 		if !s.command(w, r, &c) {
+			return
+		}
+		if c.Session != session || c.Intake != grant || c.Ticket.Seal != seal {
+			fail(w, 403, "denied")
 			return
 		}
 		v, err := s.App.SubmitChat(ctx, c)
@@ -82,4 +107,10 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 	default:
 		fail(w, 404, "missing")
 	}
+}
+
+// 会话号和接收许可不能从尚未获准读取的正文中提取。
+func chatBody(r *http.Request) (string, string, bool) {
+	session, grant := r.Header.Get("X-Zhinian-Chat"), r.Header.Get("X-Zhinian-Upload")
+	return session, grant, session != "" && grant != "" && single(r, "X-Zhinian-Chat", session) && single(r, "X-Zhinian-Upload", grant)
 }

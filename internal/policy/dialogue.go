@@ -114,3 +114,38 @@ func MessagesFit(messages []Message, available int) bool {
 	}
 	return true
 }
+
+// BindChatSeal 记录已消费的接收窗口与预览的对应关系。只有确认时才可再次传回原句核对。
+func (p *Policy) BindChatSeal(grant, session string, h Head, seal string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	d, err := p.load()
+	if err != nil {
+		return err
+	}
+	w := p.collect[grant]
+	if !w.used || d.revoked(grant) || !p.now().Before(w.until) || w.chatSeal != "" || p.head(d) != h || !versionPattern.MatchString(seal) {
+		return ErrDenied
+	}
+	w.chatHead = h
+	w.chatSeal = sum([]byte(session + "\x00" + seal))
+	p.collect[grant] = w
+	return nil
+}
+
+// ReceiveChatConfirmation 在读取确认正文前核对一次。签收仍须重新核准用途、原句、上文和模型。
+func (p *Policy) ReceiveChatConfirmation(grant, session, seal string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	d, err := p.load()
+	if err != nil {
+		return err
+	}
+	w := p.collect[grant]
+	if !w.used || d.revoked(grant) || !p.now().Before(w.until) || !versionPattern.MatchString(seal) || w.chatHead != p.head(d) || w.chatSeal != sum([]byte(session+"\x00"+seal)) {
+		return ErrDenied
+	}
+	w.chatSeal = ""
+	p.collect[grant] = w
+	return nil
+}

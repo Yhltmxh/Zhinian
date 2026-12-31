@@ -215,18 +215,61 @@ func (a *App) chatRequest(ctx context.Context, q ChatQuery, s ChatSession, prior
 
 // PreviewChat 只在本机核对问题与可用的完整问答，未提交内容不进入历史。
 func (a *App) PreviewChat(ctx context.Context, q ChatQuery) (ChatPreview, error) {
+	return a.ReceiveChatPreview(ctx, q.Session, q.Intake, func() (ChatQuery, error) { return q, nil })
+}
+
+// BeginChatBody 在开始读取原句前消费许可。空预览号只准首次预览，非空仅供交回原句确认。
+// 不持锁等待客户端，交回后还要重建并比较整份预览。
+func (a *App) BeginChatBody(ctx context.Context, session, intake, seal string) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if err := a.canChat(); err != nil {
-		return ChatPreview{}, err
+		return err
 	}
-	release, err := a.policy.Acquire(ctx, policy.Access{Grant: q.Intake, Source: "chat", Collection: "offline", Action: policy.Collect, Record: q.Session})
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	s, err := a.policy.Status()
 	if err != nil {
-		return ChatPreview{}, permissionError(err)
+		return permissionError(err)
+	}
+	current := chatSession(s, session)
+	if current.Store == "" || current.Read == "" {
+		return ErrDenied
+	}
+	if seal != "" {
+		return permissionError(a.policy.ReceiveChatConfirmation(intake, session, seal))
+	}
+	release, err := a.policy.Acquire(ctx, policy.Access{Grant: intake, Source: "chat", Collection: "offline", Action: policy.Collect, Record: session})
+	if err != nil {
+		return permissionError(err)
 	}
 	release()
+	return nil
+}
+
+// ReceiveChatPreview 只在本机会话和接收许可均有效时调用 read，读取后复核身份，不缓存正文。
+func (a *App) ReceiveChatPreview(ctx context.Context, session, intake string, read func() (ChatQuery, error)) (ChatPreview, error) {
+	if err := a.BeginChatBody(ctx, session, intake, ""); err != nil {
+		return ChatPreview{}, err
+	}
+	q, err := read()
+	if err != nil {
+		return ChatPreview{}, err
+	}
+	if q.Session != session || q.Intake != intake {
+		return ChatPreview{}, ErrDenied
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	v, _, _, err := a.previewChat(ctx, q, nil)
-	return v, err
+	if err != nil {
+		return ChatPreview{}, err
+	}
+	if err = a.policy.BindChatSeal(intake, session, v.Head, v.Ticket.Seal); err != nil {
+		return ChatPreview{}, permissionError(err)
+	}
+	return v, nil
 }
 
 func (a *App) previewChat(ctx context.Context, q ChatQuery, ticket *policy.PreviewSeal) (v ChatPreview, req model.Request, plan policy.ModelPlan, err error) {

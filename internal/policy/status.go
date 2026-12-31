@@ -10,6 +10,10 @@ import (
 type intake struct {
 	until time.Time
 	used  bool
+	// chatSeal 只允许原会话在有效预览下交回一次确认，内存中不存正文。
+	chatSeal string
+	// chatHead 在正文传回前拦截已经失效的预览。
+	chatHead Head
 }
 
 // Grant 显示仍可撤销的决定及范围大小，不返回请求键、原文指纹和正文。
@@ -43,8 +47,10 @@ type Status struct {
 	// 只在进程内关联清单与阅读许可，不能把版本指纹序列化给页面。
 	// chatStores 保留被撤销的会话号，空许可只能查看仍获准的既有消息。
 	chatStores map[string]string
-	reads      map[string]string
-	categories map[string]string
+	// chatCreated 用原保存决定定位会话，撤销保存后仍可按读权打开。
+	chatCreated map[string]time.Time
+	reads       map[string]string
+	categories  map[string]string
 	// 历史保存号和命令摘要只供词表目录核账，含后来撤销的保存。
 	imeStores map[string]string
 	// 最近的结果存储决定。已撤销的键对应空值，曾保存过不等于允许继续写。
@@ -62,6 +68,9 @@ type Status struct {
 	// 仅由本次选样已核实的历史派生，不能跨修订保留。
 	projectBlocks map[string]string
 }
+
+// ChatCreated 返回该会话初次签收保存决定的时间；不能据此排序轮次。
+func (s Status) ChatCreated(id string) time.Time { return s.chatCreated[id] }
 
 // ResultStore 返回最近的结果保存许可和是否曾决定保存。空许可不得写入后续决定。
 // 已保存结果须另验阅读许可，历史决定也不能证明文件已落稳。
@@ -96,7 +105,7 @@ func (p *Policy) Status() (Status, error) {
 
 // 当前修订内重建有效决定。单次备份由签收任务展示和撤销，不列作可继续使用的权限。
 func (p *Policy) status(d decisions) Status {
-	result := Status{chatStores: make(map[string]string), Head: p.head(d), simulated: make(map[string]Grant), offline: make(map[string]OfflinePermit), reads: make(map[string]string), categories: make(map[string]string), imeStores: make(map[string]string), resultStores: make(map[string]string)}
+	result := Status{chatCreated: make(map[string]time.Time), chatStores: make(map[string]string), Head: p.head(d), simulated: make(map[string]Grant), offline: make(map[string]OfflinePermit), reads: make(map[string]string), categories: make(map[string]string), imeStores: make(map[string]string), resultStores: make(map[string]string)}
 	revoked := map[string]bool{}
 	seen := map[string]bool{}
 	now := p.now()
@@ -173,6 +182,7 @@ func (p *Policy) status(d decisions) Status {
 			if _, seen := result.chatStores[c.Records[0]]; seen {
 				continue
 			}
+			result.chatCreated[c.Records[0]] = e.Time
 			result.chatStores[c.Records[0]] = ""
 			if !revoked[id] {
 				result.chatStores[c.Records[0]] = id

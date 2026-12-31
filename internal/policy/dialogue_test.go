@@ -8,7 +8,7 @@ import (
 func chatDecision(t *testing.T, p *Policy, action Action, rev uint64, k byte) Receipt {
 	t.Helper()
 	c := decision(action, rev, k)
-	c.Source, c.Collection = "chat", "offline"
+	c.Source, c.Collection, c.Records = "chat", "offline", []string{sample}
 	return approve(t, p, c)
 }
 
@@ -108,6 +108,36 @@ func TestChatNewStoreRevocationNeverRevivesOlderGrant(t *testing.T) {
 		}
 		if i == 0 {
 			approve(t, p, LocalCommand{Action: Revoke, RequestKey: decision(Read, 2, '3').RequestKey, ExpectedRevision: 2, Grant: latest.ID})
+		}
+	}
+}
+
+func TestChatConfirmRequiresSameSessionAndCurrentPreview(t *testing.T) {
+	for _, stale := range []bool{false, true} {
+		p := accessPolicy(t, t.TempDir())
+		chatDecision(t, p, Store, 0, '1')
+		chatDecision(t, p, Read, 1, '2')
+		g := chatDecision(t, p, Collect, 2, '3')
+		done, err := p.Acquire(t.Context(), Access{Grant: g.ID, Action: Collect, Source: "chat", Collection: "offline", Record: sample})
+		if err != nil {
+			t.Fatal(err)
+		}
+		done()
+		s, _ := p.Status()
+		if err := p.BindChatSeal(g.ID, sample, s.Head, variant); err != nil {
+			t.Fatal(err)
+		}
+		if p.ReceiveChatConfirmation(g.ID, variant, variant) == nil || p.ReceiveChatConfirmation(g.ID, sample, sample) == nil {
+			t.Fatal("确认跨会话或换票据")
+		}
+		if stale {
+			chatDecision(t, p, Collect, 3, '4')
+		}
+		if err := p.ReceiveChatConfirmation(g.ID, sample, variant); (err == nil) == stale {
+			t.Fatal("确认必须复核策略修订", err)
+		}
+		if p.ReceiveChatConfirmation(g.ID, sample, variant) == nil {
+			t.Fatal("确认不能重领正文")
 		}
 	}
 }

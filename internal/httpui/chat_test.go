@@ -1,10 +1,13 @@
 package httpui
 
 import (
-	"github.com/Yhltmxh/Zhinian/internal/app"
-	"github.com/Yhltmxh/Zhinian/internal/local"
+	"encoding/json/v2"
+	"io"
 	"strings"
 	"testing"
+
+	"github.com/Yhltmxh/Zhinian/internal/app"
+	"github.com/Yhltmxh/Zhinian/internal/local"
 )
 
 func chatServer(t *testing.T) (*Server, string) {
@@ -47,21 +50,74 @@ func TestChatReadsOnlyAfterPairingAndPermission(t *testing.T) {
 		archiveAPI(t, s, token, "chat/input", app.ChatRead{Decision: basis(t, s, token, k), Session: id}, 200, &temp)
 		q["intake"] = temp.ID
 	}
-	prepare("3")
 	var preview app.ChatPreview
-	archiveAPI(t, s, token, "chat/preview", q, 200, &preview)
+	previewInput := func(status int) string {
+		body, e := json.Marshal(q)
+		if e != nil {
+			t.Fatal(e)
+		}
+		r := request("POST", "/api/chat/preview", string(body), token)
+		r.Header.Set("X-Zhinian-Chat", id)
+		r.Header.Set("X-Zhinian-Upload", temp.ID)
+		w := serve(s, r)
+		if w.Code != status {
+			t.Fatalf("预览期望 %d 得到 %d", status, w.Code)
+		}
+		if status == 200 && json.Unmarshal(w.Body.Bytes(), &preview) != nil {
+			t.Fatal("预览格式错误")
+		}
+		return w.Body.String()
+	}
+	prepare("3")
+	previewInput(200)
+	previewInput(403)
 	if len(preview.Messages) != 2 {
 		t.Fatal("空白会话不得附带上文")
 	}
+	prepare("5")
 	q["messages"] = preview.Messages
-	if strings.Contains(archiveAPI(t, s, token, "chat/preview", q, 400, nil), "合成私有") {
+	if strings.Contains(previewInput(400), "合成私有") {
 		t.Fatal("错误回显了原消息")
 	}
 	delete(q, "messages")
 	delete(q, "revision")
-	archiveAPI(t, s, token, "chat/preview", q, 400, nil)
+	prepare("6")
+	previewInput(400)
 	q["revision"] = 0
 	prepare("4")
 	q["question"] = strings.Repeat("超", 5000)
-	archiveAPI(t, s, token, "chat/preview", q, 413, nil)
+	previewInput(413)
+}
+
+// 撤权或伪造临时许可后，连正文的第一个字节也不能交给业务入口。
+func TestChatIntakeBeforeBody(t *testing.T) {
+	s, token := chatServer(t)
+	var id string
+	archiveAPI(t, s, token, "chat/new", basis(t, s, token, "1"), 200, &id)
+	archiveAPI(t, s, token, "chat/read", app.ChatRead{Decision: basis(t, s, token, "2"), Session: id}, 200, nil)
+	var grant struct {
+		ID string `json:"id"`
+	}
+	archiveAPI(t, s, token, "chat/input", app.ChatRead{Decision: basis(t, s, token, "3"), Session: id}, 200, &grant)
+	check := func(path, g string) {
+		r := request("POST", "/api/chat/"+path, "{}", token)
+		r.Header.Set("X-Zhinian-Upload", g)
+		r.Header.Set("X-Zhinian-Chat", id)
+		if path == "send" {
+			r.Header.Set("X-Zhinian-Preview", strings.Repeat("a", 64))
+		}
+		body := strings.NewReader("合成保密输入")
+		r.Body = io.NopCloser(body)
+		w := serve(s, r)
+		if w.Code != 403 || body.Len() != len("合成保密输入") {
+			t.Fatal("先读体后判权", path, w.Code, body.Len())
+		}
+	}
+	check("send", grant.ID)
+	check("preview", "G"+strings.Repeat("a", 64))
+	if _, err := s.App.Revoke(t.Context(), app.RevokeCommand{Decision: basis(t, s, token, "4"), Grant: grant.ID}); err != nil {
+		t.Fatal(err)
+	}
+	check("preview", grant.ID)
+	check("send", grant.ID)
 }
