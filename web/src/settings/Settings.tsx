@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ModelSettings } from "../models/ModelSettings.tsx";
 import { Grants } from "../Grants.tsx";
+import { useAction } from "../action.ts";
 import { usePermissions } from "../usePermissions.ts";
 import { StopControl } from "./Stop.tsx";
 import { ReminderControl } from "./ReminderControl.tsx";
@@ -22,6 +23,7 @@ interface SettingsProps {
 /** 仅在权限查询成功时显示运行状态。断线、刷新或改权时一并撤下清单和待确认的撤权操作。 */
 export function Settings({ token, expire, stop, reminders }: SettingsProps) {
   const { status, error, refresh, changed } = usePermissions(token, expire);
+  const revocation = useAction(expire);
   const [notice, setNotice] = useState("");
   const title = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
@@ -82,7 +84,7 @@ export function Settings({ token, expire, stop, reminders }: SettingsProps) {
           <Grants
             key={status.head.identity + "-" + status.head.revision}
             token={token}
-            expire={expire}
+            action={revocation}
             status={status}
             refresh={update}
           />

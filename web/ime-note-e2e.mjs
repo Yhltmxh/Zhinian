@@ -91,7 +91,7 @@ async function instance(browser, executable, run, simulation = false) {
       }
       calls.push(u.pathname);
       if (
-        /^\/api\/ime\/(notes|fields|allow-field|materials|model-preview|candidates|save-result|read-result|review|check-sources)$/u.test(
+        /^\/api\/ime\/(notes|fields|allow-field|materials|model-preview|model-approve|candidates|save-result|read-result|review|check-sources)$/u.test(
           u.pathname,
         ) &&
         /重庆|合成编号|PostgreSQL|内部样本/u.test(
@@ -758,12 +758,16 @@ async function sourceLoss({ page, pair, step, file, target, calls }, withdraw) {
   assert.deepEqual(await readdir(target), []);
 }
 
-async function reopen(page) {
+async function selectAgain(page) {
   await button(page, "从笔记整理").click();
   await page.getByLabel("选择主库笔记").selectOption({ label: "合成编号.md" });
   await check(page, "标题 重庆银行接口联调").check();
   await check(page, "标签 PostgreSQL").check();
   await button(page, "预览所选文字").click();
+}
+
+async function reopen(page) {
+  await selectAgain(page);
   await button(page, "查看模拟建议").click();
   return reviewList(page);
 }
@@ -1190,6 +1194,36 @@ async function heldEdit({ page, step }, lost = false) {
   await list.getByText(/原建议.*znpg/u).waitFor();
 }
 
+// 在浏览器接管前挂起一类请求。收到取消信号立即失败，避免和页面同时结束同一条路由。
+async function stallLookup(page, path) {
+  await page.evaluate((target) => {
+    const send = window.fetch;
+    const hold = Promise.withResolvers();
+    let attempts = 0;
+    window.fetch = async (input, init) => {
+      if (input !== target) return send(input, init);
+      attempts++;
+      const signal = init.signal;
+      signal.throwIfAborted();
+      await Promise.race([
+        hold.promise,
+        new Promise((resolve) =>
+          signal.addEventListener("abort", () => resolve(), { once: true }),
+        ),
+      ]);
+      signal.throwIfAborted();
+      throw new TypeError("本机试用暂停查询");
+    };
+    window.releaseLookup = () => {
+      window.fetch = send;
+      hold.resolve();
+      delete window.releaseLookup;
+      return attempts;
+    };
+  }, path);
+  return () => page.evaluate(() => window.releaseLookup());
+}
+
 async function modelFlow({ page, pair, step, calls, target, file }) {
   step("模型选项与本机示例");
   await page.setViewportSize({ width: 360, height: 780 });
@@ -1289,12 +1323,7 @@ async function modelFlow({ page, pair, step, calls, target, file }) {
   assert.equal(await noteError.count(), 0);
   await button(preview, "关闭预览").click();
   step("明确拒绝后立即撤下整批，不等待下次原件轮询");
-  const hold = Promise.withResolvers();
-  const stall = async (route) => {
-    await hold.promise;
-    if (!route.request().failure()) await route.abort();
-  };
-  await page.route("**/api/ime/fields", stall);
+  const release = await stallLookup(page, "/api/ime/fields");
   try {
     await writeFile(file, noteText + "外改");
     await button(page, "预览模型请求").click();
@@ -1308,8 +1337,7 @@ async function modelFlow({ page, pair, step, calls, target, file }) {
       0,
     );
   } finally {
-    hold.resolve();
-    await page.unroute("**/api/ime/fields", stall);
+    await release();
   }
 }
 
@@ -1394,12 +1422,307 @@ async function modelInFlight({ page, pair, step }) {
   assert.equal(await other.getByLabel("账号标识").inputValue(), "older-user");
 }
 
+const consent = "我已核对本批文字、用途、接收方、模型和输出上限";
+const approvePath = "/api/ime/model-approve";
+
+async function setupModel(page) {
+  await link(page, "设置").click();
+  await button(page, "编辑模型设置").click();
+  await button(page, "填入离线示例").click();
+  await button(page, "保存模型设置").click();
+  await page.getByText(/已保存模型设置/u).waitFor();
+  await link(page, "词表").click();
+  await firstVersion(page);
+  await begin(page);
+}
+
+async function openModel(page) {
+  await button(page, "预览模型请求").press("Enter");
+  const region = page.getByRole("region", { name: "模型请求预览" });
+  await region.waitFor();
+  return region;
+}
+
+async function modelApprovalFlow({ page, pair, step, calls, file, target }) {
+  step("固定第一版，核对后关闭，不批准");
+  await setupModel(page);
+  await page.setViewportSize({ width: 360, height: 780 });
+  const region = await openModel(page);
+  const approve = button(region, "模拟批准本批"),
+    agree = check(region, consent);
+  await agree.waitFor();
+  assert.ok((await approve.isDisabled()) && !(await agree.isChecked()));
+  assert.match(await region.innerText(), /15 分钟/u);
+  await agree.press("Space");
+  await button(region, "关闭预览").press("Enter");
+  await region.waitFor({ state: "detached" });
+  assert.ok(!calls.includes(approvePath));
+  step("双页核对，同步重复操作只提交一次");
+  const other = await pair(true);
+  await selectAgain(other);
+  const second = await openModel(other);
+  await check(second, consent).check();
+  const material = page.waitForResponse((r) =>
+    r.url().endsWith("/api/ime/model-preview"),
+  );
+  await openModel(page);
+  const response = await material;
+  const original = await response.json();
+  assert.ok(!(await agree.isChecked()) && (await approve.isDisabled()));
+  await agree.press("Space");
+  assert.ok(await page.evaluate(() => document.body.scrollWidth <= innerWidth));
+  const saved = page.waitForResponse((r) => r.url().endsWith(approvePath));
+  await approve.evaluate((b) => {
+    b.click();
+    b.click();
+  });
+  const returned = await saved;
+  assert.equal(returned.status(), 200);
+  const command = returned.request().postDataJSON();
+  assert.deepEqual(command, {
+    requestKey: command.requestKey,
+    expectedIdentity: original.head.identity,
+    expectedRevision: original.head.revision,
+    selection: response.request().postDataJSON(),
+    scope: original.scope,
+    ticket: original.ticket,
+    simulation: true,
+  });
+  const id = (await returned.json()).id.slice(-8);
+  await page.getByText(/已记录本次模拟批准/u).waitFor();
+  await second.waitFor({ state: "detached" });
+  assert.equal(calls.filter((p) => p === approvePath).length, 1);
+  step("重新预览同一批时显示原决定，另一页按编号撤销");
+  await openModel(page);
+  await region.getByText(/本批已有模拟批准/u).waitFor();
+  assert.ok((await region.innerText()).includes(id));
+  assert.equal(await approve.count(), 0);
+  await link(other, "设置").click();
+  const record = other.getByRole("listitem").filter({ hasText: "模拟批准" });
+  const revoke = button(record, "撤销模拟批准 #" + id);
+  await revoke.waitFor();
+  const label = await record.innerText();
+  assert.ok(
+    label.includes("2 项") &&
+      label.includes("不能派发") &&
+      !/重庆|PostgreSQL|demo-account/u.test(label),
+  );
+  await revoke.click();
+  await button(record, "保留许可").click();
+  await other.waitForFunction(() =>
+    document.activeElement
+      ?.getAttribute("aria-label")
+      ?.startsWith("撤销模拟批准 #"),
+  );
+  assert.ok(!calls.includes("/api/permissions/revoke"));
+  await revoke.press("Enter");
+  step("确认撤销并核对回执");
+  const revoked = other.waitForResponse((r) =>
+    r.url().endsWith("/api/permissions/revoke"),
+  );
+  await other.waitForFunction(() =>
+    document.activeElement?.textContent?.startsWith("将撤销本次模拟批准。"),
+  );
+  await button(record, "确认撤销").press("Enter");
+  const rev = await revoked;
+  assert.equal(rev.status(), 200);
+  assert.equal(rev.request().postDataJSON().grant.slice(-8), id);
+  step("撤销后重新查询本机清单");
+  await revoke.waitFor({ state: "detached" });
+  await other.getByText("已撤销模拟批准。", { exact: true }).waitFor();
+  assert.equal(await record.count(), 0);
+  await region.waitFor({ state: "detached" });
+  await openModel(page);
+  await agree.waitFor();
+  assert.ok((await approve.isDisabled()) && !(await agree.isChecked()));
+  assert.ok(!(await region.innerText()).includes(id));
+  assert.equal(calls.filter((p) => p === approvePath).length, 1);
+  assert.equal(calls.filter((p) => p === "/api/permissions/revoke").length, 1);
+  assert.equal(calls.filter((p) => p === "/api/ime/save").length, 1);
+  assert.ok(
+    !calls.some((p) => /ime\/(?:exports|candidates)|attempts|usage/u.test(p)),
+  );
+  assert.equal(await readFile(file, "utf8"), noteText);
+  assert.deepEqual(await readdir(target), []);
+}
+
+// 许可轮询可先于命令回执读到新修订。重建清单不能丢失本页等待中的决定。
+async function aheadOfReceipt(page) {
+  const refreshed = page.waitForResponse((r) =>
+    r.url().endsWith("/api/permissions"),
+  );
+  await page.evaluate(() =>
+    document.dispatchEvent(new Event("visibilitychange")),
+  );
+  assert.equal((await refreshed).status(), 200);
+  await page.evaluate(
+    () =>
+      new Promise((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      ),
+  );
+}
+
+async function modelLostReceipt({ page, pair, step, calls }) {
+  step("批准已落盘但回执中断，人工查回不重发");
+  await setupModel(page);
+  let writes = 0,
+    saved = "";
+  await page.route("**" + approvePath, async (route) => {
+    writes++;
+    const res = await route.fetch();
+    if (res.ok()) saved = (await res.json()).id.slice(-8);
+    await aheadOfReceipt(page);
+    await route.abort();
+  });
+  const region = await openModel(page);
+  await check(region, consent).check();
+  await button(region, "模拟批准本批").press("Enter");
+  await page.getByText(/未收到有效批准回执/u).waitFor();
+  await openModel(page);
+  await region.getByText(/本批已有模拟批准/u).waitFor();
+  assert.ok(saved && (await region.innerText()).includes(saved));
+  step("关闭原页后由新配对页读回同一批记录");
+  await page.close();
+  const next = await pair(true);
+  await selectAgain(next);
+  const reviewed = await openModel(next);
+  await reviewed.getByText(/本批已有模拟批准/u).waitFor();
+  assert.ok((await reviewed.innerText()).includes(saved));
+  assert.equal(writes, 1);
+  assert.ok(!calls.includes(approvePath));
+  await link(next, "设置").click();
+  const revoke = button(next, "撤销模拟批准 #" + saved);
+  step("撤销挂起超时只重查清单，允许用户再次明确确认");
+  const release = await stallLookup(next, "/api/permissions/revoke");
+  try {
+    await revoke.click();
+    await button(next, "确认撤销").click();
+    await next.getByText(/请核对最新许可清单/u).waitFor({ timeout: 11000 });
+    await revoke.waitFor();
+    assert.ok(await revoke.isEnabled());
+  } finally {
+    assert.equal(await release(), 1);
+  }
+  step("权限先刷新时保留迟到的撤销结果");
+  await next.route(
+    "**/api/permissions/revoke",
+    async (route) => {
+      const response = await route.fetch();
+      await aheadOfReceipt(next);
+      await route.fulfill({ response });
+    },
+    { times: 1 },
+  );
+  await revoke.click();
+  await button(next, "确认撤销").click();
+  await next.getByText("已撤销模拟批准。", { exact: true }).waitFor();
+  await next.getByRole("region", { name: "本机权限" }).waitFor();
+  assert.equal(await revoke.count(), 0);
+}
+
+// 只缩短显示期限，不提交更改过的凭据。真实签发和跨期限重交由策略测试核对。
+async function modelExpired({ page, step, calls, file, target }) {
+  step("历史编号只能提示，预览到期后必须重新核对");
+  await setupModel(page);
+  await page.route(
+    "**/api/ime/model-preview",
+    async (route) => {
+      const response = await route.fetch();
+      const value = await response.json();
+      value.ticket.expires = Math.floor(Date.now() / 1000) + 2;
+      value.recorded = "G" + "c".repeat(64);
+      await route.fulfill({ response, json: value });
+    },
+    { times: 1 },
+  );
+  const preview = await openModel(page);
+  await preview.getByText(/历史回执 #cccccccc/u).waitFor();
+  await check(preview, consent).check();
+  await page.getByText(/本次核对已结束/u).waitFor();
+  assert.equal(await preview.count(), 0);
+  await openModel(page);
+  assert.ok(!(await check(preview, consent).isChecked()));
+  assert.ok(!calls.includes(approvePath));
+  step("批准前外改主库，拒绝后同一页立即撤下原件");
+  const release = await stallLookup(page, "/api/ime/fields");
+  try {
+    await check(preview, consent).check();
+    await writeFile(file, noteText + "测试外改");
+    const rejected = page.waitForResponse((r) => r.url().endsWith(approvePath));
+    await button(preview, "模拟批准本批").click();
+    assert.equal((await rejected).status(), 409);
+    await page.getByRole("alert").filter({ hasText: "重新预览" }).waitFor();
+    assert.equal(await preview.count(), 0);
+    assert.equal(
+      await page.getByText("重庆银行接口联调", { exact: true }).count(),
+      0,
+    );
+    assert.equal(calls.filter((p) => p === approvePath).length, 1);
+  } finally {
+    await release();
+  }
+  await link(page, "设置").click();
+  const grants = page.getByRole("region", { name: "本机权限" });
+  await grants.waitFor();
+  assert.ok(!(await grants.innerText()).includes("模拟批准"));
+  assert.deepEqual(await readdir(target), []);
+  assert.equal(await readFile(file, "utf8"), noteText + "测试外改");
+}
+
+// 原件保持不变，只改变接收方。旧批准须失败，但不能永久丢失独立的本地手改。
+async function modelDraftConflict({ page, step, pair }) {
+  step("本地挑词编辑途中另页改变模型设置");
+  await setupModel(page);
+  const list = await localPick(page);
+  const code = labeled(list, "候选 1 拼音");
+  await code.fill(phonetics);
+  const other = await pair(true);
+  await link(other, "设置").click();
+  await button(other, "编辑模型设置").click();
+  await other.getByLabel("单次输出上限").fill("256");
+  const preview = await openModel(page);
+  await check(preview, consent).check();
+  const hold = Promise.withResolvers();
+  await page.route(
+    "**" + approvePath,
+    async (route) => {
+      await hold.promise;
+      await route.continue();
+    },
+    { times: 1 },
+  );
+  const started = page.waitForRequest((r) => r.url().endsWith(approvePath));
+  const refused = page.waitForResponse((r) => r.url().endsWith(approvePath));
+  try {
+    await button(preview, "模拟批准本批").click();
+    await started;
+    await button(other, "保存模型设置").click();
+    await other.getByText(/已保存模型设置/u).waitFor();
+  } finally {
+    hold.resolve();
+  }
+  assert.equal((await refused).status(), 409);
+  step("重核原件和许可后恢复本地手改，按新设置重新核对");
+  await page.getByRole("alert").filter({ hasText: "重新预览" }).waitFor();
+  await code.waitFor();
+  assert.equal(await code.inputValue(), phonetics);
+  await openModel(page);
+  await preview.getByText("256 Token", { exact: true }).waitFor();
+  assert.ok(!(await check(preview, consent).isChecked()));
+  assert.match(await preview.innerText(), /尚未发布的词表导出/u);
+}
+
 /** 只在新建的临时数据根运行模型设置与本机请求试用。 */
 export async function checkModelFlow(browser, executable) {
+  await instance(browser, executable, modelDraftConflict);
+  await instance(browser, executable, modelApprovalFlow);
+  await instance(browser, executable, modelLostReceipt);
+  await instance(browser, executable, modelExpired);
   await instance(browser, executable, modelInFlight);
   await instance(browser, executable, modelFlow);
   await instance(browser, executable, modelSettingsConflict);
-  console.log("模型设置、词典覆盖、跨页刷新与本机请求预览通过");
+  console.log("模型设置、词典覆盖、请求预览、模拟批准、撤销和回执恢复通过");
 }
 
 /** 普通实例只提供本地挑词，模拟回答限独立启动的试用副本。 */

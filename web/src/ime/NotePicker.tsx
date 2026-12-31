@@ -68,6 +68,7 @@ export function NotePicker({ token, access, expire, list, draft }: Props) {
   const [verified, setVerified] = useState<Head | null>(null);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState("");
+  const [modelNotice, setModelNotice] = useState("");
   const read = vault?.grant;
   const canList =
     status &&
@@ -199,6 +200,7 @@ export function NotePicker({ token, access, expire, list, draft }: Props) {
   ]);
 
   function reset() {
+    setModelNotice("");
     setBusy(false);
     setChoice(null);
     setChecked([]);
@@ -290,6 +292,7 @@ export function NotePicker({ token, access, expire, list, draft }: Props) {
     );
   }
   function preview() {
+    setModelNotice("");
     if (!visible || !status || !selected.length) return;
     const valid = watch();
     setFailure("");
@@ -348,6 +351,7 @@ export function NotePicker({ token, access, expire, list, draft }: Props) {
       {open && status && (
         <>
           {failure && <p role="alert">{failure}</p>}
+          {modelNotice && !failure && <p role="status">{modelNotice}</p>}
           {vault === null && (
             <p>
               未连接主库。启动时用 -vault 指定主库目录，或在数据目录下准备 vault
@@ -415,6 +419,7 @@ export function NotePicker({ token, access, expire, list, draft }: Props) {
                         aria-label={label[f.kind] + " " + f.text}
                         checked={checked.includes(f.id)}
                         onChange={(e) => {
+                          setModelNotice("");
                           setChecked(
                             e.currentTarget.checked
                               ? [...checked, f.id]
@@ -464,18 +469,22 @@ export function NotePicker({ token, access, expire, list, draft }: Props) {
                     }
                     token={token}
                     expire={expire}
-                    head={status.head}
+                    status={status}
+                    approval={action}
                     choice={visible.preview}
-                    start={() => setFailure("")}
+                    start={() => {
+                      setFailure("");
+                      setModelNotice("");
+                    }}
+                    decided={(notice) => {
+                      setVerified(null);
+                      setModelNotice(notice);
+                      changed();
+                    }}
                     reject={(err) => {
                       setVerified(null);
-                      if (
-                        err instanceof Rejected &&
-                        !(err instanceof NoteBusy)
-                      ) {
-                        setChoice(null);
-                        setChecked([]);
-                      }
+                      // 模型设置冲突不代表原件失效。先隐藏本批，按原读权复核，
+                      // 只在笔记或许可确实有变时由选材检查丢弃本地改码。
                       setFailure(feedback(err));
                       refresh();
                     }}

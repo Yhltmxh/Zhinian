@@ -1,7 +1,7 @@
 /** 查看和撤销本机决定。只说明生效范围，不在许可面板中展示受限原话。 */
 import { useRef, useState } from "react";
 import { useDecision } from "./LocalDecisions.tsx";
-import { useAction } from "./action.ts";
+import type { useAction } from "./action.ts";
 import { request, feedback } from "./api.ts";
 import { receipt, sourceLabel, type Permissions } from "./permissions.ts";
 
@@ -11,8 +11,8 @@ interface GrantsProps {
   token: string;
   /** 此时仍可操作的许可。 */
   status: Permissions;
-  /** 配对失效后清空页面。 */
-  expire: () => void;
+  /** 权限轮询先于撤销回执时，父页继续等待，按新修订重建本表单。 */
+  action: ReturnType<typeof useAction>;
   /** 完成或回执不明时重新查询本机状态。 */
   refresh: (notice: string) => void;
 }
@@ -22,9 +22,11 @@ const purpose = {
   store: "永久保存",
   read: "本机阅读",
   export: "单次导出",
+  simulate: "模拟批准",
 };
 const exportImpact = "撤销会阻止尚未发布的这次导出。已发布的文件仍会保留。";
 const impact = {
+  simulate: "将撤销本次模拟批准。核对记录不包含原文，没有请求需要撤回。",
   export: exportImpact,
   collect: "本次预检和选择会立即失效。已签收的归档任务不受影响。",
   store: "依赖此许可的待办不能再保存。已保存的原文和单独获准的阅读不受影响。",
@@ -32,15 +34,14 @@ const impact = {
 };
 
 const imeImpact = {
-  export: exportImpact,
+  ...impact,
   collect: "本批接收和预览将失效。页面上手填的草稿仍保留。",
   store: "撤销不删除本版，也不改变单独授予的阅读许可。",
   read: "本版及依赖它的草稿和预览将隐藏，未保存编辑会丢失。磁盘上的版本仍保留。",
 };
 
 /** 从当前清单明确选中一个许可，显示撤销后果，再按选中时的修订提交。 */
-export function Grants({ token, status, expire, refresh }: GrantsProps) {
-  const action = useAction(expire);
+export function Grants({ token, status, action, refresh }: GrantsProps) {
   const decide = useDecision();
   const [confirm, setConfirm] = useState("");
   const trigger = useRef<HTMLButtonElement | null>(null);
@@ -59,10 +60,20 @@ export function Grants({ token, status, expire, refresh }: GrantsProps) {
     action.submit(
       async (signal) =>
         receipt(
-          await request("/api/permissions/revoke", token, cmd, signal),
+          await request(
+            "/api/permissions/revoke",
+            token,
+            cmd,
+            AbortSignal.any([signal, AbortSignal.timeout(8000)]),
+          ),
           cmd,
         ),
-      () => refresh("已撤销" + purpose[selected.action] + "许可。"),
+      () =>
+        refresh(
+          selected.action === "simulate"
+            ? "已撤销模拟批准。"
+            : "已撤销" + purpose[selected.action] + "许可。",
+        ),
       (err) => refresh(feedback(err) + " 请核对最新许可清单。"),
     );
   }
@@ -91,9 +102,20 @@ export function Grants({ token, status, expire, refresh }: GrantsProps) {
                       g.source !== "markdown" &&
                       g.source !== "ime" &&
                       g.source !== "ime-result"
-                        ? " · " + g.count + " 条"
+                        ? " · " +
+                          g.count +
+                          (g.action === "simulate" ? " 项" : " 条")
                         : ""}
                     </strong>
+                    {g.action === "simulate" && g.expires && (
+                      <small>
+                        不能派发。请在词表重新预览以核对范围。后台退出或{" "}
+                        {new Date(g.expires * 1000).toLocaleString("zh-CN", {
+                          hour12: false,
+                        })}{" "}
+                        到期。
+                      </small>
+                    )}
                     {g.source === "markdown" && (
                       <small>
                         还包括附件名称和以后新增的文件。请对照归档页的许可编号。

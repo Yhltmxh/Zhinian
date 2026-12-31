@@ -242,8 +242,14 @@ export async function request(
     }
     if (path === "/api/ime/model-preview" && res.status === 400)
       throw new Rejected("请先保存模型设置，再核对本批选材。");
+    if (path === "/api/ime/model-approve") {
+      if (res.status === 400)
+        throw new Rejected("本次模拟批准信息无效，请重新预览。");
+      if (res.status === 503)
+        throw new RequestError("暂时无法核实模拟批准，请检查本机存储。");
+    }
     const noteSelection =
-      /^\/api\/ime\/(notes|fields|allow-field|materials|model-preview|candidates)$/u.test(
+      /^\/api\/ime\/(notes|fields|allow-field|materials|model-preview|model-approve|candidates)$/u.test(
         path,
       );
     if (noteSelection) {
@@ -346,8 +352,13 @@ export async function request(
         );
       if (reviewing)
         throw new Rejected("审阅决定、来源或版本已变化，请重新核对本批。");
-      if (path === "/api/ime/model-preview")
-        throw new Rejected("笔记、模型设置或许可已变化，请核对后重新预览。");
+      if (
+        path === "/api/ime/model-preview" ||
+        path === "/api/ime/model-approve"
+      )
+        throw new Rejected(
+          "预览已过期，或笔记、模型设置、许可已变化，请核对后重新预览。",
+        );
       if (noteSelection)
         throw new Rejected(
           "笔记、位置或许可已变化，或其他检查仍在进行。请稍后重新列出笔记。",

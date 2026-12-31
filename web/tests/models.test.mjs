@@ -92,8 +92,15 @@ const fields = [
   { ref: "s2", field: "tag", text: "PostgreSQL" },
 ];
 const items = fields.map(({ field: kind, text }) => ({ kind, text }));
+const ticket = {
+  expires: Math.floor(Date.now() / 1000) + 880,
+  seal: "d".repeat(64),
+};
 const view = {
   head,
+  ticket,
+  approved: "",
+  recorded: "",
   scope: "b".repeat(64),
   simulation: true,
   recipient: { revision: 1, profile, override: false },
@@ -151,6 +158,10 @@ test("配置与预览冲突给出各自重查入口，不回显响应", async (t
     ["settings/models", 503, "核实模型设置"],
     ["ime/model-preview", 409, "重新预览"],
     ["ime/model-preview", 403, "词条用途"],
+    ["ime/model-approve", 403, "词条用途"],
+    ["ime/model-approve", 400, "重新预览"],
+    ["ime/model-approve", 409, "重新预览"],
+    ["ime/model-approve", 503, "批准"],
   ]) {
     t.mock.method(globalThis, "fetch", async () =>
       Response.json({ error: "conflict", detail: "原文不回传" }, { status }),
@@ -161,4 +172,44 @@ test("配置与预览冲突给出各自重查入口，不回显响应", async (t
     );
     t.mock.restoreAll();
   }
+});
+
+test("本批模拟批准须匹配本次清单，历史回执不得变成有效许可", async () => {
+  const id = "G" + "f".repeat(64);
+  const g = {
+    id,
+    action: "simulate",
+    source: "ime-model",
+    collection: "dictionary",
+    count: 2,
+    time: new Date().toISOString(),
+    expires: ticket.expires - 120,
+  };
+  const read = (v, grants = [g]) =>
+    preview({ ...view, ...v }, head, items, active, grants);
+  const history = { ...view, recorded: id };
+  const live = { ...history, approved: id };
+  assert.deepEqual(await read(history, []), history);
+  assert.deepEqual(await read(live), live);
+  await assert.rejects(read(live, []));
+  for (const change of [
+    { id: "G" + "a".repeat(64) },
+    { source: "ime-note" },
+    { action: "read" },
+    { count: 1 },
+    { expires: 1 },
+  ])
+    await assert.rejects(read(live, [{ ...g, ...change }]));
+  for (const change of [
+    { approved: id },
+    { approved: id, recorded: "G" + "c".repeat(64) },
+    { recorded: "历史回执" },
+    { approved: true },
+    { ticket: null },
+    { ticket: { ...ticket, seal: "无效" } },
+    { ticket: { ...ticket, data: "原文" } },
+    { ticket: { ...ticket, expires: 0 } },
+    { ticket: { ...ticket, expires: ticket.expires + 60 } },
+  ])
+    await assert.rejects(read(change, []));
 });

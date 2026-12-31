@@ -1,6 +1,6 @@
 /** 模型设置、选项回执与本机模拟预览的响应核验。不从配置推断授权。 */
-import { count, invalid, nonempty, record } from "../api.ts";
-import { digest, type Head } from "../permissions.ts";
+import { count, grantID, invalid, nonempty, record } from "../api.ts";
+import { digest, type Grant, type Head } from "../permissions.ts";
 import { sameHead } from "../ime/versions.ts";
 import type { Available } from "../ime/notes.ts";
 
@@ -147,17 +147,47 @@ export async function preview(
   head: Head,
   items: Pick<Available, "kind" | "text">[],
   current: Settings,
+  grants: Grant[] = [],
 ) {
   if (
     !record(value) ||
-    Object.keys(value).length !== 6 ||
+    Object.keys(value).length !== 9 ||
     value.simulation !== true ||
     !sameHead(value.head, head) ||
     !digest(value.scope) ||
     !current.profiles
   )
     return invalid();
-  const { recipient, template, fields } = value;
+  const { recipient, template, fields, approved, recorded, ticket } = value;
+  const now = Math.floor(Date.now() / 1000);
+  if (
+    !record(ticket) ||
+    Object.keys(ticket).length !== 2 ||
+    !digest(ticket.seal) ||
+    !count(ticket.expires) ||
+    ticket.expires <= now ||
+    ticket.expires > now + 900 ||
+    (recorded !== "" && !grantID(recorded)) ||
+    (approved !== "" && approved !== recorded)
+  )
+    return invalid();
+  const expires = ticket.expires;
+  // 重启和过期仅保留历史编号。显示仍有效的批准须同时核对当前许可清单。
+  if (
+    approved &&
+    !grants.some(
+      (g) =>
+        g.id === approved &&
+        g.action === "simulate" &&
+        g.source === "ime-model" &&
+        g.collection === "dictionary" &&
+        g.count === items.length &&
+        g.expires !== undefined &&
+        g.expires > now &&
+        g.expires <= expires,
+    )
+  )
+    return invalid();
   const chosen = current.profiles.dictionary ?? current.profiles.global;
   if (
     !record(recipient) ||
@@ -214,6 +244,9 @@ export async function preview(
   return {
     head,
     scope: value.scope,
+    ticket: { seal: ticket.seal, expires },
+    approved,
+    recorded,
     simulation: true,
     recipient: {
       revision: current.revision,

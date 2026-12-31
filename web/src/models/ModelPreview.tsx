@@ -1,8 +1,9 @@
 /** 本机模型请求只在用户主动预览时组装。改选、改权或设置刷新时丢弃旧结果。 */
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useAction } from "../action.ts";
 import { request } from "../api.ts";
-import type { Head } from "../permissions.ts";
+import type { Permissions } from "../permissions.ts";
+import { Approval } from "./Approval.tsx";
 import { useVisibleQuery } from "../useVisibleQuery.ts";
 import type { previewNote } from "../ime/notes.ts";
 import { modelQuery, preview, type Settings } from "./options.ts";
@@ -11,7 +12,13 @@ import { modelQuery, preview, type Settings } from "./options.ts";
 interface Props {
   /** 配对后在页面内存使用。 */ token: string;
   /** 会话失效时撤下整个工作台。 */ expire: () => void;
-  /** 与可见字段相同的当前授权修订。 */ head: Head;
+  /** 与可见字段相同的当前授权修订。 */ status: Permissions;
+  /** 许可轮询可能先于回执更新。批准由持有选择的外层等待。 */ approval: ReturnType<
+    typeof useAction
+  >;
+  /** 明确成功或回执不明时，丢弃旧预览并查回许可。 */ decided: (
+    notice: string,
+  ) => void;
   /** 用户重新核实时清除上次的提示。 */ start: () => void;
   /** 核实失败时立即隐藏原文和关联候选。 */ reject: (err: unknown) => void;
   /** 只用所选字段核对返回值，命令仅带引用。 */ choice: Awaited<
@@ -32,7 +39,9 @@ function focusPreview(node: HTMLHeadingElement | null) {
 function Request({
   token,
   expire,
-  head,
+  status,
+  approval,
+  decided,
   choice,
   settings,
   start,
@@ -43,8 +52,25 @@ function Request({
     null,
   );
   const openButton = useRef<HTMLButtonElement>(null);
+  const [ended, setEnded] = useState(false);
+  // 新预览不能续期旧批准。同一修订下仍可能因到期、回拨撤下记录。
+  const cutoff = view?.approved
+    ? (status.grants.find((g) => g.id === view.approved)?.expires ?? 0)
+    : view?.ticket.expires;
+  useEffect(() => {
+    if (cutoff === undefined) return;
+    const timer = window.setTimeout(
+      () => {
+        setView(null);
+        setEnded(true);
+      },
+      Math.max(0, cutoff * 1000 - Date.now()),
+    );
+    return () => window.clearTimeout(timer);
+  }, [cutoff]);
   function show() {
     start();
+    setEnded(false);
     action.submit(
       async (signal) =>
         preview(
@@ -54,9 +80,10 @@ function Request({
             choice.selection,
             AbortSignal.any([signal, AbortSignal.timeout(8000)]),
           ),
-          head,
+          status.head,
           choice.items,
           settings,
+          status.grants,
         ),
       setView,
       reject,
@@ -76,7 +103,8 @@ function Request({
         </button>
         <small>仅本机模拟，不向模型发送。</small>
       </div>
-      {view && selected && (
+      {ended && <p role="status">本次核对已结束，请重新预览。</p>}
+      {view && selected && !!cutoff && (
         <section className="model-preview" aria-label="模型请求预览">
           <div className="row spread">
             <h3 tabIndex={-1} ref={focusPreview}>
@@ -127,14 +155,19 @@ function Request({
             ))}
           </ul>
           <p>使用临时合成凭据。未连接服务，不记录 Token 用量。</p>
-          <button
-            onClick={() => {
+          <Approval
+            token={token}
+            action={approval}
+            selection={choice.selection}
+            view={view}
+            cutoff={cutoff}
+            decided={decided}
+            reject={reject}
+            close={() => {
               setView(null);
               requestAnimationFrame(() => openButton.current?.focus());
             }}
-          >
-            关闭预览
-          </button>
+          />
         </section>
       )}
     </>

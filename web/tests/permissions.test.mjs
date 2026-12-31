@@ -209,3 +209,33 @@ test("词条结果分开确认保存和阅读，只认本地挑词与隔离模�
     }
   }
 });
+
+test("仅展示有界的词典模拟批准，不允许其他许可套用其限期和范围", () => {
+  const t = Math.floor(Date.parse(grant.time) / 1000);
+  const g = {
+    ...grant,
+    action: "simulate",
+    source: "ime-model",
+    collection: "dictionary",
+    count: 2,
+    expires: t + 900,
+  };
+  const read = (x) => permissions({ head, grants: [x] }).grants[0];
+  assert.deepEqual(read(g), g);
+  assert.equal(sourceLabel(g), "词典建议 · 仅本机");
+  for (const bad of [
+    { action: "read" },
+    { source: "ime-result" },
+    { collection: "personal" },
+    { imeVersion: 2 },
+    { count: 0 },
+    { count: 66 },
+    { expires: undefined },
+    { expires: t },
+    { expires: t + 2.5 },
+    { expires: t + 901 },
+    { text: "原文" },
+  ])
+    assert.throws(() => read({ ...g, ...bad }));
+  assert.throws(() => read({ ...grant, expires: g.expires }));
+});
