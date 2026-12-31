@@ -187,9 +187,9 @@ func (t *Totals) add(a attempt) {
 	t.Total.add(u.Total)
 }
 
-// ModelUsage 以实际选中的模型名分组。不同任务各计各自的回执。
+// ModelUsage 按登记模型的展示标识分组。不同任务各计各自的回执。
 type ModelUsage struct {
-	// Model 来自登记时的配置，不使用当前默认值。
+	// Model 来自登记时的配置。旧演示的疑似敏感模型名用 DisplayName 生成编号，任务归属仍须按原始记录核对。
 	Model string `json:"model"`
 	// Totals 仅含该模型。
 	Totals Totals `json:"totals"`

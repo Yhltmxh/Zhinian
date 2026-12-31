@@ -155,7 +155,7 @@ type ChatEntry struct {
 	Task ModelJob `json:"task"`
 	// Step 区分普通问答和不能用作上文的记录。
 	Step string `json:"step"`
-	// Recipient 是本轮实际核准的接收方。
+	// Recipient 是 ForHistory 生成的展示副本。旧演示的服务商、账号或模型名可能隐藏，不能据此还原批准指纹。
 	Recipient model.Recipient `json:"recipient"`
 }
 

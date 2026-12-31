@@ -39,7 +39,7 @@ type ModelJob struct {
 	Cancelled bool `json:"cancelled"`
 	// Created 是签收时刻。
 	Created time.Time `json:"created"`
-	// Model 是排队时固定的模型名。
+	// Model 在签收时固定。交付旧演示任务时用 model.DisplayName 遮蔽疑似凭据的名称，核账须读原任务。
 	Model string `json:"model"`
 }
 

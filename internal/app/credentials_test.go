@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Yhltmxh/Zhinian/internal/chat"
 	"github.com/Yhltmxh/Zhinian/internal/ime"
@@ -292,4 +293,87 @@ func TestOldChatAliasesMaskedAfterReconciliation(t *testing.T) {
 	if original, e := a.readChatJob(j.ID); e != nil || original.Recipient != r.Recipient {
 		t.Fatal("交付时改写了历史", e)
 	}
+}
+
+// 按旧版允许的演示选项制作一份完整的签收和回答。当前设置入口已拒绝这种别名，
+// 因而从原会话和批准记录开始，登记演示尝试并在重开后核对交付，不在磁盘上改写凭据或旧任务。
+func TestOldChatCompletedUsageAfterRestart(t *testing.T) {
+	root := t.TempDir()
+	ctx := t.Context()
+	a := NewIMEDemo(openApp(t, root).data)
+	id := setupChat(t, a)
+	source := model.Recipient{Profile: modelChange().Profiles.Global, Revision: 1}
+	source.Profile.Account, source.Profile.Name = "SK-测试组", "sk-sample"
+	c := chatSend(t, a, id, "3", "只回复收到", 0)
+	status, err := a.policy.Status()
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := a.chatRequest(ctx, c.ChatQuery, a.chatSession(status, id), nil, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := req.Plan()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Scope = plan.Digest()
+	c.Ticket, err = a.policy.PreviewChat(ctx, c.head(), plan, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	accepted, _, err := a.policy.ApproveOffline(ctx, c.command(policy.Offline), plan, c.Scope, c.Ticket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Job, req.Approval = policy.OfflineJob(c.ExpectedIdentity, c.RequestKey), accepted.ID
+	key, err := req.ResultKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg := chat.Record{Session: id, Turn: chat.Turn{Job: req.Job, Input: c.Input}}
+	if err = msg.Save(ctx, a.data, a.policy, req.Dialogue.Store); err != nil {
+		t.Fatal(err)
+	}
+	r := chatRecord{
+		Schema: 1, Session: id, Seq: 1, Step: plan.Step(), Command: chatDigest(c), Input: chatDigest(c.Input), Intake: c.Intake,
+		Read: req.Dialogue.Read, Store: req.Dialogue.Store, Scope: c.Scope, Evidence: plan.Evidence()[0], Result: key, Recipient: source,
+		Job: ModelJob{ID: req.Job, Approval: req.Approval, Model: source.Profile.Name, Created: time.Now().UTC()},
+	}
+	for _, state := range []string{"queued", "running"} {
+		r, err = a.saveChatJob(r, state)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	wait, err := model.Call(ctx, a.data, a.policy, req, model.Fixed("收到"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = wait(ctx); err != nil {
+		t.Fatal(err)
+	}
+	msg.Answer = "收到"
+	if err = msg.Save(ctx, a.data, a.policy, r.Store); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = a.saveChatJob(r, "completed"); err != nil {
+		t.Fatal(err)
+	}
+	a.Stop()
+	closeApp(t, a)
+	b := chatDemo(t, root)
+	v, err := b.ChatTurns(ctx, id)
+	if err != nil || len(v.Turns) != 1 || v.Turns[0].Answer != "收到" || len(v.Usage.Tasks) != 1 || b.ConfirmDelivery(ctx, v) != nil {
+		t.Fatal("旧回答没有通过原记录核对", err)
+	}
+	panel, err := b.ListChatJobs(ctx)
+	if err != nil || len(panel.Jobs) != 1 || len(panel.Models) != 1 || panel.Overall.Total.Known != "150" || b.ConfirmDelivery(ctx, panel) != nil {
+		t.Fatal("旧用量无法核对", err)
+	}
+	label := v.Turns[0].Recipient.Profile.Name
+	if label == "" || v.Turns[0].Task.Model != label || v.Usage.Tasks[0].Model != label || panel.Models[0].Model != label || panel.Jobs[0].Task.Model != label {
+		t.Fatal("历史模型名展示不一致")
+	}
+	ensureOmitted(t, []any{v, panel}, "SK-测试组", "sk-sample")
 }

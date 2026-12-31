@@ -22,7 +22,7 @@ export const progress = {
 function state(v: unknown): v is keyof typeof progress {
   return typeof v === "string" && Object.hasOwn(progress, v);
 }
-/** 核对任务和分组实际使用的模型标识。 */
+/** 核对任务和用量分组的展示标识。旧演示的疑似敏感模型名可能已换成编号。 */
 export function modelName(v: unknown): v is string {
   return (
     typeof v === "string" && /^[a-zA-Z0-9][a-zA-Z0-9_./:-]{0,127}$/u.test(v)
@@ -33,7 +33,7 @@ export function modelName(v: unknown): v is string {
 export function modelJob(
   value: unknown,
   expected?: {
-    /** 已确认的模型标识。 */ model: string;
+    /** 与回执一致的模型展示标识。 */ model: string;
     /** 只复用时必须查回原任务。 */ existing?: string;
   },
 ) {
@@ -276,7 +276,7 @@ export function modelJobs(value: unknown) {
 export function verifyUsage<
   T extends {
     /** 签收任务号。 */ id: string;
-    /** 同一次尝试核准的模型标识。 */ model: string;
+    /** 同一次尝试的模型展示标识。 */ model: string;
   },
 >(
   usage: unknown,
