@@ -2,6 +2,7 @@
 import { count, grantID, invalid, nonempty, record } from "../api.ts";
 import { digest, type Grant, type Head } from "../permissions.ts";
 import { sameHead } from "../ime/versions.ts";
+import { currentKey, type Access, type Mode } from "./credentials.ts";
 import type { Available } from "../ime/notes.ts";
 
 /** 仅支持一个完整的非流式 HTTPS 接收方。 */
@@ -31,6 +32,7 @@ function alias(v: unknown): v is string {
   return (
     typeof v === "string" &&
     v.trim() === v &&
+    !/^(?:sk-|zhinian-offline-|bearer )/iu.test(v) &&
     /^[\p{L}\p{N}][\p{L}\p{N} _.-]{0,63}$/u.test(v)
   );
 }
@@ -61,6 +63,17 @@ function endpoint(v: unknown): v is string {
   );
 }
 
+/** 普通和隔离实例只采用这个服务及固定端点。 */
+export const deepSeek: Profile = {
+  provider: "DeepSeek",
+  account: "",
+  endpoint: "https://api.deepseek.com/chat/completions",
+  protocol: "chat-completions",
+  name: "deepseek-flash",
+  contextTokens: 65536,
+  outputTokens: 2048,
+};
+
 /** 表单和返回值共用同一组字段限制，未知字段整组拒绝。 */
 export function profile(v: unknown): v is Profile {
   return (
@@ -76,7 +89,12 @@ export function profile(v: unknown): v is Profile {
     count(v.contextTokens) &&
     v.outputTokens > 0 &&
     v.outputTokens < v.contextTokens &&
-    v.contextTokens <= 2 ** 24
+    v.contextTokens <= 2 ** 24 &&
+    (v.provider !== "DeepSeek" ||
+      (v.endpoint === deepSeek.endpoint &&
+        (v.name === deepSeek.name || v.name === "deepseek-v4-pro") &&
+        v.contextTokens <= 1000000 &&
+        v.outputTokens <= 384000))
   );
 }
 
@@ -95,7 +113,12 @@ export function settings(value: unknown): Settings {
     !record(profiles) ||
     Object.keys(profiles).length !== 2 ||
     !profile(profiles.global) ||
-    !(profiles.dictionary === null || profile(profiles.dictionary))
+    !(
+      profiles.dictionary === null ||
+      (profile(profiles.dictionary) &&
+        (profiles.dictionary.provider === "DeepSeek") ===
+          (profiles.global.provider === "DeepSeek"))
+    )
   )
     return invalid();
   return {
@@ -141,6 +164,44 @@ export const modelQuery = {
   parse: settings,
 };
 
+/** 按启动模式核对完整接收方。历史核对不要求原凭据仍在，预览另查当前版本。 */
+export function recipient(v: unknown, dictionary: boolean, mode: Mode) {
+  if (
+    !record(v) ||
+    !count(v.revision) ||
+    !v.revision ||
+    typeof v.override !== "boolean" ||
+    (!dictionary && v.override) ||
+    !profile(v.profile)
+  )
+    return invalid();
+  const base = {
+    profile: v.profile,
+    revision: v.revision,
+    override: v.override,
+  };
+  if (!mode) {
+    if (Object.keys(v).length !== 3 || v.profile.provider === "DeepSeek")
+      return invalid();
+    return base;
+  }
+  if (
+    v.mode !== mode ||
+    v.profile.provider !== "DeepSeek" ||
+    !digest(v.keyVersion) ||
+    (mode === "isolated"
+      ? !digest(v.target) || Object.keys(v).length !== 6
+      : Object.keys(v).length !== 5)
+  )
+    return invalid();
+  return {
+    ...base,
+    mode,
+    keyVersion: v.keyVersion,
+    ...(mode === "isolated" ? { target: v.target } : {}),
+  };
+}
+
 /** 只在本页核对的原文、设置、策略和后台预览全部吻合时显示。 */
 export async function preview(
   value: unknown,
@@ -149,7 +210,15 @@ export async function preview(
   current: Settings,
   grants: Grant[] = [],
   demo = false,
+  access?: Access,
 ) {
+  const mode =
+    current.profiles?.global.provider === "DeepSeek" ? access?.mode : "";
+  if (
+    mode === undefined ||
+    (current.profiles?.global.provider === "DeepSeek" && !mode)
+  )
+    return invalid();
   if (
     !record(value) ||
     Object.keys(value).some(
@@ -170,19 +239,22 @@ export async function preview(
           "retry",
         ].includes(k),
     ) ||
-    ("offline" in value && (!demo || value.offline !== true)) ||
+    ("offline" in value &&
+      (!((demo && !mode) || mode === "isolated") || value.offline !== true)) ||
     (("existing" in value || "pending" in value || "retry" in value) &&
       !value.offline) ||
     ("existing" in value && !digest(value.existing)) ||
     ("pending" in value && value.pending !== true) ||
     ("retry" in value && !digest(value.retry)) ||
-    value.simulation !== true ||
+    value.simulation !== !mode ||
+    (!!mode && (value.approved !== "" || value.recorded !== "")) ||
     !sameHead(value.head, head) ||
     !digest(value.scope) ||
     !current.profiles
   )
     return invalid();
-  const { recipient, template, fields, approved, recorded, ticket } = value;
+  const { template, fields, approved, recorded, ticket } = value;
+  const target = recipient(value.recipient, true, mode);
   const now = Math.floor(Date.now() / 1000);
   if (
     !record(ticket) ||
@@ -214,12 +286,13 @@ export async function preview(
     return invalid();
   const chosen = current.profiles.dictionary ?? current.profiles.global;
   if (
-    !record(recipient) ||
-    Object.keys(recipient).length !== 3 ||
-    recipient.revision !== current.revision ||
-    recipient.override !== (current.profiles.dictionary !== null) ||
-    !profile(recipient.profile) ||
-    !same(recipient.profile, chosen)
+    target.revision !== current.revision ||
+    target.override !== (current.profiles.dictionary !== null) ||
+    !same(target.profile, chosen) ||
+    (!!mode &&
+      (!("keyVersion" in target) ||
+        target.keyVersion !==
+          currentKey(access, target.override, current.revision)))
   )
     return invalid();
   if (
@@ -227,7 +300,8 @@ export async function preview(
     Object.keys(template).length !== 4 ||
     template.purpose !== "为选中笔记建议词条" ||
     template.step !== "dictionary.suggest" ||
-    template.version !== "1" ||
+    typeof template.version !== "string" ||
+    template.version !== (mode ? "2" : "1") ||
     !nonempty(template.instruction) ||
     template.instruction.length > 1024
   )
@@ -250,7 +324,9 @@ export async function preview(
   ).join("");
   if (
     fingerprint !==
-    "655cd2cd644e4ddb8bf33ed071ab6819127ad991722acbfa0b96228c1a6dc585"
+    (mode
+      ? "6aa09861bcb30fdf89c0320490783bbe08c041d41055a00abf5a28f13207c960"
+      : "655cd2cd644e4ddb8bf33ed071ab6819127ad991722acbfa0b96228c1a6dc585")
   )
     return invalid();
   const data = items.map((item, i) => {
@@ -275,12 +351,8 @@ export async function preview(
     ticket: { seal: ticket.seal, expires },
     approved,
     recorded,
-    simulation: true,
-    recipient: {
-      revision: current.revision,
-      override: recipient.override,
-      profile: chosen,
-    },
+    simulation: !mode,
+    recipient: target,
     template: {
       purpose: template.purpose,
       step: template.step,

@@ -117,3 +117,21 @@
 .model-usage {
   font-variant-numeric: tabular-nums;
 }
+
+.credential-section {
+  margin-block: 18px;
+}
+.credential-slot {
+  margin: 12px 0;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.credential-slot small {
+  display: block;
+  color: var(--muted);
+  margin: 6px 0 12px;
+}
+.model-fields input:read-only {
+  background: var(--soft);
+}

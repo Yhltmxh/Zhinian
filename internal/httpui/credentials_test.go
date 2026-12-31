@@ -79,3 +79,12 @@ func TestCredentialPromptDeadline(t *testing.T) {
 		}
 	}
 }
+
+// 设置中展示平台协议和隐私政策，但加载工作台不应预解析站外地址。
+func TestPlatformLinksDoNotPrefetch(t *testing.T) {
+	s, _ := taskServer(t, t.TempDir())
+	w := serve(s, request("GET", "/", "", ""))
+	if w.Code != 200 || w.Header().Get("X-DNS-Prefetch-Control") != "off" {
+		t.Fatal("缺少站外链接预取限制")
+	}
+}

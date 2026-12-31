@@ -14,6 +14,7 @@ import { allowed } from "../ime/notes.ts";
 import type { DraftActions } from "../ime/review.ts";
 import type { ReviewScope } from "../ime/useReview.ts";
 import { modelJob, modelJobs, progress } from "./jobs.ts";
+import { refusal } from "./jobs.ts";
 import { Usage } from "./Usage.tsx";
 import { resumeReview } from "./resume.ts";
 
@@ -245,6 +246,10 @@ export function ModelJobs({ token, expire, editor }: Props) {
               {j.cancelled && j.state !== "cancelled" && " · 已请求取消"}
             </p>
             {entry && <Usage value={entry.totals} />}
+            {entry?.reason && <p>{refusal[entry.reason]}</p>}
+            {entry?.requestNumber && (
+              <small>本机请求号 {entry.requestNumber}</small>
+            )}
             <div className="row spread">
               <Details job={j} entry={entry} />
               {active(j) && !j.cancelled && (

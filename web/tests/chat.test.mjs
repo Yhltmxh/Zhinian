@@ -189,3 +189,55 @@ test("三种用途按同一时点核账，不能漏项、重复或混入任务�
   ])
     assert.throws(() => chatJobs({ ...valued, ...patch }));
 });
+
+test("普通和隔离会话必须明示模式，预览只认对应的官方选项及凭据版本", () => {
+  const saved = {
+    ...profile,
+    provider: "DeepSeek",
+    endpoint: "https://api.deepseek.com/chat/completions",
+    name: "deepseek-flash",
+  };
+  for (const mode of ["local", "isolated"]) {
+    const v = { head, simulation: false, sessions: [session], mode };
+    assert.equal(sessions(v).mode, mode);
+    assert.throws(() => sessions({ ...v, simulation: true }));
+    assert.throws(() => sessions({ ...v, mode: "network" }));
+    const target = {
+      ...recipient,
+      profile: saved,
+      mode,
+      keyVersion: id,
+      ...(mode === "isolated" ? { target: id } : {}),
+    };
+    const call = (r) =>
+      verifyPreview(
+        {
+          head,
+          step: "chat.ask",
+          scope: id,
+          pending: false,
+          ticket: { seal: id, expires: Math.floor(Date.now() / 1000) + 600 },
+          messages,
+          recipient: r,
+        },
+        head,
+        "追问",
+        selected,
+        "chat.ask",
+        mode,
+      );
+    assert.equal(call(target).recipient.mode, mode);
+    for (const changed of [
+      { keyVersion: "" },
+      { mode: "demo" },
+      { target: "" },
+      { profile },
+      { profile: { ...saved, name: "other" } },
+      { profile: { ...saved, endpoint: "https://localhost/" } },
+      { key: "sensitive" },
+    ]) {
+      assert.throws(() => call({ ...target, ...changed }));
+    }
+    assert.throws(() => call(recipient));
+  }
+});

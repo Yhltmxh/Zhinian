@@ -28,7 +28,13 @@ const link = (p, name) => p.getByRole("link", { name, exact: true });
 const check = (p, name) => p.getByRole("checkbox", { name, exact: true });
 
 // 每次单独起空白实例，三个根互不嵌套，不继承个人环境。
-async function instance(browser, executable, run, simulation = false) {
+async function instance(
+  browser,
+  executable,
+  run,
+  simulation = false,
+  blank = false,
+) {
   const dir = await mkdtemp(join(tmpdir(), "知年选材-"));
   const data = join(dir, "data"),
     vault = join(dir, "合成主库"),
@@ -50,10 +56,7 @@ async function instance(browser, executable, run, simulation = false) {
     [
       "-data",
       data,
-      "-vault",
-      vault,
-      "-ime-export",
-      target,
+      ...(blank ? [] : ["-vault", vault, "-ime-export", target]),
       "-no-browser",
       ...(simulation ? ["-ime-demo"] : []),
     ],
@@ -2210,8 +2213,74 @@ async function lostApprovalDuringRevocation({ page, pair, step }) {
   await other.getByRole("button", { name: /撤销模拟批准/u }).waitFor();
 }
 
+/** 普通实例不挂载两库或输出目录，无模型时仍能新建会话。不得打开真实密钥窗口。 */
+export async function checkLocalDeepSeek(browser, executable) {
+  await instance(
+    browser,
+    executable,
+    async ({ page, step, posts }) => {
+      step("空白实例的本机会话与查词");
+      await link(page, "对话").click();
+      await button(page, "新建并允许本机保存").click();
+      await button(page, "允许读取并打开").click();
+      await page.getByLabel("本轮输入", { exact: true }).fill("查看词典");
+      const response = page.waitForResponse(
+        (r) => r.url().endsWith("/api/chat/dictionary") && r.ok(),
+        { timeout: 7000 },
+      );
+      await button(page, "允许接收并在本机核对").click();
+      await response;
+      step("固定接收方与合成账号");
+      await page.setViewportSize({ width: 360, height: 800 });
+      await link(page, "设置").click();
+      const s = page.getByRole("region", { name: "模型 API 设置" });
+      await s.getByText(/模型训练、评估和改进/u).waitFor();
+      await button(s, "编辑模型设置").click();
+      const group = s.getByRole("group", { name: "全局默认" });
+      const endpoint = group.getByLabel("HTTPS 端点");
+      assert.equal(
+        await endpoint.inputValue(),
+        "https://api.deepseek.com/chat/completions",
+      );
+      assert.equal(await endpoint.isEditable(), false);
+      assert.equal(
+        await group.getByLabel("模型标识").inputValue(),
+        "deepseek-flash",
+      );
+      await group.getByLabel("账号标识").fill("合成预览");
+      await check(s, "词典使用专用设置").check();
+      const dict = s.getByRole("group", { name: "词典专用" });
+      assert.equal(await dict.getByLabel("账号标识").inputValue(), "");
+      await dict.getByLabel("账号标识").fill("独立词典");
+      await dict.getByLabel("模型标识").selectOption("deepseek-v4-pro");
+      await button(s, "保存模型设置").click();
+      await s.getByText(/已保存模型设置/u).waitFor();
+      await s.getByText(/独立词典/u).waitFor();
+      assert.equal(await s.locator("input").count(), 0);
+      assert.equal(await button(s, "仅本次运行").count(), 2);
+      assert.equal(await button(s, "在本机保存").count(), 2);
+      assert.equal(await s.getByText("未配置", { exact: true }).count(), 2);
+      assert.ok(
+        await page.evaluate(() => document.body.scrollWidth <= innerWidth),
+      );
+      assert.ok(
+        !posts.some((p) =>
+          [
+            "/api/chat/send",
+            "/api/settings/credentials",
+            "/api/ime/model-jobs",
+          ].includes(p),
+        ),
+      );
+    },
+    false,
+    true,
+  );
+}
+
 /** 只在新建的临时数据根运行模型设置与本机请求试用。 */
 export async function checkModelFlow(browser, executable) {
+  await checkLocalDeepSeek(browser, executable);
   await instance(browser, executable, lostApprovalDuringRevocation);
   await instance(browser, executable, modelDraftConflict);
   await instance(browser, executable, modelApprovalFlow);

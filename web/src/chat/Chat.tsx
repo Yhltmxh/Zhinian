@@ -30,7 +30,7 @@ function title(s: { id: string; created: string }) {
   );
 }
 
-/** 合成实例内的会话入口。无读权会话始终与可打开的历史分列。 */
+/** 仅展示对应模式的会话。无读权会话始终与可打开的历史分列。 */
 export function Chat({ token, expire, onDirty }: Props) {
   const [id, select] = useState(() => {
     const origin: unknown = history.state;
@@ -74,7 +74,7 @@ export function Chat({ token, expire, onDirty }: Props) {
     () => ({
       path: "/api/chat/turns",
       lookup: { session: id },
-      parse: (v: unknown) => conversation(v, id),
+      parse: (v: unknown) => conversation(v, id, data?.mode),
       channel: list.channel,
       interval: (v: ReturnType<typeof conversation> | null) =>
         v?.turns.some(
@@ -84,7 +84,7 @@ export function Chat({ token, expire, onDirty }: Props) {
           : 3000,
       timeout: "核对本轮进度超时，请刷新。",
     }),
-    [id],
+    [id, data?.mode],
   );
   const result = useVisibleQuery(token, expire, source, !!active?.read);
   const view =
@@ -120,7 +120,12 @@ export function Chat({ token, expire, onDirty }: Props) {
     });
     action.submit(
       async (signal) => {
-        const key = await request("/api/chat/new", token, c, signal);
+        const key = await request(
+          "/api/chat/new",
+          token,
+          { ...c, mode: data.mode || undefined },
+          signal,
+        );
         return digest(key) ? key : invalid();
       },
       (key) => {
@@ -164,124 +169,141 @@ export function Chat({ token, expire, onDirty }: Props) {
         </button>
       </div>
       {error && <p role="alert">{error}</p>}
-      {data && !data.simulation ? (
-        <section className="panel">
-          <h2>离线试用</h2>
+      <div className="chat-layout">
+        <aside className="panel chat-sessions">
+          <h2>本机会话</h2>
           <p>
-            请在独立临时目录用 <code>-ime-demo</code> 启动，再到
-            <a href="#settings">设置</a>保存离线示例。当前实例未启用模拟问答。
+            {data?.mode === "local"
+              ? "在本机保存会话和词典修改。普通实例只预览模型请求。"
+              : "提交后在本机保存问题、所选轮次和离线回答。"}{" "}
+            仅用合成材料，可在设置中撤销许可。
           </p>
-        </section>
-      ) : (
-        <div className="chat-layout">
-          <aside className="panel chat-sessions">
-            <h2>本机会话</h2>
-            <p>
-              提交后在本机保存问题、所选轮次和模拟回答。仅用合成材料，可在设置中撤销许可。
-            </p>
+          <button
+            className="primary"
+            disabled={!data || action.pending}
+            onClick={create}
+          >
+            新建并允许本机保存
+          </button>
+          {message && <p role="alert">{message}</p>}
+          {action.pending && (
             <button
-              className="primary"
-              disabled={!data || action.pending}
-              onClick={create}
+              onClick={() => {
+                action.stopWaiting();
+                warn("已停止等待，请核对最新许可和会话。");
+                refresh();
+              }}
             >
-              新建并允许本机保存
+              停止等待
             </button>
-            {message && <p role="alert">{message}</p>}
-            {action.pending && (
-              <button
-                onClick={() => {
-                  action.stopWaiting();
-                  warn("已停止等待，请核对最新许可和会话。");
-                  refresh();
-                }}
-              >
-                停止等待
-              </button>
-            )}
-            <h3>可读会话</h3>
-            {rows
-              .filter((s) => s.read)
-              .map((s) => (
-                <div key={s.id}>
-                  <button
-                    disabled={action.pending}
-                    aria-current={s.id === id ? "true" : undefined}
-                    onClick={() => {
-                      if (s.id !== id && discard()) choose(s.id);
-                    }}
-                  >
-                    打开会话 {title(s)}
-                  </button>
-                  <small>
-                    阅读许可 #{s.read.slice(-8)}{" "}
-                    {s.store ? "· 保存许可 #" + s.store.slice(-8) : "· 已停存"}
-                  </small>
-                </div>
-              ))}
-            {!rows.some((s) => s.read) && <small>还没有可读的会话。</small>}
-            {rows.some((s) => !s.read) && (
-              <>
-                <h3>待读取许可</h3>
-                <p>授权后可以查看这段会话的历史和后续轮次。</p>
-                {rows
-                  .filter((s) => !s.read)
-                  .map((s) => (
-                    <div key={s.id}>
-                      <small>
-                        {title(s)} · 保存许可 #{s.store.slice(-8)}
-                      </small>
-                      <button
-                        disabled={action.pending}
-                        onClick={() => open(s.id)}
-                      >
-                        允许读取并打开
-                      </button>
-                    </div>
-                  ))}
-              </>
-            )}
-          </aside>
-          <div className="chat-main">
-            <div className="row spread">
-              <span className="tag">离线模拟 · 不连接外部服务</span>
-              <a href="#settings">模型与许可设置</a>
-            </div>
-            {result.error && <p role="alert">{result.error}</p>}
-            {id ? (
-              <fieldset className="chat-field" disabled={action.pending}>
-                <Room
-                  key={id}
-                  publish={exporting ? null : publish}
-                  update={update}
+          )}
+          <h3>可读会话</h3>
+          {rows
+            .filter((s) => s.read)
+            .map((s) => (
+              <div key={s.id}>
+                <button
+                  disabled={action.pending}
+                  aria-current={s.id === id ? "true" : undefined}
+                  onClick={() => {
+                    if (s.id !== id && discard()) choose(s.id);
+                  }}
+                >
+                  打开会话 {title(s)}
+                </button>
+                <small>
+                  阅读许可 #{s.read.slice(-8)}{" "}
+                  {s.store ? "· 保存许可 #" + s.store.slice(-8) : "· 已停存"}
+                </small>
+              </div>
+            ))}
+          {!rows.some((s) => s.read) && <small>还没有可读的会话。</small>}
+          {rows.some((s) => !s.read) && (
+            <>
+              <h3>待读取许可</h3>
+              <p>授权后可以查看这段会话的历史和后续轮次。</p>
+              {rows
+                .filter((s) => !s.read)
+                .map((s) => (
+                  <div key={s.id}>
+                    <small>
+                      {title(s)} · 保存许可 #{s.store.slice(-8)}
+                    </small>
+                    <button
+                      disabled={action.pending}
+                      onClick={() => open(s.id)}
+                    >
+                      允许读取并打开
+                    </button>
+                  </div>
+                ))}
+            </>
+          )}
+        </aside>
+        <div className="chat-main">
+          <div className="row spread">
+            <span className="tag">
+              {data?.mode === "isolated"
+                ? "离线验证 · 本机 HTTPS 接收端"
+                : data?.mode === "local"
+                  ? "离线验证 · 本机查改和预览"
+                  : "离线模拟 · 不连接外部服务"}
+            </span>
+            <a href="#settings">模型与许可设置</a>
+          </div>
+          {result.error && <p role="alert">{result.error}</p>}
+          {id ? (
+            <fieldset className="chat-field" disabled={action.pending}>
+              <Room
+                key={id}
+                publish={exporting ? null : publish}
+                update={update}
+                token={token}
+                expire={expire}
+                view={view}
+                revoked={!!data && !active?.read}
+                mark={mark}
+                refresh={changed}
+              />
+              {exporting > 0 && (
+                <ChatExport
                   token={token}
                   expire={expire}
-                  view={view}
-                  revoked={!!data && !active?.read}
-                  mark={mark}
-                  refresh={changed}
+                  version={exporting}
+                  close={() => publish(0)}
                 />
-                {exporting > 0 && (
-                  <ChatExport
-                    token={token}
-                    expire={expire}
-                    version={exporting}
-                    close={() => publish(0)}
-                  />
-                )}
-              </fieldset>
-            ) : (
-              <section className="panel chat-start">
-                <h2>试试连续追问</h2>
-                <p>
-                  新建会话并允许本机读取即可查改词典。体验模拟问答时，请先在设置中填入并保存离线示例。
-                </p>
-                <p>本次活动 A 是步行，B 是骑车。请只回复收到</p>
-                <p>收到回答后，勾选这轮问答，再问「刚才的 B 是什么？」</p>
-              </section>
-            )}
-          </div>
+              )}
+            </fieldset>
+          ) : (
+            <section className="panel chat-start">
+              {data?.mode === "local" ? (
+                <>
+                  <h2>先从本机查词开始</h2>
+                  <p>
+                    新建会话并允许读取，输入「查看词典」。查词和修改不需要模型，保存新版前还要核对差异。
+                  </p>
+                  <p>
+                    配置 DeepSeek
+                    合成凭据后，可核对待发问题和选中的上文。当前实例不会发送。
+                  </p>
+                </>
+              ) : (
+                <>
+                  <h2>试试连续追问</h2>
+                  <p>
+                    新建会话并允许本机读取即可查改词典。
+                    {data?.mode === "isolated"
+                      ? "体验问答时，先在设置中保存 DeepSeek 选项并生成合成凭据。"
+                      : "体验模拟问答时，请先在设置中填入并保存离线示例。"}
+                  </p>
+                  <p>本次活动 A 是步行，B 是骑车。请只回复收到</p>
+                  <p>收到回答后，勾选这轮问答，再问「刚才的 B 是什么？」</p>
+                </>
+              )}
+            </section>
+          )}
         </div>
-      )}
+      </div>
     </section>
   );
 }

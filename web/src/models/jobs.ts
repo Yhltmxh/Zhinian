@@ -137,10 +137,29 @@ const statuses = [
   "unknown",
 ];
 
+/** 平台错误只映射到本机固定提示，不展示原始错误。 */
+export const refusal = {
+  auth: "合成凭据未获接受。请核对账号和凭据，重新预览后另行决定。",
+  balance: "模拟余额不足。实际余额请到原平台核对，知年不查询余额。",
+  rate: "模拟服务限流。已暂停同一服务的请求，不会自动重试或改用其他模型。",
+};
+
 function taskUsage(v: unknown) {
   if (
     !record(v) ||
-    Object.keys(v).length !== 6 ||
+    Object.keys(v).length !==
+      6 + Number("reason" in v) + Number("requestNumber" in v) ||
+    ("reason" in v &&
+      !(
+        (v.state === "rejected" &&
+          (v.reason === "auth" || v.reason === "balance")) ||
+        (v.state === "limited" && v.reason === "rate")
+      )) ||
+    ("requestNumber" in v &&
+      !(
+        typeof v.requestNumber === "string" &&
+        /^trial-request-[1-9][0-9]{0,17}$/u.test(v.requestNumber)
+      )) ||
     !digest(v.job) ||
     !digest(v.attempt) ||
     !instant(v.started) ||
@@ -158,11 +177,17 @@ function taskUsage(v: unknown) {
     return invalid();
   return {
     ...g,
+    reason:
+      v.reason === "auth" || v.reason === "balance" || v.reason === "rate"
+        ? v.reason
+        : undefined,
+    requestNumber:
+      typeof v.requestNumber === "string" ? v.requestNumber : undefined,
     job: v.job,
     attempt: v.attempt,
     started: v.started,
     state: v.state,
-  };
+  } as const;
 }
 
 // 只核对同一响应中的分项和汇总。禁止把先前页面读数累加到最新一轮。

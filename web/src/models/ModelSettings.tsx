@@ -2,8 +2,11 @@
 import { useRef, useState } from "react";
 import { feedback, Rejected, request, requestKey } from "../api.ts";
 import { useAction } from "../action.ts";
+import { Credentials, PlatformNotice } from "./KeyPanel.tsx";
+import { accessQuery, type Mode } from "./credentials.ts";
 import { useVisibleQuery } from "../useVisibleQuery.ts";
 import {
+  deepSeek,
   modelQuery,
   profile,
   savedSettings,
@@ -37,6 +40,7 @@ interface FieldsProps {
 }
 
 function Fields({ title, value, change }: FieldsProps) {
+  const fixed = value.provider === "DeepSeek";
   return (
     <fieldset className="model-fields">
       <legend>{title}</legend>
@@ -46,6 +50,7 @@ function Fields({ title, value, change }: FieldsProps) {
           <input
             required
             maxLength={128}
+            readOnly={fixed}
             value={value.provider}
             onChange={(e) => change({ ...value, provider: e.target.value })}
           />
@@ -67,6 +72,7 @@ function Fields({ title, value, change }: FieldsProps) {
             maxLength={512}
             spellCheck={false}
             placeholder="完整地址，不带密钥和查询参数"
+            readOnly
             value={value.endpoint}
             onChange={(e) => change({ ...value, endpoint: e.target.value })}
           />
@@ -79,20 +85,30 @@ function Fields({ title, value, change }: FieldsProps) {
         </label>
         <label>
           模型标识
-          <input
-            required
-            maxLength={128}
-            spellCheck={false}
-            value={value.name}
-            onChange={(e) => change({ ...value, name: e.target.value })}
-          />
+          {fixed ? (
+            <select
+              value={value.name}
+              onChange={(e) => change({ ...value, name: e.target.value })}
+            >
+              <option>deepseek-flash</option>
+              <option>deepseek-v4-pro</option>
+            </select>
+          ) : (
+            <input
+              required
+              maxLength={128}
+              spellCheck={false}
+              value={value.name}
+              onChange={(e) => change({ ...value, name: e.target.value })}
+            />
+          )}
         </label>
         <label>
           上下文容量（Token）
           <input
             type="number"
             min={2}
-            max={2 ** 24}
+            max={fixed ? 1000000 : 2 ** 24}
             required
             value={value.contextTokens || ""}
             onChange={(e) =>
@@ -105,6 +121,7 @@ function Fields({ title, value, change }: FieldsProps) {
           <input
             type="number"
             min={1}
+            max={fixed ? 384000 : undefined}
             required
             value={value.outputTokens || ""}
             onChange={(e) =>
@@ -119,6 +136,7 @@ function Fields({ title, value, change }: FieldsProps) {
 
 /** 编辑期间保留进入表单时的原修订，不能读到更新后静默替换。 */
 interface EditorProps {
+  /** 空模式仅允许旧示例。 */ mode: Mode;
   /** 打开表单时的本机设置。 */ initial: Settings;
   /** 等待提交时锁定表单。 */ pending: boolean;
   /** 当前设置变化后只允许放弃重看。 */ stale: boolean;
@@ -126,9 +144,19 @@ interface EditorProps {
   /** 返回设置摘要，不提交。 */ close: () => void;
 }
 
-function Editor({ initial, pending, stale, save, close }: EditorProps) {
-  const [global, setGlobal] = useState(initial.profiles?.global ?? blank);
-  const [special, setSpecial] = useState(initial.profiles?.dictionary ?? null);
+function Editor({ mode, initial, pending, stale, save, close }: EditorProps) {
+  const compatible =
+    initial.profiles &&
+    (initial.profiles.global.provider === "DeepSeek"
+      ? !!mode
+      : mode !== "isolated");
+  const [global, setGlobal] = useState(
+    (compatible && initial.profiles?.global) || (mode ? deepSeek : blank),
+  );
+  const [special, setSpecial] = useState<Profile | null>(
+    (compatible && initial.profiles?.dictionary) || null,
+  );
+  const deep = global.provider === "DeepSeek";
   const [own, setOwn] = useState(!!special);
   const [error, setError] = useState("");
   function submit() {
@@ -152,11 +180,26 @@ function Editor({ initial, pending, stale, save, close }: EditorProps) {
       <fieldset className="model-edit" disabled={pending || stale}>
         <legend>编辑模型设置</legend>
         <p>请只填合成示例，不要粘贴密钥。保存后须重新核对请求。</p>
-        {!initial.profiles && (
+        {mode && !deep && (
+          <button
+            type="button"
+            onClick={() => {
+              setGlobal(deepSeek);
+              setSpecial(null);
+              setOwn(false);
+              setError("");
+            }}
+          >
+            改用 DeepSeek
+          </button>
+        )}
+        {mode !== "isolated" && !initial.profiles && (
           <button
             type="button"
             onClick={() => {
               setGlobal(example);
+              setSpecial(null);
+              setOwn(false);
               setError("");
             }}
           >
@@ -169,7 +212,8 @@ function Editor({ initial, pending, stale, save, close }: EditorProps) {
             type="checkbox"
             checked={own}
             onChange={(e) => {
-              if (e.target.checked && !special) setSpecial(global);
+              if (e.target.checked && !special)
+                setSpecial(deep ? deepSeek : global);
               setOwn(e.target.checked);
             }}
           />
@@ -205,8 +249,11 @@ interface Props {
 /** 工作台保存后主动重查并通知其他页，不广播选项。未收到回执时不自动重交。 */
 export function ModelSettings({ token, expire, verified }: Props) {
   const view = useVisibleQuery(token, expire, modelQuery, verified);
+  const access = useVisibleQuery(token, expire, accessQuery, verified);
   const action = useAction(expire);
-  const [initial, setInitial] = useState<Settings | null>(null);
+  const [initial, setInitial] = useState<(Settings & { mode: Mode }) | null>(
+    null,
+  );
   const [notice, setNotice] = useState("");
   const title = useRef<HTMLHeadingElement>(null);
   function close() {
@@ -217,6 +264,7 @@ export function ModelSettings({ token, expire, verified }: Props) {
     close();
     setNotice(message);
     view.refresh();
+    access.refresh();
     if (typeof BroadcastChannel === "undefined") return;
     const bus = new BroadcastChannel(modelQuery.channel);
     bus.postMessage("refresh");
@@ -241,7 +289,7 @@ export function ModelSettings({ token, expire, verified }: Props) {
           cmd,
         ),
       (saved) =>
-        finish("已保存模型设置，修订 " + saved.revision + "。未连接服务。"),
+        finish("已保存模型设置，修订 " + saved.revision + "。尚未连接服务。"),
       (err) => {
         if (err instanceof Rejected) {
           // 明确拒绝时保留用户原输入，绝不把新的修订补到旧决定中。
@@ -253,6 +301,11 @@ export function ModelSettings({ token, expire, verified }: Props) {
       },
     );
   }
+  const valid =
+    access.data &&
+    (!access.data.keys || access.data.keys.revision === view.data?.revision)
+      ? access.data
+      : null;
   const saved = view.data?.profiles;
   const active = saved?.dictionary ?? saved?.global;
   return (
@@ -265,24 +318,37 @@ export function ModelSettings({ token, expire, verified }: Props) {
         <h2 tabIndex={-1} ref={title}>
           模型 API 设置
         </h2>
-        <span className="tag">仅本机模拟</span>
+        <span className="tag">
+          {valid?.mode === "isolated"
+            ? "离线验证 · 本机 HTTPS"
+            : valid?.mode === "local"
+              ? "离线验证 · 仅预览"
+              : "仅本机模拟"}
+        </span>
       </div>
-      <p>
-        可在「词表」用选中的标题和标签预览请求。不会探测端点或调用模型。隔离试用只统计离线任务的模拟
-        Token 用量。费用由 API 平台管理。
-      </p>
+      {valid?.mode ? (
+        <PlatformNotice />
+      ) : (
+        <p>
+          可在「词表」用选中的标题和标签预览请求。不会探测端点或调用模型。隔离试用只统计模拟
+          Token 用量。
+        </p>
+      )}
       {notice && (
         <p role="status" className="notice">
           {notice}
         </p>
       )}
-      {view.error && <p role="alert">{view.error}</p>}
+      {(view.error || access.error) && (
+        <p role="alert">{view.error || access.error}</p>
+      )}
       {initial ? (
         <>
           {!view.error && !view.data && <p role="status">正在核对模型设置…</p>}
           {/* 收到其他页的刷新信号时保留草稿，核实修订前不得提交。 */}
-          <div hidden={!view.data}>
+          <div hidden={!view.data || !valid}>
             <Editor
+              mode={initial.mode}
               initial={initial}
               pending={action.pending}
               stale={initial.revision !== view.data?.revision}
@@ -291,7 +357,7 @@ export function ModelSettings({ token, expire, verified }: Props) {
             />
           </div>
         </>
-      ) : view.error ? null : !view.data ? (
+      ) : view.error || access.error ? null : !view.data || !valid ? (
         <p role="status">正在核对模型设置…</p>
       ) : (
         <>
@@ -303,21 +369,32 @@ export function ModelSettings({ token, expire, verified }: Props) {
                 </strong>{" "}
                 · {active.provider} / {active.name} · 修订 {view.data.revision}
               </>
+            ) : valid.mode ? (
+              "尚未设置。选择 DeepSeek 并填写账号别名，保存后可录入合成凭据。"
             ) : (
               "尚未设置。编辑时可填入离线示例。"
             )}
           </p>
           <div className="row">
             <button
+              disabled={action.pending}
               onClick={() => {
                 setNotice("");
-                setInitial(view.data);
+                if (view.data) setInitial({ ...view.data, mode: valid.mode });
               }}
             >
               编辑模型设置
             </button>
             {active && <a href="#ime">到词表选材</a>}
+            {valid.mode && <a href="#chat">打开对话</a>}
           </div>
+          <Credentials
+            token={token}
+            settings={view.data}
+            current={valid}
+            action={action}
+            finish={finish}
+          />
         </>
       )}
     </section>

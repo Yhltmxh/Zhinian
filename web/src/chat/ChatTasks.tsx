@@ -1,6 +1,7 @@
 /** 任务页只展示进度和用量。打开原会话后才能读取问题及回答。 */
 import { useAction } from "../action.ts";
 import { request, requestKey } from "../api.ts";
+import { refusal } from "../models/jobs.ts";
 import { Usage } from "../models/Usage.tsx";
 import { useVisibleQuery } from "../useVisibleQuery.ts";
 import { chatJobs, chatTask } from "./records.ts";
@@ -114,6 +115,8 @@ export function ChatTasks({
                 {t.approval.slice(-8)}
               </p>
               {u && <Usage value={u.totals} />}
+              {u?.reason && <p>{refusal[u.reason]}</p>}
+              {u?.requestNumber && <small>本机请求号 {u.requestNumber}</small>}
               <details>
                 <summary>任务与尝试编号</summary>
                 <p>任务 {t.id}</p>

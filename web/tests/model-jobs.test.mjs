@@ -214,3 +214,40 @@ test("签收与复用的模型必须来自当前预览，指定原任务时要�
   );
   assert.deepEqual(modelJob(job, { model: "demo", existing: job.id }), job);
 });
+
+test("只按已核对的状态展示拒绝原因和本机接收编号", () => {
+  for (const [state, reason] of [
+    ["rejected", "auth"],
+    ["rejected", "balance"],
+    ["limited", "rate"],
+  ]) {
+    const read = (extra) =>
+      modelJobs({
+        ...panel,
+        jobs: [{ ...job, state }],
+        usage: {
+          ...panel.usage,
+          tasks: [
+            {
+              ...attempt,
+              state,
+              reason,
+              requestNumber: "trial-request-42",
+              ...extra,
+            },
+          ],
+        },
+      });
+    const info = read({}).usage.tasks[0];
+    assert.equal(info.reason, reason);
+    assert.equal(info.requestNumber, "trial-request-42");
+    for (const v of [
+      { reason: "free text" },
+      { reason: state === "limited" ? "auth" : "rate" },
+      { requestNumber: "ZHINIAN-OFFLINE-secret" },
+      { requestNumber: "" },
+      { reason: null },
+    ])
+      assert.throws(() => read(v));
+  }
+});
