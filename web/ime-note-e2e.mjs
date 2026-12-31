@@ -1711,6 +1711,8 @@ async function modelDraftConflict({ page, step, pair }) {
   await preview.getByText("256 Token", { exact: true }).waitFor();
   assert.ok(!(await check(preview, consent).isChecked()));
   assert.match(await preview.innerText(), /尚未发布的词表导出/u);
+  assert.match(await preview.innerText(), /备份.*结束后重新预览/u);
+  assert.doesNotMatch(await preview.innerText(), /中止.*备份/u);
 }
 
 async function lostApprovalDuringRevocation({ page, pair, step }) {

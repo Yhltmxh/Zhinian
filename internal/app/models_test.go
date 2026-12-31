@@ -88,3 +88,63 @@ func TestModelSettingsStayOutOfBackup(t *testing.T) {
 		}
 	}
 }
+
+func TestModelApprovalWaitsForBackup(t *testing.T) {
+	ctx, vault, target := t.Context(), t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(vault, "合成编号.md"), []byte(dictionaryNote), 0600); err != nil {
+		t.Fatal(err)
+	}
+	a := openBackupApp(t, t.TempDir(), vault, target)
+	defer closeApp(t, a)
+	defer a.Stop()
+	c := chooseBackup(t, a, "1", "2")
+	dir := panelForTest(t, a).Vault
+	notes, err := a.ListIMENotes(ctx, IMENoteList{ID: dir.ID, Read: dir.Grant})
+	if err != nil || len(notes.Items) != 1 {
+		t.Fatal("无法核实合成笔记", err)
+	}
+	f := noteCase{a: a, note: IMENote{Note: notes.Items[0].ID, Read: dir.Grant}}
+	q := f.choose(t)
+	if _, err := a.SetModelSettings(ctx, modelChange()); err != nil {
+		t.Fatal(err)
+	}
+	v, err := a.PreviewModel(ctx, q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := modelDecision(t, a, q, v)
+	c.Decision = decide(t, a, "2")
+	j := backupOnce(t, a, c)
+	before, err := a.policy.Head()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.PreviewModel(ctx, q); !errors.Is(err, ErrBackingUp) {
+		t.Fatal("备份期间仍预览", err)
+	}
+	if err := a.ConfirmDelivery(ctx, v); !errors.Is(err, ErrBackingUp) {
+		t.Fatal("备份期间仍交付", err)
+	}
+	if _, err := a.ApproveModel(ctx, cmd); !errors.Is(err, ErrBackingUp) {
+		t.Fatal("备份期间仍受理模拟批准", err)
+	}
+	if after, err := a.policy.Head(); err != nil || before != after {
+		t.Fatal("被拒的模拟批准改变了许可", err)
+	}
+	if err := a.runBackup(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(target, "ZhinianBackups", j.ID+".zip")); err != nil {
+		t.Fatal("批准尝试妨碍备份", err)
+	}
+	if _, err := a.ApproveModel(ctx, cmd); !errors.Is(err, ErrConflict) {
+		t.Fatal("备份后仍沿用之前的预览", err)
+	}
+	fresh, err := a.PreviewModel(ctx, q)
+	if err != nil || fresh.Approved != "" || fresh.Recorded != "" {
+		t.Fatal("未能在备份结束后重新预览", err)
+	}
+	if _, err := a.ApproveModel(ctx, modelDecision(t, a, q, fresh)); err != nil {
+		t.Fatal("新预览无法批准", err)
+	}
+}

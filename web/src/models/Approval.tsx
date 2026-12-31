@@ -92,7 +92,9 @@ export function Approval({
           {view.recorded && (
             <p>上次模拟批准已结束，历史回执 #{view.recorded.slice(-8)}。</p>
           )}
-          <p>批准会停止尚未发布的词表导出，也可能中止进行中的备份。</p>
+          <p>
+            批准会停止尚未发布的词表导出。若正在备份，请等备份结束后重新预览。
+          </p>
           <label className="ime-choice">
             <input
               type="checkbox"
