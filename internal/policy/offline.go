@@ -2,7 +2,7 @@ package policy
 
 import "context"
 
-// Offline 只准本次词条任务使用单次离线传输替身。它不能授予真实外发权。
+// Offline 只准本次任务按核准用途使用单次离线传输替身。它不能授予真实外发权。
 const Offline Action = "offline"
 
 const wordStep = "dictionary.suggest"
@@ -37,8 +37,8 @@ type OfflinePermit struct {
 func (p OfflinePermit) Current() bool { return p.current != nil && p.current() }
 
 // ApproveOffline 只接受本批预览明确提交的离线派发决定。重交核账不续期。
-func (p *Policy) ApproveOffline(ctx context.Context, c LocalCommand, plan WordPlan, scope string, ticket PreviewSeal) (Receipt, bool, error) {
-	if c.Action != Offline || plan.step != wordStep {
+func (p *Policy) ApproveOffline(ctx context.Context, c LocalCommand, plan ModelPlan, scope string, ticket PreviewSeal) (Receipt, bool, error) {
+	if c.Action != Offline || (plan.dialogue == nil && plan.step != wordStep) {
 		return Receipt{}, false, ErrDenied
 	}
 	return p.approvePlan(ctx, c, plan, scope, ticket)
@@ -46,7 +46,7 @@ func (p *Policy) ApproveOffline(ctx context.Context, c LocalCommand, plan WordPl
 
 // AcquireOffline 与撤销共用提交锁。持锁者仅可复核并同步移交一次不可变请求，等待前须释放。
 // 重启、到期、原件变化或撤权后均不能取得旧许可。
-func (p *Policy) AcquireOffline(ctx context.Context, grant string, plan WordPlan) (OfflinePermit, func(), error) {
+func (p *Policy) AcquireOffline(ctx context.Context, grant string, plan ModelPlan) (OfflinePermit, func(), error) {
 	p.mu.Lock()
 	permit, err := p.offlinePermit(ctx, grant, plan)
 	if err != nil {
@@ -54,7 +54,7 @@ func (p *Policy) AcquireOffline(ctx context.Context, grant string, plan WordPlan
 		return OfflinePermit{}, nil, err
 	}
 	permit.current = func() bool {
-		if !plan.note.current() {
+		if !plan.current() {
 			return false
 		}
 		now := p.now()
@@ -63,7 +63,7 @@ func (p *Policy) AcquireOffline(ctx context.Context, grant string, plan WordPlan
 	return permit, p.mu.Unlock, nil
 }
 
-func (p *Policy) offlinePermit(ctx context.Context, grant string, plan WordPlan) (OfflinePermit, error) {
+func (p *Policy) offlinePermit(ctx context.Context, grant string, plan ModelPlan) (OfflinePermit, error) {
 	if err := ctx.Err(); err != nil {
 		return OfflinePermit{}, err
 	}

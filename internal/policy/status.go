@@ -41,6 +41,8 @@ type Status struct {
 	// Restrictions 不属于允许执行的权限，只能通过专门的选样入口处理。
 	Restrictions []Restriction `json:"-"`
 	// 只在进程内关联清单与阅读许可，不能把版本指纹序列化给页面。
+	// chatStores 保留被撤销的会话号，空许可只能查看仍获准的既有消息。
+	chatStores map[string]string
 	reads      map[string]string
 	categories map[string]string
 	// 历史保存号和命令摘要只供词表目录核账，含后来撤销的保存。
@@ -94,7 +96,7 @@ func (p *Policy) Status() (Status, error) {
 
 // 当前修订内重建有效决定。单次备份由签收任务展示和撤销，不列作可继续使用的权限。
 func (p *Policy) status(d decisions) Status {
-	result := Status{Head: p.head(d), simulated: make(map[string]Grant), offline: make(map[string]OfflinePermit), reads: make(map[string]string), categories: make(map[string]string), imeStores: make(map[string]string), resultStores: make(map[string]string)}
+	result := Status{chatStores: make(map[string]string), Head: p.head(d), simulated: make(map[string]Grant), offline: make(map[string]OfflinePermit), reads: make(map[string]string), categories: make(map[string]string), imeStores: make(map[string]string), resultStores: make(map[string]string)}
 	revoked := map[string]bool{}
 	seen := map[string]bool{}
 	now := p.now()
@@ -150,7 +152,11 @@ func (p *Policy) status(d decisions) Status {
 			if c.Action == Simulate {
 				result.simulated[key] = g
 			} else {
-				result.offline[id] = OfflinePermit{Approval: id, Retry: c.Retry, Job: OfflineJob(c.ExpectedIdentity, c.RequestKey), Step: wordStep, Scope: key, Recipient: c.Simulation.Recipient, expires: c.Simulation.Expires}
+				step := wordStep
+				if c.Source == "chat-model" {
+					step = c.Collection
+				}
+				result.offline[id] = OfflinePermit{Approval: id, Retry: c.Retry, Job: OfflineJob(c.ExpectedIdentity, c.RequestKey), Step: step, Scope: key, Recipient: c.Simulation.Recipient, expires: c.Simulation.Expires}
 			}
 			result.Grants = append(result.Grants, g)
 			continue
@@ -160,6 +166,14 @@ func (p *Policy) status(d decisions) Status {
 			// 仅显示当前修订仍可发布的单次许可，之后的决定已经使它失效。
 			if c.ExpectedRevision+1 != result.Head.Revision || p.activeExport != id {
 				continue
+			}
+		}
+		if c.Source == "chat" && c.Action == Store {
+			if _, seen := result.chatStores[c.Records[0]]; !seen {
+				result.chatStores[c.Records[0]] = ""
+				if !revoked[id] {
+					result.chatStores[c.Records[0]] = id
+				}
 			}
 		}
 		if c.Source == "ime" && c.Action == Store {

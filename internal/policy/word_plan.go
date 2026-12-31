@@ -95,8 +95,9 @@ func ProveNote(pin *local.PinnedMarkdown, dir Access, parts []NotePart) (NotePro
 	return n, nil
 }
 
-// WordPlan 是已对照本批数据的临时依据。核对范围不代表授权。
-type WordPlan struct {
+// ModelPlan 是已对照本批数据的临时依据。核对范围不代表授权。
+type ModelPlan struct {
+	dialogue  *dialogueProof
 	note      NoteProof
 	template  string
 	step      string
@@ -104,29 +105,32 @@ type WordPlan struct {
 }
 
 // Bind 逐项核对真正预览的字节和模板。接收方摘要必须由 model 从生效设置生成。
-func (n NoteProof) Bind(fields []Fragment, t WordTemplate, recipient string) (WordPlan, error) {
+func (n NoteProof) Bind(fields []Fragment, t WordTemplate, recipient string) (ModelPlan, error) {
 	if len(n.parts) == 0 || len(fields) != len(n.parts) || t.original == "" || t.digest() != t.original || !versionPattern.MatchString(recipient) {
-		return WordPlan{}, ErrDenied
+		return ModelPlan{}, ErrDenied
 	}
 	for i, f := range fields {
 		part := n.parts[i]
 		if f.Ref != "s"+strconv.Itoa(i+1) || f.Field != part.read.Collection || sum([]byte(f.Text)) != part.text {
-			return WordPlan{}, ErrDenied
+			return ModelPlan{}, ErrDenied
 		}
 	}
-	return WordPlan{note: n, template: t.original, step: t.Step, recipient: recipient}, nil
+	return ModelPlan{note: n, template: t.original, step: t.Step, recipient: recipient}, nil
 }
 
 // Digest 固定本机模拟用途、顺序、接收方和选项。未给重试或备用留出范围。
-func (p WordPlan) Digest() string {
-	if len(p.note.parts) == 0 {
+func (p ModelPlan) Digest() string {
+	if p.dialogue == nil && len(p.note.parts) == 0 {
 		return ""
 	}
 	return wordScope(p.template, p.recipient, p.records())
 }
 
-// Evidence 按批准顺序返回不随授权和路径变化的版本，供检查未决重叠。它不能代替当前读权。
-func (p WordPlan) Evidence() []string {
+// Evidence 返回笔记字段版本或本次问题摘要，供检查未决重叠。它不能代替当前读权。
+func (p ModelPlan) Evidence() []string {
+	if p.dialogue != nil {
+		return []string{p.dialogue.question}
+	}
 	versions := make([]string, len(p.note.parts))
 	for i, part := range p.note.parts {
 		versions[i] = part.version
@@ -134,7 +138,10 @@ func (p WordPlan) Evidence() []string {
 	return versions
 }
 
-func (p WordPlan) records() []string {
+func (p ModelPlan) records() []string {
+	if p.dialogue != nil {
+		return []string{p.dialogue.record}
+	}
 	records := make([]string, 0, len(p.note.parts))
 	for _, part := range p.note.parts {
 		records = append(records, part.record)
@@ -150,8 +157,11 @@ func wordScope(template, recipient string, records []string) string {
 	return sum(raw)
 }
 
-// Valid 在同一策略状态下分别核对目录读权和每一项用途，并在交接点复核原件。
-func (p WordPlan) Valid(s Status) bool {
+// Valid 在同一策略状态下核对本会话的读写许可，或逐项核对笔记和字段的许可与原件。
+func (p ModelPlan) Valid(s Status) bool {
+	if q := p.dialogue; q != nil {
+		return p.step == Ask && q.read != "" && q.store != "" && s.ReadGrant("chat", "offline", q.session) == q.read && s.ChatStore(q.session) == q.store
+	}
 	check := func(a Access) bool { return a.Grant != "" && s.ReadGrant(a.Source, a.Collection, a.Record) == a.Grant }
 	if !check(p.note.directory) || len(p.note.parts) == 0 {
 		return false
@@ -166,4 +176,9 @@ func (p WordPlan) Valid(s Status) bool {
 
 func (n NoteProof) current() bool {
 	return n.version != "" && n.pin.Version(n.directory.Record) == n.version
+}
+
+// Empty 报告是否完全没有笔记依据，防止混用不同用途的输入。
+func (n NoteProof) Empty() bool {
+	return n.pin == nil && len(n.parts) == 0 && n.version == "" && n.directory == (Access{})
 }

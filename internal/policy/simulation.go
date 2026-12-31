@@ -38,7 +38,7 @@ type simulationScope struct {
 
 type simulationDecision struct {
 	scope  string
-	plan   WordPlan
+	plan   ModelPlan
 	ticket PreviewSeal
 }
 
@@ -48,7 +48,9 @@ func (s simulationScope) validAt(now time.Time) bool {
 
 func (c LocalCommand) validSimulation() bool {
 	s := c.Simulation
-	if c.Action != Simulate && c.Action != Offline || s == nil || c.Source != "ime-model" || c.Collection != "dictionary" ||
+	words := c.Source == "ime-model" && c.Collection == "dictionary"
+	dialogue := c.Source == "chat-model" && c.Collection == Ask && c.Action == Offline && len(c.Records) == 1
+	if c.Action != Simulate && c.Action != Offline || s == nil || (!words && !dialogue) ||
 		c.Grant != "" || c.Backup != nil || c.Export != nil || c.Assignment != nil || c.Rule != nil ||
 		len(c.Records) == 0 || len(c.Records) > 65 || s.Expires <= 0 || !versionPattern.MatchString(s.Template) ||
 		!versionPattern.MatchString(s.Recipient) || !versionPattern.MatchString(s.Ticket) {
@@ -83,7 +85,7 @@ func (p *Policy) observeSimulation(now time.Time) bool {
 }
 
 // 只允许在策略锁内调用。时间、授权、原件和模板须同时有效。
-func (p *Policy) checkPreview(status Status, plan WordPlan, ticket PreviewSeal, now time.Time) error {
+func (p *Policy) checkPreview(status Status, plan ModelPlan, ticket PreviewSeal, now time.Time) error {
 	// 即便重建清单时已回拨，也要记住后续观察到的截止时刻，避免下一次重交恢复旧预览。
 	observed := p.observeSimulation(now)
 	if !observed || !status.simulationTime || ticket.Expires <= now.Unix() || ticket.Expires > now.Unix()+previewSeconds ||
@@ -98,7 +100,14 @@ func (p *Policy) checkPreview(status Status, plan WordPlan, ticket PreviewSeal, 
 
 // PreviewWords 在短锁内核对计划，首次签发预览，交付前以原签名复核。
 // 非空编号仅说明本批有未过期的同范围演示记录，不能用于派发。
-func (p *Policy) PreviewWords(ctx context.Context, h Head, plan WordPlan, previous *PreviewSeal) (PreviewSeal, string, error) {
+func (p *Policy) PreviewWords(ctx context.Context, h Head, plan ModelPlan, previous *PreviewSeal) (PreviewSeal, string, error) {
+	if plan.dialogue != nil {
+		return PreviewSeal{}, "", ErrDenied
+	}
+	return p.previewPlan(ctx, h, plan, previous)
+}
+
+func (p *Policy) previewPlan(ctx context.Context, h Head, plan ModelPlan, previous *PreviewSeal) (PreviewSeal, string, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if err := ctx.Err(); err != nil {
@@ -136,24 +145,27 @@ func (p *Policy) PreviewWords(ctx context.Context, h Head, plan WordPlan, previo
 
 // WordReceipt 只按原命令和当前原件查账。缺少模板和接收方的依据不能创建新决定。
 func (p *Policy) WordReceipt(ctx context.Context, c LocalCommand, n NoteProof, scope string, ticket PreviewSeal) (Receipt, error) {
-	r, _, err := p.ApproveWords(ctx, c, WordPlan{note: n}, scope, ticket)
+	r, _, err := p.ApproveWords(ctx, c, ModelPlan{note: n}, scope, ticket)
 	return r, err
 }
 
 // ApproveWords 只按原预览和重新取得的依据保存模拟决定。先核对同键回执，
 // 新决定必须复核原签名、许可、原件和期限。重启只能查回已落盘的原决定。
-func (p *Policy) ApproveWords(ctx context.Context, c LocalCommand, plan WordPlan, scope string, ticket PreviewSeal) (Receipt, bool, error) {
-	if c.Action != Simulate {
+func (p *Policy) ApproveWords(ctx context.Context, c LocalCommand, plan ModelPlan, scope string, ticket PreviewSeal) (Receipt, bool, error) {
+	if c.Action != Simulate || plan.dialogue != nil {
 		return Receipt{}, false, ErrDenied
 	}
 	return p.approvePlan(ctx, c, plan, scope, ticket)
 }
 
-func (p *Policy) approvePlan(ctx context.Context, c LocalCommand, plan WordPlan, scope string, ticket PreviewSeal) (Receipt, bool, error) {
+func (p *Policy) approvePlan(ctx context.Context, c LocalCommand, plan ModelPlan, scope string, ticket PreviewSeal) (Receipt, bool, error) {
 	if c.Simulation != nil || c.Source != "" || c.Collection != "" || len(c.Records) != 0 || !versionPattern.MatchString(ticket.Seal) {
 		return Receipt{}, false, ErrDenied
 	}
 	c.Source, c.Collection = "ime-model", "dictionary"
+	if plan.dialogue != nil {
+		c.Source, c.Collection = "chat-model", plan.step
+	}
 	c.Records = plan.records()
 	c.Simulation = &simulationScope{Template: plan.template, Recipient: plan.recipient, Expires: ticket.Expires, Ticket: sum([]byte(ticket.Seal))}
 	return p.decide(ctx, c, &simulationDecision{scope: scope, plan: plan, ticket: ticket})

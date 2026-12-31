@@ -1,0 +1,91 @@
+package model
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/Yhltmxh/Zhinian/internal/local"
+	"github.com/Yhltmxh/Zhinian/internal/policy"
+)
+
+func chatCase(t *testing.T, d *local.Data, p *policy.Policy, key string, recipient Recipient) Request {
+	t.Helper()
+	ctx := t.Context()
+	session := strings.Repeat(key, 64)
+	issue := func(a policy.Action, k string) string {
+		h, _ := p.Head()
+		r, _, err := p.Decide(ctx, policy.LocalCommand{ExpectedIdentity: h.Identity, ExpectedRevision: h.Revision, RequestKey: strings.Repeat(k, 32), Action: a, Source: "chat", Collection: "offline", Records: []string{session}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r.ID
+	}
+	x := &policy.Dialogue{Session: session, Version: session, Store: issue(policy.Store, "a"), Read: issue(policy.Read, "b"), Step: policy.Ask, Template: "v1", Messages: []policy.Message{{Role: "system", Content: "指令"}, {Role: "user", Content: "我的问题"}}}
+	q := Request{Dialogue: x, Recipient: recipient}
+	plan, err := x.Bind(q.Recipient.Fingerprint())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, _ := p.Head()
+	ticket, err := p.PreviewChat(ctx, h, plan, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := strings.Repeat(key, 32)
+	r, _, err := p.ApproveOffline(ctx, policy.LocalCommand{ExpectedIdentity: h.Identity, ExpectedRevision: h.Revision, Action: policy.Offline, RequestKey: k}, plan, plan.Digest(), ticket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q.Approval, q.Job = r.ID, policy.OfflineJob(h.Identity, k)
+	return q
+}
+
+func TestCallChatDoesNotBorrowWordApprovalOrHistory(t *testing.T) {
+	ctx := t.Context()
+	d := open(t, t.TempDir())
+	p, words := offlineCase(t, d)
+	q := chatCase(t, d, p, "7", words.Recipient)
+	var calls int
+	send := func(r Recipient, b string, late func(string) error) func(context.Context) Reply {
+		calls++
+		if strings.Contains(b, q.Dialogue.Session) || !strings.Contains(b, "我的问题") || strings.Contains(b, "PostgreSQL") {
+			t.Fatal("请求范围错误")
+		}
+		return Fixed("离线回答")(r, b, late)
+	}
+	wrong := q
+	wrong.Approval = words.Approval
+	if _, err := Call(ctx, d, p, wrong, send); err == nil {
+		t.Error("批准串用")
+	}
+	wrong = q
+	wrong.Fields = words.Fields
+	if _, err := Call(ctx, d, p, wrong, send); err == nil {
+		t.Error("混合用途")
+	}
+	q.Dialogue.Messages[1].Content += "夹带上文"
+	if _, err := Call(ctx, d, p, q, send); err == nil || calls != 0 {
+		t.Fatal("预览后改动仍可派发")
+	}
+	q.Dialogue.Messages[1].Content = "我的问题"
+	w, err := Call(ctx, d, p, q, send)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o, err := w(ctx)
+	if err != nil || !o.Matches("离线回答") || calls != 1 {
+		t.Fatal("仅一次完整交接", err)
+	}
+	w, err = Call(ctx, d, p, words, Fixed("[]"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = w(ctx); err != nil {
+		t.Fatal(err)
+	}
+	usage, err := UsageReport(ctx, d)
+	if err != nil || usage.All.Count != 2 || usage.ForStep(policy.Ask).All.Count != 1 || usage.ForStep("dictionary.suggest").All.Count != 1 {
+		t.Fatal("按用途分列后合计不得重复", err)
+	}
+}

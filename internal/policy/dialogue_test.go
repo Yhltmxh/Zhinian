@@ -1,0 +1,81 @@
+package policy
+
+import (
+	"errors"
+	"testing"
+)
+
+func chatDecision(t *testing.T, p *Policy, action Action, rev uint64, k byte) Receipt {
+	t.Helper()
+	c := decision(action, rev, k)
+	c.Source, c.Collection = "chat", "offline"
+	return approve(t, p, c)
+}
+
+func TestChatAccessSeparatesStoreReadAndRevocation(t *testing.T) {
+	p := accessPolicy(t, t.TempDir())
+	g := chatDecision(t, p, Store, 0, '1')
+	s, err := p.Status()
+	if err != nil || s.ReadGrant("chat", "offline", sample) != "" || s.ChatStore(sample) != g.ID {
+		t.Fatal("保存没有授予读取", err)
+	}
+	read := chatDecision(t, p, Read, 1, '2')
+	release, err := p.Acquire(t.Context(), Access{Grant: read.ID, Action: Read, Source: "chat", Collection: "offline", Record: sample})
+	if err != nil {
+		t.Fatal(err)
+	}
+	release()
+	approve(t, p, LocalCommand{Action: Revoke, RequestKey: decision(Read, 2, '3').RequestKey, ExpectedRevision: 2, Grant: g.ID})
+	s, err = p.Status()
+	if err != nil || s.ChatStore(sample) != "" || s.ReadGrant("chat", "offline", sample) != read.ID {
+		t.Fatal("撤保存权只阻止新写入", err)
+	}
+	if _, err := p.Acquire(t.Context(), Access{Grant: g.ID, Action: Store, Source: "chat", Collection: "offline", Record: sample}); !errors.Is(err, ErrDenied) {
+		t.Error("旧许可不能继续写入")
+	}
+}
+
+func TestDialogueApprovalBindsOrderRoleAndPriorGrants(t *testing.T) {
+	p := accessPolicy(t, t.TempDir())
+	store, read := chatDecision(t, p, Store, 0, '1'), chatDecision(t, p, Read, 1, '2')
+	q := Dialogue{Session: sample, Version: variant, Store: store.ID, Read: read.ID, Step: Ask, Template: "questions-v1", History: []string{sample},
+		Messages: []Message{{"system", "指令"}, {"user", "首问"}, {"assistant", "回答"}, {"user", "追问"}}}
+	plan, err := q.Bind(variant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, _ := p.Head()
+	ticket, err := p.PreviewChat(t.Context(), h, plan, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := LocalCommand{ExpectedIdentity: h.Identity, ExpectedRevision: 2, RequestKey: decision(Read, 2, '3').RequestKey, Action: Offline}
+	r, _, err := p.ApproveOffline(t.Context(), c, plan, plan.Digest(), ticket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(plan ModelPlan, want bool) {
+		t.Helper()
+		grant, release, err := p.AcquireOffline(t.Context(), r.ID, plan)
+		if err == nil {
+			defer release()
+		}
+		if want != (err == nil) || want && (!grant.Current() || grant.Step != Ask) {
+			t.Fatal("本轮仅能用原批准的上下文", err)
+		}
+	}
+	check(plan, true)
+	q.Messages[1].Content = "替换"
+	other, _ := q.Bind(variant)
+	check(other, false)
+	q.Messages[1].Role = "assistant"
+	if _, err = q.Bind(variant); err == nil {
+		t.Fatal("拒绝伪造角色")
+	}
+	q.Messages[1] = Message{"user", "首问"}
+	q.Version = sample
+	changed, _ := q.Bind(variant)
+	check(changed, false)
+	approve(t, p, LocalCommand{Action: Revoke, RequestKey: decision(Read, 3, '4').RequestKey, ExpectedRevision: 3, Grant: read.ID})
+	check(plan, false)
+}

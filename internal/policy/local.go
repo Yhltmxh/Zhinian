@@ -217,6 +217,10 @@ func (c LocalCommand) valid() bool {
 	if c.Action.ends() {
 		return c.Source == "" && c.Collection == "" && len(c.Records) == 0 && c.Grant != ""
 	}
+	// 会话在两库外按模式隔离。存储与阅读分开决定，均不能给发送授权。
+	if c.Source == "chat" {
+		return (c.Action == Store || c.Action == Read) && c.Collection == "offline" && c.Grant == "" && c.Intake == "" && len(c.Records) == 1 && versionPattern.MatchString(c.Records[0])
+	}
 	// 词表不加入归档 KnownSource。保存限定到一次已消费的接收，读取另核对应版本。
 	if c.Source == "ime" {
 		if c.Collection != "personal" || c.Grant != "" {
@@ -583,7 +587,7 @@ func (p *Policy) decide(ctx context.Context, c LocalCommand, simulation *simulat
 		if !p.observeSimulation(checked) || !c.Simulation.validAt(checked) {
 			return Receipt{}, false, ErrConflict
 		}
-		if !simulation.plan.note.current() {
+		if !simulation.plan.current() {
 			return Receipt{}, false, ErrDenied
 		}
 	}
@@ -631,7 +635,7 @@ func (p *Policy) authorize(ctx context.Context, want Access) error {
 	if (want.Source == "ime" || want.Source == "ime-result") && (want.Action == Store || want.Grant == "") {
 		return ErrDenied
 	}
-	if (want.Action != Collect && want.Action != Store && want.Action != Read) || (want.Source == "markdown" || want.Source == "ime-note") && want.Grant == "" {
+	if (want.Action != Collect && want.Action != Store && want.Action != Read) || (want.Source == "markdown" || want.Source == "ime-note" || want.Source == "chat") && want.Grant == "" {
 		return ErrDenied
 	}
 	if err := ctx.Err(); err != nil {

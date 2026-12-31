@@ -145,7 +145,8 @@ D 和后续客户端沿用任务协议。任务意图、计划草稿与产物版
 |---|---|---|---|
 | `cmd/zhinian` | 装配目录、锁、启动与停止、打开浏览器 | 不在启动器内实现同步、提炼或用量统计 | `httpui`、`app`、`local` |
 | `internal/httpui` | 提供内嵌 `dist/`、会话防护、请求解码、限流与错误映射 | 只调 `app`，不按 URL 直接暴露库或私有目录 | `app` |
-| `internal/app` | 编排导入、试提炼、继续、应用变更、备份和词表导出。持有任务、接单去重、配置入口和进度。`backup.go` 只按各所有者的获准清单复制，发布前复核 | 不自行判定模型可发、目标可写，不解析特定来源字段 | `chatgpt`、`archive`、`distill`、`library`、`model`、`ime`、`policy`、`local` |
+| `internal/app` | 编排导入、试提炼、继续、应用变更、备份和词表导出。持有任务、接单去重、配置入口和进度。`backup.go` 只按各所有者的获准清单复制，发布前复核 | 不自行判定模型可发、目标可写，不解析特定来源字段 | `chatgpt`、`archive`、`distill`、`library`、`model`、`ime`、`chat`、`policy`、`local` |
+| `internal/chat` | 维护获准的会话消息、上文选择、问答及意图模板与校验 | 不读词典、不执行命令、不连接模型 | `policy`、`local` |
 | `internal/ime` | 根据条目、选择、版本和格式计算校验结果、冲突、差异及两表字节。手填与建议共用 | 无状态，不判权、不读写文件、不联网、不接触输入事件 | 无 |
 | `internal/chatgpt` | 限量探测导出、解释角色、来源 ID、消息、路径与分支，逐会话产出 `archive.Input` 和诊断 | 不持久化，不发请求，不决定谁有权限 | `archive` |
 | `internal/archive` | 入库、增量、版本证据、原文 Markdown 和按引用定位，负责资料库及其映射 | 不按标题合并会话，不改主库 | `policy`、`local` |

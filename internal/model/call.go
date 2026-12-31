@@ -11,7 +11,7 @@ import (
 	"github.com/Yhltmxh/Zhinian/internal/policy"
 )
 
-// Request 只有本机词条模拟这一种用途。调用方须固定原件直至 Call 返回。
+// Request 只接受一种获准的离线输入。笔记调用者须固定原件直至 Call 返回。
 type Request struct {
 	// Job 是已签收的任务号。
 	Job string
@@ -25,9 +25,11 @@ type Request struct {
 	Template policy.WordTemplate
 	// Fields 只含有序选择的原文，不能附带其他上下文。
 	Fields []policy.Fragment
+	// Dialogue 非空时只核对有序会话输入，不能同时提供笔记模板或字段。
+	Dialogue *policy.Dialogue
 }
 
-// 这是离线替身可见的全部载荷，批准号、路径、设置和任务元数据不在其中。
+// 这是词条离线替身可见的全部载荷，批准号、路径、设置和任务元数据不在其中。
 type payload struct {
 	// Template 为固定步骤和指令，跟字段数据分开。
 	Template policy.WordTemplate `json:"template"`
@@ -35,18 +37,32 @@ type payload struct {
 	Fields []policy.Fragment `json:"fields"`
 }
 
-func (q Request) freeze() (policy.WordPlan, string, error) {
+func (q Request) freeze() (policy.ModelPlan, string, error) {
 	if !q.Recipient.Profile.valid() || q.Recipient.Revision == 0 {
-		return policy.WordPlan{}, "", ErrInvalid
+		return policy.ModelPlan{}, "", ErrInvalid
+	}
+	if q.Dialogue != nil {
+		if q.Fields != nil || q.Template != (policy.WordTemplate{}) || !q.Proof.Empty() {
+			return policy.ModelPlan{}, "", ErrInvalid
+		}
+		x := *q.Dialogue
+		x.Messages = slices.Clone(x.Messages)
+		x.History = slices.Clone(x.History)
+		plan, err := x.Bind(q.Recipient.Fingerprint())
+		if err != nil {
+			return policy.ModelPlan{}, "", err
+		}
+		content, err := completionBody(q.Recipient.Profile, x.Messages)
+		return plan, content, err
 	}
 	q.Fields = slices.Clone(q.Fields)
 	plan, err := q.Proof.Bind(q.Fields, q.Template, q.Recipient.Fingerprint())
 	if err != nil {
-		return policy.WordPlan{}, "", err
+		return policy.ModelPlan{}, "", err
 	}
 	b, err := json.Marshal(payload{q.Template, q.Fields})
 	if err != nil || len(b) > 256<<10 {
-		return policy.WordPlan{}, "", ErrInvalid
+		return policy.ModelPlan{}, "", ErrInvalid
 	}
 	return plan, string(b), nil
 }
@@ -60,8 +76,15 @@ func (q Request) ResultKey() (string, error) {
 	return resultKey(plan, q.Recipient.Profile, body)
 }
 
-func resultKey(plan policy.WordPlan, p Profile, body string) (string, error) {
-	b, err := json.Marshal([]any{"offline-words-v1", p, plan.Evidence(), body})
+func resultKey(plan policy.ModelPlan, p Profile, body string) (string, error) {
+	// 问答按实际会话和轮次复用回执。两个独立提问即使文字相同，也不能复用回答。
+	var key []any
+	if plan.Step() == policy.Ask {
+		key = []any{"offline-chat-v1", plan.Digest(), body}
+	} else {
+		key = []any{"offline-words-v1", p, plan.Evidence(), body}
+	}
+	b, err := json.Marshal(key)
 	if err != nil {
 		return "", ErrInvalid
 	}
@@ -122,7 +145,7 @@ func call(ctx context.Context, d *local.Data, p *policy.Policy, q Request, send 
 	if err != nil {
 		return nil, err
 	}
-	c := intent{Job: q.Job, Step: q.Template.Step, Scope: plan.Digest(), Approval: q.Approval, Recipient: q.Recipient.Fingerprint(), Model: q.Recipient.Profile.Name, Service: q.Recipient.service(), Request: hashBytes([]byte(body)), Result: result, Evidence: plan.Evidence()}
+	c := intent{Job: q.Job, Step: plan.Step(), Scope: plan.Digest(), Approval: q.Approval, Recipient: q.Recipient.Fingerprint(), Model: q.Recipient.Profile.Name, Service: q.Recipient.service(), Request: hashBytes([]byte(body)), Result: result, Evidence: plan.Evidence()}
 	grant, release, err := p.AcquireOffline(ctx, q.Approval, plan)
 	if err != nil {
 		return nil, err
@@ -172,7 +195,7 @@ func call(ctx context.Context, d *local.Data, p *policy.Policy, q Request, send 
 	}, nil
 }
 
-func handoff(ctx context.Context, d *local.Data, p *policy.Policy, plan policy.WordPlan, a attempt, r Recipient, body string, send Transfer) (func(context.Context) Reply, error) {
+func handoff(ctx context.Context, d *local.Data, p *policy.Policy, plan policy.ModelPlan, a attempt, r Recipient, body string, send Transfer) (func(context.Context) Reply, error) {
 	g, release, err := p.AcquireOffline(ctx, a.Intent.Approval, plan)
 	if err != nil {
 		return nil, err

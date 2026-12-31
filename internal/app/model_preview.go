@@ -52,7 +52,7 @@ type ModelPreview struct {
 // 原件只读，固定失败会按 PinWordSource 登记失联，需重新选择。
 func (a *App) PreviewModel(ctx context.Context, q IMEMaterials) (ModelPreview, error) {
 	var out ModelPreview
-	err := a.withModelPlan(ctx, q, func(v ModelPreview, plan policy.WordPlan) error {
+	err := a.withModelPlan(ctx, q, func(v ModelPreview, plan policy.ModelPlan) error {
 		ticket, approved, err := a.policy.PreviewWords(ctx, v.Head, plan, nil)
 		if err != nil {
 			return permissionError(err)
@@ -69,7 +69,7 @@ func (a *App) deliverModel(ctx context.Context, v ModelPreview) error {
 	if v.Head != v.head || v.Scope != v.scope || v.Ticket != v.ticket {
 		return ErrDenied
 	}
-	return a.withModelPlan(ctx, v.selection, func(current ModelPreview, plan policy.WordPlan) error {
+	return a.withModelPlan(ctx, v.selection, func(current ModelPreview, plan policy.ModelPlan) error {
 		if current.Head != v.Head {
 			return ErrDenied
 		}
@@ -130,7 +130,7 @@ func (a *App) withModelInput(ctx context.Context, q IMEMaterials, apply func(mod
 	return apply(modelInput{selection: q, fields: fields, proof: proof, status: status})
 }
 
-func (a *App) withModelPlan(ctx context.Context, q IMEMaterials, apply func(ModelPreview, policy.WordPlan) error) error {
+func (a *App) withModelPlan(ctx context.Context, q IMEMaterials, apply func(ModelPreview, policy.ModelPlan) error) error {
 	return a.withModelInput(ctx, q, func(in modelInput) error {
 		v, plan, err := a.modelPlan(ctx, in)
 		if err != nil {
@@ -141,24 +141,24 @@ func (a *App) withModelPlan(ctx context.Context, q IMEMaterials, apply func(Mode
 }
 
 // 只有预览、交付和新决定依赖当下设置。原回执的接收方只能取自当时的决定。
-func (a *App) modelPlan(ctx context.Context, in modelInput) (ModelPreview, policy.WordPlan, error) {
+func (a *App) modelPlan(ctx context.Context, in modelInput) (ModelPreview, policy.ModelPlan, error) {
 	recipient, err := a.simulation.Resolve(a.data)
 	if err != nil {
-		return ModelPreview{}, policy.WordPlan{}, modelError(err)
+		return ModelPreview{}, policy.ModelPlan{}, modelError(err)
 	}
 	request := in.request(recipient)
 	v := ModelPreview{Head: in.status.Head, Simulation: true, Recipient: recipient, Template: request.Template, Fields: request.Fields, selection: in.selection}
 	plan, err := in.proof.Bind(v.Fields, v.Template, recipient.Fingerprint())
 	if err != nil {
-		return ModelPreview{}, policy.WordPlan{}, permissionError(err)
+		return ModelPreview{}, policy.ModelPlan{}, permissionError(err)
 	}
 	if a.sampleFields(in.fields) {
 		if err := a.checkModelHistory(ctx, plan.Evidence(), recipient); err != nil {
-			return ModelPreview{}, policy.WordPlan{}, err
+			return ModelPreview{}, policy.ModelPlan{}, err
 		}
 		prior, err := request.Previous(ctx, a.data)
 		if err != nil {
-			return ModelPreview{}, policy.WordPlan{}, modelError(err)
+			return ModelPreview{}, policy.ModelPlan{}, modelError(err)
 		}
 		v.Offline, v.Existing, v.Pending, v.Retry = true, prior.Job, prior.Pending, prior.Retry
 	}

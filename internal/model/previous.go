@@ -58,7 +58,7 @@ func (q Request) Previous(ctx context.Context, d *local.Data) (Previous, error) 
 	lock := d.CommitLock()
 	lock.Lock()
 	defer lock.Unlock()
-	_, prev, err := scan(ctx, d, intent{Result: result, Service: q.Recipient.service(), Step: q.Template.Step, Evidence: plan.Evidence()})
+	_, prev, err := scan(ctx, d, intent{Result: result, Service: q.Recipient.service(), Step: plan.Step(), Evidence: plan.Evidence()})
 	return prev, err
 }
 

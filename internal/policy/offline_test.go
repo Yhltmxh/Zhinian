@@ -16,7 +16,7 @@ func TestOfflineApprovalBindsJobAndOriginal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	denied := func(p *Policy, grant string, check WordPlan) {
+	denied := func(p *Policy, grant string, check ModelPlan) {
 		t.Helper()
 		if _, release, err := p.AcquireOffline(ctx, grant, check); err == nil {
 			release()
@@ -53,8 +53,8 @@ func TestOfflineApprovalBindsJobAndOriginal(t *testing.T) {
 	if versions := plan.Evidence(); len(versions) != 1 || versions[0] != variant {
 		t.Fatal("未取得重选后稳定的字段版本")
 	}
-	for _, change := range []func(*WordPlan){
-		func(p *WordPlan) { p.recipient = sample }, func(p *WordPlan) { p.template = sample }, func(p *WordPlan) { p.step = "other" },
+	for _, change := range []func(*ModelPlan){
+		func(p *ModelPlan) { p.recipient = sample }, func(p *ModelPlan) { p.template = sample }, func(p *ModelPlan) { p.step = "other" },
 	} {
 		bad := plan
 		change(&bad)
