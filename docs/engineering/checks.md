@@ -18,6 +18,8 @@
 
 `full` 需要与锁文件配套的无头 Chromium。首次或升级 Playwright 后在 `web/` 执行 `npm exec -- playwright install --only-shell chromium`。测试启动独立临时目录中的本机进程，不借用用户浏览器配置，拒绝页面外连。
 
+验证[模型设置与模拟批准](../ime-trial.md#核对模型请求和模拟批准)时，`ci` 核对配置、原件、期限、重交和强停恢复。`full` 另在[隔离工作台](../../web/ime-note-e2e.mjs)核对主动确认、双页变更、权限先刷新、响应中断与重配对。浏览器不访问模型端点。Windows 当前用户保护与 NTFS 交接须另在[原生临时实例](../ime-plan.md#模拟批准离线验证记录)核对。
+
 格式和凭据检查覆盖根目录和 `docs/` 的 Markdown、`.gitattributes`、`.gitignore`、`scripts/` 的 Python、Go 源码与模块文件、Web 源码与清单、[PR 模板](../../.github/pull_request_template.md)及 `.github/workflows/` 的 YAML。`internal` 的 `testdata` 中也递归检查 JSON、Markdown 和 TXT，示例笔记不按工程文档检查链接。检查对象须是普通文件，避免经符号链接读入个人资料。核对 UTF-8、末尾换行、行尾空白，保留 Markdown 双空格换行。凭据仅查私钥头和部分长令牌前缀，命中只报位置。提交前仍要核新增文件、个人资料、本地配置和凭据。YAML 文本检查不验证 Actions 语法。
 
 检查失败返回非零。先查首个诊断，修正后用同一命令复跑。零用例、跳过和预期失败均不算自测通过。既有问题单列，新警告说明原因和影响。禁止删除或弱化用例、降阈值、隐藏退出码，或用 `continue-on-error`、改触发条件绕过失败。例外按[工程规范](standards.md)处理。
