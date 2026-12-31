@@ -246,3 +246,64 @@ func TestIsolatedWordAuthorizationAndReuse(t *testing.T) {
 	openVersion(t, a, second)
 	t.Logf("独立手填对照通过，个人词 %d 字节，快捷短语 %d 字节", len(typed[0]), len(typed[1]))
 }
+
+func TestIsolatedWordReselectionInDictionary(t *testing.T) {
+	f := trialNoteCase(t, trialObject)
+	a, ctx := f.a, t.Context()
+	j, _ := f.receive(t)
+	v := f.authorize(t, f.pending(t, j))
+	id := startSession(t, a, "isolated")
+	const find = "有没有 PostgreSQL"
+	first := askDictionary(t, a, id, find)
+	if first.Partial || len(first.Candidates) != 1 || first.Candidates[0].State != "pending" {
+		t.Fatal("初次未在同一词典读到待审候选")
+	}
+	field := f.selection.Fields[1]
+	revokeIME(t, a, field.Grant)
+	fresh, err := a.AllowIMEField(ctx, IMEFieldPermit{IMENote: f.note, Field: field.ID, Decision: imeDecision(t, a)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := askDictionary(t, a, id, find); !got.Partial || len(got.Candidates) != 0 {
+		t.Fatal("未重选即自动沿用新的字段许可")
+	}
+	f.selection = v.IMEInput.clone().Selection
+	f.selection.Fields[1].Grant = fresh.ID
+	reuse := f.preview(t)
+	if reuse.Reuse != j.ID || reuse.Dispatch || reuse.Stage {
+		t.Fatal("重选没有识别同一份正式建议")
+	}
+	if current, e := a.SubmitModel(ctx, reuse); e != nil || current.ID != j.ID || current.Revision <= j.Revision {
+		t.Fatal("未能重选并复用原任务", e)
+	}
+	q := ModelReview{Job: j.ID, Against: f.base}
+	now, err := a.ModelCandidates(ctx, q)
+	if err != nil || len(now.Items) != 2 || now.Selection.Fields[1].Grant != fresh.ID || now.ID != v.ID || now.Read != v.Read {
+		t.Fatal("词表页没有按新许可读到原建议", err)
+	}
+	after := askDictionary(t, a, id, find)
+	if after.Partial || len(after.Candidates) != 1 || after.Candidates[0].Batch != v.ID || after.Candidates[0].Ref == first.Candidates[0].Ref {
+		t.Fatal("对话没有按重选后的许可重新定位原建议")
+	}
+	if _, e := a.QueryDictionary(ctx, DictionaryQuestion{Session: id, Intake: dictionaryIntake(t, a, id), Text: "它的出处", Focus: first.Candidates[0].Ref}); e == nil {
+		t.Fatal("重选后复活了旧指向")
+	}
+	if _, e := a.ReviewIME(ctx, reviewCmd(now, 2, "hold", "b")); e != nil {
+		t.Fatal(e)
+	}
+	held := askDictionary(t, a, id, find)
+	if held.Partial || len(held.Candidates) != 1 || held.Candidates[0].State != "held" {
+		t.Fatal("词表暂缓后对话看不到原决定")
+	}
+	if _, err := a.ReviewDictionary(ctx, DictionaryReview{Session: id, Review: held.Candidates[0].Review, Choice: "reject", RequestKey: imeDecision(t, a).RequestKey}); err != nil {
+		t.Fatal(err)
+	}
+	final, err := a.ModelCandidates(ctx, q)
+	if err != nil || len(final.Items) != 2 || final.Items[1].State != "rejected" || final.Revision != 2 || a.ConfirmDelivery(ctx, final) != nil {
+		t.Fatal("对话拒绝后词表未同步", err)
+	}
+	if jobsPanel(t, a).Usage.All.Total.Known != "150" {
+		t.Fatal("重复核算原用量")
+	}
+	f.replies.check(t, f.wire, 1)
+}

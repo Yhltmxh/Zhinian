@@ -74,6 +74,15 @@ func (a *App) dictionaryBatch(ctx context.Context, b imeBook, r policy.ResultRef
 	if err != nil {
 		return IMECandidates{}, err
 	}
+	// 保存时的引用固定原任务。用户明确重选并复用后，两页都按该任务的新选材核权，
+	// 仍须重查原件、证据和结果编号。已采用的版本继续受保存时的来源限制。
+	if q.Mode == "offline" && a.trial != nil {
+		task, e := a.readModel(q.Task)
+		if e != nil || task.Recipient.Mode != a.mode() || task.Job.State != "waiting_review" || task.Job.Cancelled || task.WordRecord != r.Record {
+			return IMECandidates{}, ErrDenied
+		}
+		q.Selection = task.Selection
+	}
 	s, err := a.holdNote(ctx, b, q.Selection.IMENote)
 	if err != nil {
 		return IMECandidates{}, err
@@ -203,5 +212,5 @@ func (a *App) candidateFacts(ctx context.Context, b imeBook, v *DictionaryView) 
 }
 
 func (a *App) candidateRef(p dictionaryPlan, base IMERef, batch IMECandidates, item int) string {
-	return a.dictionaryRef(p, base, []any{batch.ID, batch.Read, batch.Store, batch.Revision, item})
+	return a.dictionaryRef(p, base, []any{batch.ID, batch.Selection, batch.Read, batch.Store, batch.Revision, item})
 }

@@ -108,7 +108,7 @@ func (a *App) ReviewDictionary(ctx context.Context, c DictionaryReview) (Diction
 
 func (a *App) reviewed(scope reviewScope, r IMEReviewed) DictionaryReviewed {
 	q := scope.Origin
-	ref := a.candidateRef(dictionaryPlan{session: scope.session, read: scope.Read}, q.Against, IMECandidates{ID: q.ID, Read: q.Read, Store: q.Store, Revision: r.Revision}, q.Item)
+	ref := a.candidateRef(dictionaryPlan{session: scope.session, read: scope.Read}, q.Against, IMECandidates{IMEInput: q.IMEInput, ID: q.ID, Read: q.Read, Store: q.Store, Revision: r.Revision}, q.Item)
 	return DictionaryReviewed{IMEReviewed: r, Ref: ref}
 }
 
