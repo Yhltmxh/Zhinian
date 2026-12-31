@@ -139,6 +139,8 @@ const statuses = [
 
 /** 服务拒绝和本机清理只映射到固定提示，不展示原始错误。 */
 export const refusal = {
+  unavailable:
+    "回答已送达，但未能正式保存，暂存已清除。再次发送有重复调用风险。",
   declined: "本批未保存，已清除暂存回答。仍可核对原请求与用量。",
   stage: "暂存许可已到期或撤销，本批未保存，已清除暂存回答。",
   source: "笔记原件或选材许可已变化，本批未保存，已清除暂存回答。",
@@ -154,6 +156,7 @@ function taskUsage(v: unknown, words: boolean) {
       6 + Number("reason" in v) + Number("requestNumber" in v) ||
     ("reason" in v &&
       !(
+        (!words && v.state === "received" && v.reason === "unavailable") ||
         (words &&
           v.state === "invalid" &&
           (v.reason === "declined" ||
@@ -189,6 +192,7 @@ function taskUsage(v: unknown, words: boolean) {
       v.reason === "auth" ||
       v.reason === "balance" ||
       v.reason === "rate" ||
+      v.reason === "unavailable" ||
       v.reason === "declined" ||
       v.reason === "stage" ||
       v.reason === "source"

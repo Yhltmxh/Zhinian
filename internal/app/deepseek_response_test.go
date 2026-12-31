@@ -159,6 +159,37 @@ func TestIsolatedAfterReceivingChat(t *testing.T) {
 				if again, e := b.SubmitChat(ctx, c); e != nil || again != row.Task {
 					t.Fatal("回放改变了原签收", e)
 				}
+				// 取不回的回答仍有明确送达证据。同句改用新会话、新凭据也必须重新确认风险。
+				checkRetry := func(t *testing.T) {
+					enableTestKeys(t, b)
+					againID := startSession(t, b, "isolated")
+					retry, plan := isolatedChatPreview(t, b, againID, step, question)
+					if plan.Pending || (plan.Retry == "") != keep {
+						t.Fatal("重复调用风险与正式结果不符")
+					}
+					if !keep {
+						if view.Usage.Tasks[0].Reason != "unavailable" || view.Usage.Tasks[0].State != "received" {
+							t.Fatal("没有保留送达和无法取回的依据")
+						}
+						signed := retry
+						retry.Retry = ""
+						if _, err := b.SubmitChat(t.Context(), retry); err == nil {
+							t.Fatal("未另批风险仍能签收相同内容")
+						}
+						if fresh := submitIsolatedChat(t, b, signed); fresh.ID == job.ID {
+							t.Fatal("另批风险后错误复用了已丢失的回答")
+						}
+					}
+				}
+				if action == "expired" {
+					// 新的预览也按到期后的时间发起，不能让测试时钟回拨。
+					synctest.Test(t, func(t *testing.T) {
+						time.Sleep(time.Until(time.Unix(v.Ticket.Expires, 0).Add(time.Minute)))
+						checkRetry(t)
+					})
+				} else {
+					checkRetry(t)
+				}
 				next.check(t, w, 0)
 			})
 		}

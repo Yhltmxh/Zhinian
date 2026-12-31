@@ -330,7 +330,7 @@ func (a *App) finishIsolatedChat(ctx context.Context, r chatRecord, out model.Ou
 	if state == "invalid" {
 		err = model.Reject(a.data, r.Job.ID, r.Job.Approval, r.Result)
 	} else if out.Staged {
-		err = model.ClearResponse(a.data, r.Job.ID, r.Job.Approval, out)
+		err = a.releaseChat(r, out)
 	}
 	if err != nil {
 		return modelError(err)
@@ -339,6 +339,18 @@ func (a *App) finishIsolatedChat(ctx context.Context, r chatRecord, out model.Ou
 		_, err = a.saveChatJob(r, state)
 	}
 	return err
+}
+
+// 提交后撤读不影响已保存的正式回答。只有确实还停在首代输入时，清除暂存才会失去结果。
+func (a *App) releaseChat(r chatRecord, out model.Outcome) error {
+	saved, err := chat.AnswerSaved(a.data, r.Job.ID)
+	if err != nil {
+		return model.ErrStorage
+	}
+	if !saved {
+		return model.DiscardChat(a.data, r.Job.ID, r.Job.Approval, out)
+	}
+	return model.ClearResponse(a.data, r.Job.ID, r.Job.Approval, out)
 }
 
 func (a *App) verifyChatResponse(ctx context.Context, r chatRecord, out model.Outcome) (string, error) {

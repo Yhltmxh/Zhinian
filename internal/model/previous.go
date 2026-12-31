@@ -63,7 +63,8 @@ func (q Request) Previous(ctx context.Context, d *local.Data) (Previous, error) 
 }
 
 func (a attempt) failed() bool {
-	return a.State == limited || a.State == rejected || a.State == invalid
+	// 已确认送达但在正式保存前被清除的回答不能复用。保留原送达状态，按失败证据另批。
+	return a.State == limited || a.State == rejected || a.State == invalid || a.Reason == "unavailable"
 }
 
 // 调用方持提交锁。签收回执按原任务核对，失败依据按稳定顺序累计，不能靠挑选旧记录另发。
@@ -102,7 +103,7 @@ func scan(ctx context.Context, d *local.Data, c intent) (attempt, Previous, erro
 			prior = a
 		case a.Intent.Approval == c.Approval:
 			return attempt{}, Previous{}, ErrConflict
-		case a.State == received && a.Intent.Result == c.Result:
+		case a.State == received && !a.failed() && a.Intent.Result == c.Result:
 			prev.Job = a.Intent.Job
 		case c.overlaps(a.Intent):
 			if a.State == prepared || a.State == sending || a.State == unknown {

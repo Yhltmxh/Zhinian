@@ -161,6 +161,17 @@ test("三种用途按同一时点核账，不能漏项、重复或混入任务�
     overall: total,
   };
   assert.equal(chatJobs(valued).overall.total.known, "40");
+  const unavailable = structuredClone(valued);
+  unavailable.intent.tasks[0].reason = "unavailable";
+  unavailable.jobs[0].task.state = "restricted";
+  assert.equal(chatJobs(unavailable).intent.tasks[0].reason, "unavailable");
+  assert.equal(chatJobs(unavailable).overall.total.known, "40");
+  unavailable.intent.tasks[0].reason = "source";
+  assert.throws(() => chatJobs(unavailable));
+  unavailable.intent.tasks[0].reason = "unavailable";
+  unavailable.intent.tasks[0].state = "invalid";
+  unavailable.jobs[0].task.state = "invalid";
+  assert.throws(() => chatJobs(unavailable));
   // 旧离线演示允许相同的服务商名称。缺省模式必须沿用原回答和原用量。
   const legacy = {
     ...recipient,

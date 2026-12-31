@@ -31,7 +31,17 @@ func DiscardWords(d *local.Data, job, approval, result, reason string) error {
 	return err
 }
 
-// ClearResponse 在结果已落稳或本地处理权利失效后，清除原尝试两代暂存。
+// DiscardChat 仅用于会话所有者已确认没有正式结果的回答。送达与用量不变，
+// 第一代撤下正文时就记入无法取回的证据，后续同一问题必须提示重复调用风险。
+func DiscardChat(d *local.Data, job, approval string, out Outcome) error {
+	if out.State != received || out.answer == "" {
+		return ErrConflict
+	}
+	_, err := checkOutcome(d, job, approval, out.Result, "discard", out.answer)
+	return err
+}
+
+// ClearResponse 在结果已正式落稳后清除原尝试两代暂存。
 // 仅按原回执摘要核对，撤销读权后无需再取正文，不改变送达和用量。
 func ClearResponse(d *local.Data, job, approval string, out Outcome) error {
 	if out.State != received || out.answer == "" {
@@ -54,7 +64,7 @@ func checkOutcome(d *local.Data, job, approval, result, action, detail string) (
 		return Outcome{}, ErrStorage
 	}
 	if len(ids) == 0 {
-		if action == "reject" || action == "release" {
+		if action == "reject" || action == "release" || action == "discard" {
 			return Outcome{}, ErrConflict
 		}
 		return Outcome{}, nil
@@ -75,9 +85,15 @@ func checkOutcome(d *local.Data, job, approval, result, action, detail string) (
 		case sending:
 			a.State = unknown
 		}
-	case "release":
+	case "release", "discard":
 		if !a.Intent.Loopback || a.State != received || a.Answer != detail {
 			return Outcome{}, ErrConflict
+		}
+		if action == "discard" {
+			if a.Intent.Mode != "isolated" || a.Intent.Step != "chat.ask" && a.Intent.Step != "dictionary.intent" || a.Removal != "" && a.Reason != "unavailable" {
+				return Outcome{}, ErrConflict
+			}
+			a.Reason = "unavailable"
 		}
 	case "reject":
 		if old != received && old != invalid || old == received && a.Removal != "" {
@@ -95,7 +111,7 @@ func checkOutcome(d *local.Data, job, approval, result, action, detail string) (
 		return Outcome{}, ErrConflict
 	}
 	// 快照保留相邻两代。撤下正文后再提交一代，若中途停机，恢复只需补写无正文的代次。
-	if a.Response != "" && (action == "release" || action == "reject") {
+	if a.Response != "" && (action == "release" || action == "reject" || action == "discard") {
 		a.Response, a.Removal = "", "clearing"
 		a, err = writeAttempt(d, a)
 		if err != nil {

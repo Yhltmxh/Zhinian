@@ -160,6 +160,10 @@ func (a attempt) valid() bool {
 		return false
 	}
 	switch a.Reason {
+	case "unavailable":
+		if a.State != received || a.Intent.Step != "chat.ask" && a.Intent.Step != "dictionary.intent" || a.Removal == "" {
+			return false
+		}
 	case "declined", "stage", "source":
 		if a.State != invalid || a.Intent.Step != "dictionary.suggest" || a.Removal == "" {
 			return false
