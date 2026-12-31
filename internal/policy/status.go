@@ -26,6 +26,8 @@ type Grant struct {
 	Count int `json:"count"`
 	// IMEVersion 供用户区分词表的逐版许可。其他来源和临时接收不设值。
 	IMEVersion uint64 `json:"imeVersion,omitzero"`
+	// Expires 只给词典本机模拟记录标明失效时刻，按 Unix 秒计。
+	Expires int64 `json:"expires,omitzero"`
 	// Time 记录当时的决定时间，不用于选择最新版本。
 	Time time.Time `json:"time"`
 }
@@ -47,6 +49,8 @@ type Status struct {
 	resultStores map[string]string
 	// 包含已撤销的阅读决定，只校验曾获准的版本不能从清单消失。
 	imeLatestRead uint64
+	// 模拟记录只供重新固定原件并核对当前选项后辨认。不会授予传输能力。
+	simulated map[string]string
 	// 所有词表导出决定只供应用复核，不在工作台列出路径、来源记录或命令。
 	imeExports []IMEApproval
 	// 仅由本次选样已核实的历史派生，不能跨修订保留。
@@ -86,7 +90,7 @@ func (p *Policy) Status() (Status, error) {
 
 // 当前修订内重建有效决定。单次备份由签收任务展示和撤销，不列作可继续使用的权限。
 func (p *Policy) status(d decisions) Status {
-	result := Status{Head: p.head(d), reads: make(map[string]string), categories: make(map[string]string), imeStores: make(map[string]string), resultStores: make(map[string]string)}
+	result := Status{Head: p.head(d), simulated: make(map[string]string), reads: make(map[string]string), categories: make(map[string]string), imeStores: make(map[string]string), resultStores: make(map[string]string)}
 	revoked := map[string]bool{}
 	seen := map[string]bool{}
 	now := p.now()
@@ -112,6 +116,20 @@ func (p *Policy) status(d decisions) Status {
 			if !revoked[id] {
 				result.Restrictions = append(result.Restrictions, Restriction{ID: id, Rule: *c.Rule})
 			}
+			continue
+		}
+		if c.Action == Simulate {
+			// 同范围只认最近一次决定，撤销和过期都不能让旧决定复活。
+			key := wordScope(c.Simulation.Template, c.Simulation.Recipient, c.Records)
+			if _, seen := result.simulated[key]; seen {
+				continue
+			}
+			result.simulated[key] = ""
+			if revoked[id] || now.Before(e.Time) || now.Unix() >= c.Simulation.Expires {
+				continue
+			}
+			result.simulated[key] = id
+			result.Grants = append(result.Grants, Grant{ID: id, Action: c.Action, Source: c.Source, Collection: c.Collection, Count: len(c.Records), Time: e.Time, Expires: c.Simulation.Expires})
 			continue
 		}
 		if c.Action == Export {

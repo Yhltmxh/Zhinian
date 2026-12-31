@@ -33,6 +33,8 @@ type Policy struct {
 	now     func() time.Time
 	collect map[string]intake
 	initial string
+	// 只签本进程展示过的模拟预览，重启失效。不得和策略身份或服务凭据混用。
+	simulationKey string
 	// 只有本进程新批准的词表导出能开工一次，重启或终结后只保留核账依据。
 	activeExport  string
 	exportStarted bool
@@ -42,7 +44,7 @@ type Policy struct {
 
 // New 只绑定当前数据根，不创建默认授权。实例中各业务模块共用同一个 Policy。
 func New(data *local.Data) *Policy {
-	return &Policy{data: data, initial: sum([]byte(rand.Text())), mu: data.CommitLock(), now: time.Now, collect: make(map[string]intake)}
+	return &Policy{data: data, initial: sum([]byte(rand.Text())), simulationKey: rand.Text(), mu: data.CommitLock(), now: time.Now, collect: make(map[string]intake)}
 }
 
 // BoundTo 只确认执行者使用了同一数据根及提交锁，不替代具体的权限检查。
@@ -100,6 +102,8 @@ type LocalCommand struct {
 	Assignment *Assignment `json:"assignment,omitzero"`
 	// Rule 仅限从已读版本设定的始终只归档范围。
 	Rule *Rule `json:"rule,omitzero"`
+	// Simulation 仅保存本机模拟的范围摘要和期限，不含原文或可执行的批准。
+	Simulation *simulationScope `json:"simulation,omitzero"`
 	// Grant 在撤销或移除规则时给出对应的原决定号。
 	Grant string `json:"grant,omitzero"`
 }
@@ -187,6 +191,9 @@ func (c LocalCommand) valid() bool {
 	}
 	if c.Intake != "" && c.Action != Store {
 		return false
+	}
+	if c.Action == Simulate || c.Simulation != nil {
+		return c.validSimulation()
 	}
 	if c.Action == Export || c.Export != nil {
 		return c.validExport()
@@ -297,6 +304,9 @@ func (p *Policy) load() (decisions, error) {
 		c := e.Command
 		id := d.grantID(c.RequestKey)
 		if _, exists := active[id]; exists || c.ExpectedIdentity != d.Namespace || c.ExpectedRevision != uint64(i) || e.Time.IsZero() || !c.valid() || e.Hash == "" || e.Hash != c.hash() {
+			return decisions{}, ErrUnverified
+		}
+		if c.Simulation != nil && !c.Simulation.validAt(e.Time) {
 			return decisions{}, ErrUnverified
 		}
 		if c.Source == "ime-result" {
@@ -414,6 +424,15 @@ func (p *Policy) head(d decisions) Head {
 // Decide 将本机决定、修订与去重回执同时持久化。布尔值只在本次新决定落盘时为真。
 // 保存不明时重交原键原参，返回原修订与最新撤销状态。身份缺失或变更须重新查看并决定，不能换身份重交。
 func (p *Policy) Decide(ctx context.Context, c LocalCommand) (Receipt, bool, error) {
+	// 模拟记录只能在持有原件且复核本进程预览的专门入口建立。
+	if c.Action == Simulate || c.Simulation != nil {
+		return Receipt{}, false, ErrDenied
+	}
+	return p.decide(ctx, c, nil)
+}
+
+// 模拟批准沿用完整的去重和撤销机制。只有新决定才需要仍可使用的预览。
+func (p *Policy) decide(ctx context.Context, c LocalCommand, simulation *simulationDecision) (Receipt, bool, error) {
 	if c.Assignment != nil {
 		assignment := *c.Assignment
 		c.Assignment = &assignment
@@ -512,6 +531,15 @@ func (p *Policy) Decide(ctx context.Context, c LocalCommand) (Receipt, bool, err
 		id = d.grantID(c.RequestKey)
 	}
 	now := p.now()
+	if simulation != nil {
+		status := p.status(d)
+		if status.simulated[simulation.plan.Digest()] != "" {
+			return Receipt{}, false, ErrConflict
+		}
+		if err := p.checkPreview(status, simulation.plan, simulation.ticket, now); err != nil {
+			return Receipt{}, false, err
+		}
+	}
 	d.Entries = append(d.Entries, entry{Command: c, Hash: hash, Time: now.UTC()})
 	b, err := json.Marshal(d)
 	if err != nil {

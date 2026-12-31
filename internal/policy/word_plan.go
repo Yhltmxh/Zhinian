@@ -118,12 +118,22 @@ func (p WordPlan) Digest() string {
 	if len(p.note.parts) == 0 {
 		return ""
 	}
-	ids := []string{"dictionary-preview-v1", p.template, p.recipient}
+	return wordScope(p.template, p.recipient, p.records())
+}
+
+func (p WordPlan) records() []string {
+	records := make([]string, 0, len(p.note.parts))
 	for _, part := range p.note.parts {
-		ids = append(ids, part.record)
+		records = append(records, part.record)
 	}
-	// 各项均为固定标识或摘要。
-	raw, _ := json.Marshal(ids)
+	return records
+}
+
+func wordScope(template, recipient string, records []string) string {
+	raw, err := json.Marshal(append([]string{"dictionary-preview-v1", template, recipient}, records...))
+	if err != nil {
+		return ""
+	}
 	return sum(raw)
 }
 
