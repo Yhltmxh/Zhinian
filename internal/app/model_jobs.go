@@ -19,6 +19,8 @@ type ModelSubmission struct {
 	ModelApproval
 	// Dispatch 必须明确为真，才可签收后台任务。
 	Dispatch bool `json:"dispatch"`
+	// Reuse 非空时只核对并复用指定的完整回执，绝不签收新任务。与 Dispatch 互斥。
+	Reuse string `json:"reuse,omitzero"`
 	// Retry 仅在知悉重复调用风险后回传本批失败依据。
 	Retry string `json:"retry,omitzero"`
 }
@@ -228,7 +230,10 @@ func (a *App) SubmitModel(ctx context.Context, c ModelSubmission) (ModelJob, err
 		return ModelJob{}, ErrDenied
 	}
 	id := policy.OfflineJob(c.ExpectedIdentity, c.RequestKey)
-	if id == "" || !c.Simulation || !c.Dispatch || !digestID.MatchString(c.Scope) || !digestID.MatchString(c.Ticket.Seal) || c.Ticket.Expires <= 0 {
+	if c.Dispatch == (c.Reuse != "") || (c.Reuse != "" && !digestID.MatchString(c.Reuse)) {
+		return ModelJob{}, ErrInvalid
+	}
+	if id == "" || !c.Simulation || !digestID.MatchString(c.Scope) || !digestID.MatchString(c.Ticket.Seal) || c.Ticket.Expires <= 0 {
 		return ModelJob{}, ErrInvalid
 	}
 	c.Selection.Fields = slices.Clone(c.Selection.Fields)
@@ -266,6 +271,9 @@ func (a *App) SubmitModel(ctx context.Context, c ModelSubmission) (ModelJob, err
 			return modelError(e)
 		}
 		// 完整回执先按权向结果所有者核账，不为补用量或重新选择而创建新批准。
+		if c.Reuse != "" && v.Existing != c.Reuse {
+			return ErrConflict
+		}
 		if v.Existing != "" {
 			r, e := a.readModel(v.Existing)
 			if e != nil || r.Result != result {

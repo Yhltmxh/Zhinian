@@ -352,3 +352,37 @@ func TestOfflineInvalidAfterReselection(t *testing.T) {
 		t.Fatal("重选丢失用量或再次批准依据")
 	}
 }
+
+func TestOfflineReuseOnly(t *testing.T) {
+	f, q, _ := setupModelPreview(t)
+	a, ctx := f.a, t.Context()
+	a.imeDemo = true
+	cmd := offlineDecision(t, a, q)
+	cmd.Dispatch, cmd.Reuse = false, strings.Repeat("c", 64)
+	if _, err := a.SubmitModel(ctx, cmd); !errors.Is(err, ErrConflict) || len(jobsPanel(t, a).Jobs) != 0 {
+		t.Fatal("只复用原回答却启动新任务", err)
+	}
+	j := submitted(t, a, offlineDecision(t, a, q))
+	if err := a.runModels(ctx); err != nil {
+		t.Fatal(err)
+	}
+	cmd = offlineDecision(t, a, q)
+	cmd.Reuse = j.ID
+	if _, err := a.SubmitModel(ctx, cmd); !errors.Is(err, ErrInvalid) {
+		t.Fatal("同一确认可同时派发与复用", err)
+	}
+	cmd.Dispatch = false
+	wrong := cmd
+	wrong.Reuse = strings.Repeat("f", 64)
+	if _, err := a.SubmitModel(ctx, wrong); !errors.Is(err, ErrConflict) {
+		t.Fatal("未核对复用任务号", err)
+	}
+	for range 2 {
+		if used, err := a.SubmitModel(ctx, cmd); err != nil || used.ID != j.ID || used.State != "waiting_review" {
+			t.Fatal("未复用已有任务", err)
+		}
+	}
+	if panel := jobsPanel(t, a); len(panel.Jobs) != 1 || panel.Usage.All.Count != 1 {
+		t.Fatal("复用新增派发")
+	}
+}
