@@ -213,3 +213,12 @@ func TestUsageSplitReceipts(t *testing.T) {
 		}
 	}
 }
+
+func TestUnsentNotInModelTotals(t *testing.T) {
+	for _, state := range []string{prepared, notSent} {
+		report := summarize([]attempt{{State: state, Intent: intent{Model: "trial"}}})
+		if len(report.Tasks) != 1 || report.All.Count != 0 || len(report.Models) != 0 {
+			t.Fatal("未接管尝试需要保留任务，不计入模型用量", state)
+		}
+	}
+}

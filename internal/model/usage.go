@@ -276,6 +276,10 @@ func summarize(rows []attempt) Report {
 		t.Model = name
 		t.Totals.add(a)
 		result.Tasks = append(result.Tasks, t)
+		// 保留证实未发的任务供用户核对，汇总只列真正计入尝试次数的模型。
+		if t.Totals.Count == 0 {
+			continue
+		}
 		totals := groups[name]
 		totals.add(a)
 		groups[name] = totals
