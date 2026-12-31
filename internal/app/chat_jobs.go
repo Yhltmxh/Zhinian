@@ -418,7 +418,7 @@ func (a *App) SubmitChat(ctx context.Context, c ChatSubmission) (ModelJob, error
 	rec := chatRecord{
 		Job:     ModelJob{ID: id, Approval: grant.ID, Model: v.Recipient.Profile.Name, Created: time.Now().UTC()},
 		Session: c.Session, Read: req.Dialogue.Read, Store: req.Dialogue.Store, Recipient: v.Recipient, Step: plan.Step(), Seq: c.Revision + 1,
-		Schema: 1, Intake: c.Intake, Evidence: plan.Evidence()[0], Command: cmd, Input: chatDigest(c.Input), Scope: v.Scope, Result: result}
+		Schema: 1, Intake: c.Intake, Evidence: plan.Evidence()[0], Command: cmd, Input: c.Input.Digest(), Scope: v.Scope, Result: result}
 	saved, err := a.saveChatJob(rec, "queued")
 	if err != nil {
 		return ModelJob{}, err

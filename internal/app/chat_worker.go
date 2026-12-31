@@ -97,11 +97,11 @@ func (a *App) CancelChat(ctx context.Context, c ModelCancellation) (ModelJob, er
 		return ModelJob{}, ErrConflict
 	}
 	// 正式回答与进度分开提交。强停后若回答已落稳，只能补进度，不能再接受停止决定。
-	savedAnswer, err := chat.AnswerSaved(a.data, r.Job.ID)
+	savedAnswer, err := chat.AnswerDigest(a.data, r.Session, r.Job.ID, r.Input)
 	if err != nil {
 		return ModelJob{}, chatError(err)
 	}
-	if savedAnswer {
+	if savedAnswer != "" {
 		return ModelJob{}, ErrConflict
 	}
 	r.Cancel = &c.CancelCommand
@@ -326,7 +326,7 @@ func (a *App) processChat(ctx context.Context, want chatRecord) error {
 func (a *App) finishIsolatedChat(ctx context.Context, r chatRecord, out model.Outcome) error {
 	// 已按原尝试确认送达。消息暂不可核时保留原进度，清理循环仍按期撤下暂存。
 	// 下次只复查原任务，不重发。其他任务仍须分别通过核账、查重和接管前复核。
-	if _, err := chat.AnswerSaved(a.data, r.Job.ID); err != nil {
+	if _, err := a.chatPublished(r, out); err != nil {
 		a.notifyCleanup()
 		return ctx.Err()
 	}
@@ -355,7 +355,7 @@ func (a *App) finishIsolatedChat(ctx context.Context, r chatRecord, out model.Ou
 
 // 提交后撤读不影响已保存的正式回答。只有确实还停在首代输入时，清除暂存才会失去结果。
 func (a *App) releaseChat(r chatRecord, out model.Outcome) error {
-	saved, err := chat.AnswerSaved(a.data, r.Job.ID)
+	saved, err := a.chatPublished(r, out)
 	if err != nil {
 		return model.ErrStorage
 	}

@@ -113,16 +113,26 @@ func keepChatStage(r chatRecord, out model.Outcome, s policy.Status) bool {
 		s.ChatStore(r.Session) == r.Store && s.ReadGrant("chat", "offline", r.Session) == r.Read
 }
 
+// 双槽完整不能证明消息属于这轮问答。查重、清理和恢复都要核对本轮的输入及回执。
+// 无法核实的第二代不能视为尚未保存，也不能据此丢弃唯一的获准暂存。
+func (a *App) chatPublished(r chatRecord, out model.Outcome) (bool, error) {
+	answer, err := chat.AnswerDigest(a.data, r.Session, r.Job.ID, r.Input)
+	if err != nil || answer != "" && answer != out.AnswerDigest() {
+		return false, ErrStorage
+	}
+	return answer != "", nil
+}
+
 // 由 model 在提交锁内查重。正式结果和暂存各按原任务核实，不能把等待清理的正文算作可用回答。
 func (a *App) responseAvailable(ref model.ResponseRef, out model.Outcome) bool {
 	if ref.Step == policy.Ask || ref.Step == policy.Understand {
-		saved, err := chat.AnswerSaved(a.data, ref.Job)
-		if err != nil || saved || !out.Staged {
-			return err == nil && saved
-		}
 		r, err := a.readChatJob(ref.Job)
 		if err != nil || r.Step != ref.Step || r.Job.Approval != ref.Approval || r.Result != ref.Result || r.Recipient.Mode != "isolated" {
 			return false
+		}
+		saved, err := a.chatPublished(r, out)
+		if err != nil || saved || !out.Staged {
+			return err == nil && saved
 		}
 		s, err := a.policy.StatusLocked()
 		return err == nil && keepChatStage(r, out, s)
@@ -154,7 +164,7 @@ func (a *App) checkPublication(ref model.ResponseRef, s policy.Status) (int64, e
 			return 0, ErrStorage
 		}
 		lost := !keepChatStage(r, out, s)
-		saved, e := chat.AnswerSaved(a.data, r.Job.ID)
+		saved, e := a.chatPublished(r, out)
 		if e != nil {
 			// 原任务能证明停止或会话失权时不等消息恢复。不能据缺失推断没有正式回答。
 			if lost && out.Staged {

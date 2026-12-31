@@ -82,17 +82,34 @@ func (r Record) save(ctx context.Context, d *local.Data, p *policy.Policy, store
 	return err
 }
 
-// AnswerSaved 只按原签收号核对是否已经发布第二代。停止和暂存清理不需要解码会话正文。
-// 已发布不能说明内容可交付，展示仍须由 Load 核对读权、会话、轮次和内容。
-func AnswerSaved(d *local.Data, job string) (bool, error) {
-	if !digest.MatchString(job) {
-		return false, ErrInput
+// Digest 固定签收时的问题和有序上文编号。签收、发布核对及授权读取沿用同一编码。
+func (in Input) Digest() string {
+	raw, err := json.Marshal(in)
+	if err != nil {
+		return ""
 	}
-	s, err := d.ReadSnapshot("chat", job)
-	if err != nil || (s.Revision != 1 && s.Revision != 2) {
-		return false, local.ErrDamaged
+	return textDigest(string(raw))
+}
+
+// AnswerDigest 只供核对原消息的发布情况。首代输入须与签收时一致，返回空摘要。
+// 第二代只返回本机回答的摘要，调用者还须比对原尝试。此处不交付正文或授予读权。
+func AnswerDigest(d *local.Data, session, job, input string) (string, error) {
+	if !digest.MatchString(session) || !digest.MatchString(job) || !digest.MatchString(input) {
+		return "", ErrInput
 	}
-	return s.Revision == 2, nil
+	r, body, err := readRecord(d, session, job)
+	if err != nil {
+		return "", err
+	}
+	// 续写时须逐字节核对首代。不能把缺少字段但恰好解出零值的记录当成原件。
+	raw, err := json.Marshal(r)
+	if err != nil || !bytes.Equal(raw, body) || r.Input.Digest() != input {
+		return "", local.ErrDamaged
+	}
+	if r.Answer == "" {
+		return "", nil
+	}
+	return textDigest(r.Answer), nil
 }
 
 // Load 绑定会话读权和原任务。返回的值不含派发许可，交付时仍须复核。
@@ -105,12 +122,18 @@ func Load(ctx context.Context, d *local.Data, p *policy.Policy, read, session, j
 		return Turn{}, err
 	}
 	defer release()
+	r, _, err := readRecord(d, session, job)
+	return r.Turn, err
+}
+
+// 仅在会话模块内解码。核对发布和授权读取须对同一代消息做相同的结构与身份检查。
+func readRecord(d *local.Data, session, job string) (Record, []byte, error) {
 	snap, err := d.ReadSnapshot("chat", job)
 	var r Record
 	if err != nil || json.Unmarshal(snap.Body, &r, json.RejectUnknownMembers(true)) != nil || r.Session != session || r.Job != job || !textOK(r.Question) || !(snap.Revision == 1 && r.Answer == "" || snap.Revision == 2 && textOK(r.Answer)) {
-		return Turn{}, local.ErrDamaged
+		return Record{}, nil, local.ErrDamaged
 	}
-	return r.Turn, nil
+	return r, snap.Body, nil
 }
 
 // Sample 只根据核准过的消息选择内置回答，供离线接管和重启时逐字核对。

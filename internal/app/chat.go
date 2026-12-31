@@ -245,7 +245,7 @@ func (a *App) openTurn(ctx context.Context, r chatRecord, read string) (chat.Tur
 	if err != nil {
 		return chat.Turn{}, chatError(err)
 	}
-	if chatDigest(t.Input) != r.Input {
+	if t.Input.Digest() != r.Input {
 		return chat.Turn{}, ErrStorage
 	}
 	if r.Job.State == "completed" {
