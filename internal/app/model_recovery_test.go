@@ -261,3 +261,91 @@ func TestOfflineReuseBindsCommandKey(t *testing.T) {
 		t.Fatal("丢失复用回执后查不到原任务", err)
 	}
 }
+
+// 已接管与缺少尝试要分别记账。模拟响应刚落稳后记录被移走，再恢复原件。
+func TestOfflineMissingReceiptReconcile(t *testing.T) {
+	f, q, _ := setupModelPreview(t)
+	a, ctx := f.a, t.Context()
+	a.imeDemo = true
+	j := submitted(t, a, offlineDecision(t, a, q))
+	r, err := a.readModel(j.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err = a.saveModel(r, "running")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.inFlight = modelFlight{approval: r.Job.Approval}
+	wait, err := a.handoffModel(ctx, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := wait(ctx); err != nil {
+		t.Fatal(err)
+	}
+	a.inFlight = modelFlight{}
+	ids, err := a.data.SnapshotIDs("attempts")
+	if err != nil || len(ids) != 1 {
+		t.Fatal(err)
+	}
+	file := filepath.Join(f.data, "private", "attempts", ids[0])
+	temp := filepath.Join(f.data, "isolated")
+	if err = os.Rename(file, temp); err != nil {
+		t.Fatal(err)
+	}
+	if state, err := a.settleModel(ctx, r, false, nil); err != nil || state != "unverified" {
+		t.Fatal("已接管而缺记录时误判未发", state, err)
+	}
+	if err = a.runModels(ctx); err != nil {
+		t.Fatal(err)
+	}
+	list, err := a.ListModelJobs(ctx)
+	if err != nil || !list.Gap || len(list.Jobs) != 1 || list.Jobs[0].State != "unverified" {
+		t.Error("缺口不可见", err)
+	}
+	if err = os.Rename(temp, file); err != nil {
+		t.Fatal(err)
+	}
+	a.transfer = func(model.Recipient, string, func(string) error) func(context.Context) model.Reply {
+		t.Fatal("恢复重新调用")
+		return nil
+	}
+	if err = a.runModels(ctx); err != nil {
+		t.Fatal(err)
+	}
+	list, err = a.ListModelJobs(ctx)
+	if err != nil || len(list.Jobs) != 1 || list.Jobs[0].State != "waiting_review" || list.Usage.All.Total.Known != "150" {
+		t.Fatal("恢复证据后仍无法续验", err)
+	}
+}
+
+func TestOfflineInvalidAfterReselection(t *testing.T) {
+	f, q, _ := setupModelPreview(t)
+	a, ctx := f.a, t.Context()
+	a.imeDemo = true
+	a.fixture = `[{"ref":"s9","kind":"word","text":"重庆银行","code":""}]`
+	j := submitted(t, a, offlineDecision(t, a, q))
+	a.transfer = func(model.Recipient, string, func(string) error) func(context.Context) model.Reply {
+		return func(context.Context) model.Reply {
+			revokeIME(t, a, q.Fields[1].Grant)
+			return model.Reply{Finish: "stop", Content: a.fixture, Usage: `{"total_tokens":40}`}
+		}
+	}
+	if err := a.runModels(ctx); err != nil {
+		t.Fatal(err)
+	}
+	tag, err := a.AllowIMEField(ctx, IMEFieldPermit{IMENote: f.note, Field: q.Fields[1].ID, Decision: imeDecision(t, a)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	q.Fields[1].Grant = tag.ID
+	after, err := a.SubmitModel(ctx, offlineDecision(t, a, q))
+	if err != nil || after.ID != j.ID || after.State != "invalid" {
+		t.Fatal("重选未登记不合格回答", err)
+	}
+	panel := jobsPanel(t, a)
+	if panel.Usage.All.Total.Known != "40" || panel.Usage.All.Count != 1 || offlineDecision(t, a, q).Retry == "" {
+		t.Fatal("重选丢失用量或再次批准依据")
+	}
+}

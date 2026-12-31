@@ -50,7 +50,15 @@ func (a *App) runModels(ctx context.Context) error {
 		return err
 	}
 	for _, r := range slices.Backward(list) {
-		if r.Job.State != "queued" && r.Job.State != "running" {
+		switch r.Job.State {
+		case "queued", "running", "unverified":
+		case "restricted":
+			// 重选后作废原回执与更新进度之间中断，仅补记已判定的失败。
+			o, err := model.Lookup(a.data, r.Job.ID, r.Job.Approval, r.Result)
+			if err != nil || o.State != "invalid" {
+				continue
+			}
+		default:
 			continue
 		}
 		if err := a.processModel(ctx, r); err != nil {
@@ -73,6 +81,14 @@ func (a *App) processModel(ctx context.Context, r modelRecord) error {
 	}
 	fresh := r.Job.State == "queued"
 	if fresh {
+		if err := a.checkModelHistory(ctx, r.Evidence); err != nil {
+			// 不领取受缺口影响的排队任务。原记录恢复后才可按仍有效的批准办理。
+			a.mu.Unlock()
+			if errors.Is(err, ErrStorage) {
+				return nil
+			}
+			return err
+		}
 		r, err = a.saveModel(r, "running")
 		if err != nil {
 			a.mu.Unlock()
@@ -96,8 +112,11 @@ func (a *App) processModel(ctx context.Context, r modelRecord) error {
 	if err != nil {
 		return err
 	}
-	if current.Job.State != "running" {
+	if current.Job.State != r.Job.State {
 		return ErrConflict
+	}
+	if current.Job.State == state {
+		return nil
 	}
 	_, err = a.saveModel(current, state)
 	return err
@@ -111,7 +130,7 @@ func (a *App) handoffModel(ctx context.Context, r modelRecord) (model.Wait, erro
 		if !a.sampleFields(in.fields) {
 			return ErrDenied
 		}
-		if err := a.checkModelHistory(ctx); err != nil {
+		if err := a.checkModelHistory(ctx, r.Evidence); err != nil {
 			return err
 		}
 		q := in.request(r.Recipient)
@@ -134,14 +153,21 @@ func (a *App) handoffModel(ctx context.Context, r modelRecord) (model.Wait, erro
 
 func (a *App) modelStep(ctx, work context.Context, r modelRecord, fresh bool) (string, error) {
 	var dispatchErr error
+	before := false
 	if fresh {
 		wait, err := a.handoffModel(work, r)
+		before = err != nil
 		if err == nil {
 			// 即便已经撤销，仍由同一次接管收尾。等待实现可以尽力取消，不得自动重试。
 			_, err = wait(work)
 		}
 		dispatchErr = err
 	}
+	return a.settleModel(ctx, r, before, dispatchErr)
+}
+
+// 只把本次调用明确报告的接管前失败当作未发证据。等待完成后即使回执缺失也不能推断未发。
+func (a *App) settleModel(ctx context.Context, r modelRecord, before bool, dispatchErr error) (string, error) {
 	outcome, err := model.Recover(a.data, r.Job.ID, r.Job.Approval, r.Result)
 	if err != nil {
 		return "", modelError(err)
@@ -149,10 +175,10 @@ func (a *App) modelStep(ctx, work context.Context, r modelRecord, fresh bool) (s
 	switch outcome.State {
 	case "":
 		// 只有原调用明确在交接前拒绝，才有未发送的现场依据。重启不能凭目录缺失下结论。
-		if !fresh || errors.Is(dispatchErr, model.ErrStorage) || errors.Is(dispatchErr, ErrStorage) {
+		if !before || errors.Is(dispatchErr, model.ErrStorage) {
 			return "unverified", nil
 		}
-		if errors.Is(dispatchErr, model.ErrPending) || errors.Is(dispatchErr, model.ErrConflict) {
+		if errors.Is(dispatchErr, ErrStorage) || errors.Is(dispatchErr, model.ErrPending) || errors.Is(dispatchErr, model.ErrConflict) {
 			return "paused", nil
 		}
 		return "not_sent", nil

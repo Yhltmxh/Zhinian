@@ -148,8 +148,12 @@ func (a *App) modelPlan(ctx context.Context, in modelInput) (ModelPreview, polic
 	}
 	request := in.request(recipient)
 	v := ModelPreview{Head: in.status.Head, Simulation: true, Recipient: recipient, Template: request.Template, Fields: request.Fields, selection: in.selection}
+	plan, err := in.proof.Bind(v.Fields, v.Template, recipient.Fingerprint())
+	if err != nil {
+		return ModelPreview{}, policy.WordPlan{}, permissionError(err)
+	}
 	if a.sampleFields(in.fields) {
-		if err := a.checkModelHistory(ctx); err != nil {
+		if err := a.checkModelHistory(ctx, plan.Evidence()); err != nil {
 			return ModelPreview{}, policy.WordPlan{}, err
 		}
 		prior, err := request.Previous(ctx, a.data)
@@ -157,10 +161,6 @@ func (a *App) modelPlan(ctx context.Context, in modelInput) (ModelPreview, polic
 			return ModelPreview{}, policy.WordPlan{}, modelError(err)
 		}
 		v.Offline, v.Existing, v.Pending, v.Retry = true, prior.Job, prior.Pending, prior.Retry
-	}
-	plan, err := in.proof.Bind(v.Fields, v.Template, recipient.Fingerprint())
-	if err != nil {
-		return ModelPreview{}, policy.WordPlan{}, permissionError(err)
 	}
 	v.Scope = plan.Digest()
 	v.Recorded = in.status.RecordedSimulation(v.Scope)

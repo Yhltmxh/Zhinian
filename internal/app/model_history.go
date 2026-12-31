@@ -11,9 +11,11 @@ import (
 	"github.com/Yhltmxh/Zhinian/internal/model"
 )
 
+var errModelGap = errors.New("离线任务与尝试需要核对")
+
 // 在任务锁内核对两份独立事实。仅枚举尝试无法发现整项目录消失。
 // 未决任务或已完成的响应缺失时，换模型也不能把缺口解释成没有发送过。
-func (a *App) modelHistory(ctx context.Context, records []modelRecord) (model.Report, error) {
+func (a *App) modelHistory(ctx context.Context, records []modelRecord, evidence []string) (model.Report, error) {
 	report, err := model.UsageReport(ctx, a.data)
 	if err != nil {
 		return model.Report{}, modelError(err)
@@ -25,28 +27,21 @@ func (a *App) modelHistory(ctx context.Context, records []modelRecord) (model.Re
 	for _, r := range records {
 		state := attempts[r.Job.ID]
 		delete(attempts, r.Job.ID)
+		matches := false
 		switch r.Job.State {
 		case "queued", "paused", "cancelled":
-			if state != "" {
-				return model.Report{}, ErrStorage
-			}
+			matches = state == ""
 		case "running":
-			// 只有本进程已领取、还没有退出的调用可以暂时没有尝试。
-			if state == "" && a.inFlight.approval != r.Job.Approval {
-				return model.Report{}, ErrStorage
-			}
+			matches = state != "" || a.inFlight.approval == r.Job.Approval
 		case "not_sent":
-			if state != "" && state != "not_sent" {
-				return model.Report{}, ErrStorage
-			}
+			matches = state == "" || state == "not_sent"
 		case "waiting_review", "restricted":
-			if state != "received" {
-				return model.Report{}, ErrStorage
-			}
+			matches = state == "received"
 		default:
-			if state != r.Job.State {
-				return model.Report{}, ErrStorage
-			}
+			matches = state == r.Job.State
+		}
+		if !matches && (len(evidence) == 0 || slices.ContainsFunc(evidence, func(id string) bool { return slices.Contains(r.Evidence, id) })) {
+			return model.Report{}, errModelGap
 		}
 	}
 	if len(attempts) > 0 {
@@ -55,12 +50,15 @@ func (a *App) modelHistory(ctx context.Context, records []modelRecord) (model.Re
 	return report, nil
 }
 
-func (a *App) checkModelHistory(ctx context.Context) error {
+func (a *App) checkModelHistory(ctx context.Context, evidence []string) error {
 	records, err := a.modelRecords(ctx)
 	if err != nil {
 		return err
 	}
-	_, err = a.modelHistory(ctx, records)
+	_, err = a.modelHistory(ctx, records, evidence)
+	if errors.Is(err, errModelGap) {
+		return ErrStorage
+	}
 	return err
 }
 
@@ -126,6 +124,13 @@ func (a *App) reuseModel(ctx context.Context, in modelInput, r modelRecord) (Mod
 		return ModelJob{}, ErrConflict
 	}
 	batch, err := a.offlineWords(in, r)
+	if errors.Is(err, ErrInvalid) && r.Job.State == "restricted" {
+		if err := model.Reject(a.data, r.Job.ID, r.Job.Approval, r.Result); err != nil {
+			return ModelJob{}, modelError(err)
+		}
+		saved, err := a.saveModel(r, "invalid")
+		return saved.Job, err
+	}
 	if err != nil {
 		return ModelJob{}, err
 	}

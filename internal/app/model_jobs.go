@@ -49,6 +49,8 @@ type ModelJobs struct {
 	Simulation bool `json:"simulation"`
 	// Jobs 新任务在前，跨页按任务号接手。
 	Jobs []ModelJob `json:"jobs"`
+	// Gap 表示任务与尝试对不上。保留任务状态，禁止将不完整用量作为合计。
+	Gap bool `json:"gap"`
 	// Usage 的统计独立于业务任务终态。
 	Usage model.Report `json:"usage"`
 }
@@ -62,6 +64,8 @@ type modelRecord struct {
 	Command string `json:"command"`
 	// Selection 只存本地续验用的笔记、字段与其用途引用，重选后须再次与原结果键比对。
 	Selection IMEMaterials `json:"selection"`
+	// Evidence 仅保留稳定的版本摘要，尝试缺失时也能拦住相同证据。
+	Evidence []string `json:"evidence"`
 	// Recipient 是唯一核对过的选项，不能替换为后来默认。
 	Recipient model.Recipient `json:"recipient"`
 	// Cancel 单独记录任务内的取消键和用户看到的修订。
@@ -84,6 +88,14 @@ func (r modelRecord) valid() bool {
 	}
 	for _, f := range s.Fields {
 		if !digestID.MatchString(f.ID) || !grantName.MatchString(f.Grant) {
+			return false
+		}
+	}
+	if len(r.Evidence) != len(s.Fields) {
+		return false
+	}
+	for _, version := range r.Evidence {
+		if !digestID.MatchString(version) {
 			return false
 		}
 	}
@@ -111,7 +123,7 @@ func (r modelRecord) valid() bool {
 	case "waiting_review":
 		return j.Revision >= terminal
 	case "unverified", "not_sent", "unknown", "invalid", "restricted", "limited", "rejected", "paused":
-		return j.Revision == terminal
+		return j.Revision >= terminal
 	}
 	return false
 }
@@ -192,7 +204,12 @@ func (a *App) ListModelJobs(ctx context.Context) (ModelJobs, error) {
 	for _, r := range list {
 		v.Jobs = append(v.Jobs, r.Job)
 	}
-	v.Usage, err = a.modelHistory(ctx, list)
+	v.Usage, err = a.modelHistory(ctx, list, nil)
+	if errors.Is(err, errModelGap) {
+		v.Gap = true
+		v.Usage = model.Report{Simulation: true}
+		return v, nil
+	}
 	if err != nil {
 		return ModelJobs{}, modelError(err)
 	}
@@ -284,7 +301,7 @@ func (a *App) SubmitModel(ctx context.Context, c ModelSubmission) (ModelJob, err
 		if !fresh || receipt.Revoked {
 			return ErrConflict
 		}
-		r := modelRecord{Schema: 1, Job: ModelJob{ID: id, Approval: receipt.ID, Created: time.Now().UTC(), Model: v.Recipient.Profile.Name}, Command: cmd, Selection: in.selection, Recipient: v.Recipient, Result: result}
+		r := modelRecord{Schema: 1, Job: ModelJob{ID: id, Approval: receipt.ID, Created: time.Now().UTC(), Model: v.Recipient.Profile.Name}, Command: cmd, Selection: in.selection, Evidence: plan.Evidence(), Recipient: v.Recipient, Result: result}
 		saved, e := a.saveModel(r, "queued")
 		if e != nil {
 			return e
