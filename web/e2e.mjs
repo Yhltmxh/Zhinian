@@ -119,8 +119,6 @@ try {
   assert.equal(second.stderr, "");
   stage = "启动隔离浏览器";
   browser = await chromium.launch();
-  stage = "隔离词表工作台";
-  await checkIME(browser, executable);
   const context = await browser.newContext({
     serviceWorkers: "block",
     locale: "zh-CN",
@@ -150,7 +148,12 @@ try {
   stage = "输入一次性配对码";
   const field = page.getByLabel("配对码", { exact: true });
   await field.fill(code.toLowerCase());
+  const pairing = page.waitForResponse((r) => r.url() === base + "/api/pair");
   await field.press("Enter");
+  const status = (await pairing).status();
+  stage = "首次配对返回 " + status;
+  assert.equal(status, 200);
+  stage = "配对后进入数据源";
   await page.getByRole("heading", { name: "数据源" }).waitFor();
   stage = "ChatGPT 导出入口";
   assert.equal(await page.getByLabel("ChatGPT 导出文件").count(), 1);
@@ -1807,12 +1810,18 @@ try {
   await confirmExit();
   console.log("设置页停服确认、回执不明、跨页断开与重启续办通过");
 
+  await context.close();
   assert.equal(external, 0);
   assert.equal(diagnostic, false);
   assert.equal(failures, 0);
   console.log(
     "合成任务签收、逐项取消、关页重连、整批停止、刷新定位与强停恢复通过",
   );
+
+  // 词表各用例独立启动实例。先用掉主实例的两分钟配对码并完成其检查，
+  // 避免先等待整套词表流程导致首次登录时票据已到期。
+  stage = "隔离词表工作台";
+  await checkIME(browser, executable);
 } catch (error) {
   console.error("浏览器验证失败", stage, error.name);
   process.exitCode = 1;
