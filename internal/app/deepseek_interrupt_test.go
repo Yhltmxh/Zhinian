@@ -144,6 +144,30 @@ func resumeIsolatedChild(t *testing.T, root, step, cut string, pass int) {
 		t.Fatal(e)
 	}
 	if pass == 0 {
+		if step != trialWordStep && (cut == "saved" || cut == "clearing") {
+			// 正式答案已发布。进度仍是运行中时，另一页也不能再把它标成已取消。
+			list, err := a.chatRecords(ctx, "")
+			if err != nil || len(list) != 1 || list[0].Job.State != "running" {
+				t.Fatal("没有保留强停时的任务修订")
+			}
+			j := list[0].Job
+			stop := ModelCancellation{Job: j.ID, CancelCommand: CancelCommand{RequestKey: strings.Repeat("d", 32), ExpectedRevision: j.Revision, All: true}}
+			if _, err = a.CancelChat(ctx, stop); !errors.Is(err, ErrConflict) {
+				t.Fatal("正式回答已经提交仍允许停止", err)
+			}
+			if cut == "saved" {
+				revokeIME(t, a, list[0].Read)
+				if err := a.runChats(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := a.ChatTurns(ctx, list[0].Session); !errors.Is(err, ErrDenied) {
+					t.Fatal("撤读期间仍交付正式回答")
+				}
+				if _, err := a.AllowChatRead(ctx, ChatRead{Session: list[0].Session, Decision: imeDecision(t, a)}); err != nil {
+					t.Fatal("恢复正式回答读权失败", err)
+				}
+			}
+		}
 		if before.Revision != map[string]uint64{"sending": 2, "received": 3, "saved": 3, "clearing": 4}[cut] {
 			t.Fatal("强停前的尝试代次不符")
 		}
@@ -245,7 +269,7 @@ func checkResumedChat(t *testing.T, a *App, step, cut string, jobs ChatJobs) {
 		}
 		return
 	}
-	if item.Task.State != "completed" || step == policy.Ask && item.Answer != answer || step == policy.Understand && (item.Hint == nil || item.Hint.Value != "RAW_TRIAL") {
+	if item.Task.State != "completed" || item.Task.Cancelled || step == policy.Ask && item.Answer != answer || step == policy.Understand && (item.Hint == nil || item.Hint.Value != "RAW_TRIAL") {
 		t.Fatal("未按原回答续验")
 	}
 	snap, e := a.data.ReadSnapshot("chat", item.Job)

@@ -96,6 +96,14 @@ func (a *App) CancelChat(ctx context.Context, c ModelCancellation) (ModelJob, er
 	if r.Cancel != nil || r.Job.Revision != c.ExpectedRevision || r.Job.State != "queued" && r.Job.State != "running" {
 		return ModelJob{}, ErrConflict
 	}
+	// 正式回答与进度分开提交。强停后若回答已落稳，只能补进度，不能再接受停止决定。
+	savedAnswer, err := chat.AnswerSaved(a.data, r.Job.ID)
+	if err != nil {
+		return ModelJob{}, chatError(err)
+	}
+	if savedAnswer {
+		return ModelJob{}, ErrConflict
+	}
 	r.Cancel = &c.CancelCommand
 	r.Job.Cancelled = true
 	state := r.Job.State

@@ -82,6 +82,19 @@ func (r Record) save(ctx context.Context, d *local.Data, p *policy.Policy, store
 	return err
 }
 
+// AnswerSaved 只按原签收号核对是否已经发布第二代。停止和暂存清理不需要解码会话正文。
+// 已发布不能说明内容可交付，展示仍须由 Load 核对读权、会话、轮次和内容。
+func AnswerSaved(d *local.Data, job string) (bool, error) {
+	if !digest.MatchString(job) {
+		return false, ErrInput
+	}
+	s, err := d.ReadSnapshot("chat", job)
+	if err != nil || (s.Revision != 1 && s.Revision != 2) {
+		return false, local.ErrDamaged
+	}
+	return s.Revision == 2, nil
+}
+
 // Load 绑定会话读权和原任务。返回的值不含派发许可，交付时仍须复核。
 func Load(ctx context.Context, d *local.Data, p *policy.Policy, read, session, job string) (Turn, error) {
 	if !p.BoundTo(d) || !digest.MatchString(session) || !digest.MatchString(job) {
