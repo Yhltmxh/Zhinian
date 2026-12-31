@@ -35,10 +35,12 @@ type IMEComparison struct {
 func (a *App) CompareIME(ctx context.Context, q IMECompare) (IMEComparison, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.compareIME(ctx, q)
+	proof := newIMEProof()
+	defer proof.close()
+	return a.compareIME(ctx, q, proof)
 }
 
-func (a *App) compareIME(ctx context.Context, q IMECompare) (IMEComparison, error) {
+func (a *App) compareIME(ctx context.Context, q IMECompare, proof *imeProof) (IMEComparison, error) {
 	if q.From.Version == 0 || q.To.Version == 0 || q.From.Version == q.To.Version {
 		return IMEComparison{}, ErrInvalid
 	}
@@ -46,6 +48,7 @@ func (a *App) compareIME(ctx context.Context, q IMECompare) (IMEComparison, erro
 	if err != nil {
 		return IMEComparison{}, err
 	}
+	b.proof = proof
 	if b.revision() != q.Revision {
 		return IMEComparison{}, ErrConflict
 	}

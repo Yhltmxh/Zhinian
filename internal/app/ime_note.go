@@ -98,8 +98,18 @@ type IMEFields struct {
 }
 
 func (a *App) pinIMENote(ctx context.Context, q IMENote) (*library.WordSource, error) {
+	a.imePin.Lock()
+	defer a.imePin.Unlock()
+	return a.pinOne(ctx, q)
+}
+
+// 已持有 imePin。批准字段或结果时持有至该决定返回，避免本次决定中止同键请求的定位。
+func (a *App) pinOne(ctx context.Context, q IMENote) (*library.WordSource, error) {
 	if !digestID.MatchString(q.Note) || !grantName.MatchString(q.Read) {
 		return nil, ErrInvalid
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	// 固定失败可能要记入主库保护表，和整库扫描一样避开备份。
 	scan, done, err := a.startScan(ctx)
@@ -124,7 +134,9 @@ func (a *App) AllowIMEField(ctx context.Context, c IMEFieldPermit) (policy.Recei
 	if !digestID.MatchString(c.Field) || !commandKey.MatchString(c.RequestKey) || !digestID.MatchString(c.ExpectedIdentity) {
 		return policy.Receipt{}, ErrInvalid
 	}
-	s, err := a.pinIMENote(ctx, c.IMENote)
+	a.imePin.Lock()
+	defer a.imePin.Unlock()
+	s, err := a.pinOne(ctx, c.IMENote)
 	if err != nil {
 		return policy.Receipt{}, err
 	}
@@ -203,13 +215,10 @@ func (a *App) imeFields(ctx context.Context, q IMEMaterials) (IMEFields, error) 
 
 // 未选项只按主库读权交付给用户。预览还须逐个核对固定的词条用途。
 func (a *App) checkFields(ctx context.Context, s *library.WordSource, h policy.Head, fields []library.WordField, selected bool) error {
-	wants := []policy.Access{s.Directory()}
-	if selected {
-		for _, f := range fields {
-			wants = append(wants, policy.Access{Action: policy.Read, Source: "ime-note", Collection: f.Kind, Record: f.ID, Grant: f.Grant})
-		}
+	if !selected {
+		fields = nil
 	}
-	unlock, err := a.policy.AcquireReads(ctx, h, wants)
+	unlock, err := a.policy.AcquireReads(ctx, h, wordReads(s, fields))
 	if err != nil {
 		return permissionError(err)
 	}
@@ -254,4 +263,12 @@ func (a *App) deliverFields(ctx context.Context, v IMEFields) error {
 		return ErrStopped
 	}
 	return a.checkFields(ctx, s, v.head, fields, selected)
+}
+
+func wordReads(s *library.WordSource, fields []library.WordField) []policy.Access {
+	wants := []policy.Access{s.Directory()}
+	for _, f := range fields {
+		wants = append(wants, policy.Access{Action: policy.Read, Source: "ime-note", Collection: f.Kind, Record: f.ID, Grant: f.Grant})
+	}
+	return wants
 }

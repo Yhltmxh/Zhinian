@@ -226,6 +226,7 @@ func (a *App) imeEvidence(area string, t *imeTask) (present, valid bool) {
 }
 
 func (a *App) writeIMEEvidence(area, id string, r imeRecord) error {
+	a.imeProgress++
 	raw, err := json.Marshal(r.evidence())
 	if err != nil {
 		return ErrStorage
@@ -383,6 +384,7 @@ func (h imeHistory) at(target, except string) imePoint {
 
 // 只在已核实的一代上推进。关闭或同步失败也不猜测写入是否生效，交给重启核对。
 func (a *App) saveIMETask(t *imeTask, next imeRecord) error {
+	a.imeProgress++
 	// 已经发布的任务只能补记一次原件变化，保留原回执和发布事实。
 	held := t.record
 	held.Reason = "changed"

@@ -65,6 +65,8 @@ type IMEVersion struct {
 	IMERef
 	// Rebuilt 标明本次保存从旧版或空表重建，没有继承后续修订。
 	Rebuilt bool `json:"rebuilt,omitzero"`
+	// Linked 表示已获读权的版本带有笔记出处，显示中须继续核对来源。
+	Linked bool `json:"linked,omitzero"`
 	// Saved 为本机保存时刻，UTC。
 	Saved time.Time `json:"saved"`
 }
@@ -89,8 +91,26 @@ type IMEOpened struct {
 	Revision uint64 `json:"revision"`
 	// Rows 含用户当时排除的行，保持原顺序和编号。
 	Rows []ime.Row `json:"rows"`
+	// Traces 只含经原件与结果复核的建议出处，行号与 Rows 对应。
+	Traces []IMETrace `json:"traces,omitzero"`
+	// 未经页面转交的私有出处，继续编辑时原样继承。
+	origins []imeOrigin
 	// Result 从已核实的不可变版本重新生成。
 	ime.Result
+}
+
+// 只根据已提交的清单查回，不打开正文或重做原命令。
+func (b imeBook) saved(cmd IMESave) (IMESaved, error) {
+	for i, e := range b.index.Entries {
+		if e.Command.RequestKey != cmd.RequestKey {
+			continue
+		}
+		if e.Command != cmd {
+			return IMESaved{}, ErrConflict
+		}
+		return IMESaved{Version: uint64(i + 1), Grant: e.Store}, nil
+	}
+	return IMESaved{}, nil
 }
 
 // SaveIME 只在原修订上另存本次选项。重交同一命令仅返回原回执，不能借重交获得正文。
@@ -104,14 +124,8 @@ func (a *App) SaveIME(ctx context.Context, cmd IMESave) (IMESaved, error) {
 	if err != nil {
 		return IMESaved{}, err
 	}
-	for i, e := range b.index.Entries {
-		if e.Command.RequestKey != cmd.RequestKey {
-			continue
-		}
-		if e.Command != cmd {
-			return IMESaved{}, ErrConflict
-		}
-		return IMESaved{Version: uint64(i + 1), Grant: e.Store}, nil
+	if r, err := b.saved(cmd); r.Version != 0 || err != nil {
+		return r, err
 	}
 	if a.backup != "" {
 		return IMESaved{}, ErrBackingUp
@@ -123,20 +137,37 @@ func (a *App) SaveIME(ctx context.Context, cmd IMESave) (IMESaved, error) {
 	if draft.head != b.status.Head || draft.head.Identity != cmd.ExpectedIdentity || draft.head.Revision != cmd.ExpectedRevision || draft.prepare.Base != b.revision() {
 		return IMESaved{}, ErrConflict
 	}
-	if _, err := a.editSource(ctx, b, draft.prepare); err != nil {
+	defer b.proof.close()
+	if err := a.confirmDraft(ctx, b, draft); err != nil {
+		// 核对笔记时曾让出任务锁。另一页可能已提交相同命令，此处只按原键查回。
+		if b.proof.stale {
+			current, check := a.imeBook(ctx)
+			if check != nil {
+				return IMESaved{}, check
+			}
+			if r, check := current.saved(cmd); r.Version != 0 || check != nil {
+				return r, check
+			}
+		}
 		return IMESaved{}, err
 	}
 	n := b.revision() + 1
 	result := ime.Preview(n, draft.rows)
-	if len(result.Errors) != 0 || cmd.Keep != result.NeedsKeep() || cmd.Rebuild != (draft.prepare.RebuildEmpty || draft.prepare.RebuildFrom != 0) {
+	if len(result.Errors) != 0 || suggestionConflict(draft.rows, draft.origins, result) || cmd.Keep != result.NeedsKeep() || cmd.Rebuild != (draft.prepare.RebuildEmpty || draft.prepare.RebuildFrom != 0) {
 		return IMESaved{}, ErrInvalid
 	}
-	raw, err := json.Marshal(imeFile{Schema: 1, Version: n, Command: cmd, Rows: draft.rows})
+	raw, err := json.Marshal(imeFile{Schema: 1, Version: n, Command: cmd, Rows: draft.rows, Origins: draft.origins})
 	if err != nil {
 		return IMESaved{}, ErrInvalid
 	}
-	e := imeEntry{Command: cmd, Record: checksum(raw), Saved: time.Now().UTC()}
-	c := cmd.approval(n, e.Record)
+	e := imeEntry{Command: cmd, Adopted: draft.adopted, Linked: len(draft.origins) > 0, Record: checksum(raw), Saved: time.Now().UTC()}
+	known := b.protectedIDs()
+	for _, o := range draft.origins {
+		if !known[o.Row] {
+			e.Derived = append(e.Derived, o.Row)
+		}
+	}
+	c := e.approval(n)
 	receipt, _, err := a.policy.Decide(ctx, c)
 	if err != nil {
 		return IMESaved{}, permissionError(err)
@@ -148,6 +179,10 @@ func (a *App) SaveIME(ctx context.Context, cmd IMESave) (IMESaved, error) {
 		return IMESaved{}, permissionError(err)
 	}
 	defer release()
+	// 等待保存锁期间来源可能已变，写第一份正文前先复核，切换清单前还要再核一次。
+	if !b.proof.valid() {
+		return IMESaved{}, ErrConflict
+	}
 	e.Store = receipt.ID
 	if err := a.publishIME(ctx, b, e, raw, draft.until); err != nil {
 		return IMESaved{}, err
@@ -163,11 +198,17 @@ func (a *App) ListIME(ctx context.Context) (IMEHistory, error) {
 	if err != nil {
 		return IMEHistory{}, err
 	}
+	return b.history(), nil
+}
+
+// 交付时按同一清单重建标记，不能让调用者更换版本读权或去掉来源提示。
+func (b imeBook) history() IMEHistory {
 	h := IMEHistory{Head: b.status.Head, Revision: b.revision()}
 	for i := b.revision(); i > 0; i-- {
-		h.Versions = append(h.Versions, IMEVersion{IMERef: b.ref(i), Saved: b.index.Entries[i-1].Saved, Rebuilt: b.index.Entries[i-1].Command.Rebuild})
+		ref, entry := b.ref(i), b.index.Entries[i-1]
+		h.Versions = append(h.Versions, IMEVersion{IMERef: ref, Linked: ref.Read != "" && entry.Linked, Saved: entry.Saved, Rebuilt: entry.Command.Rebuild})
 	}
-	return h, nil
+	return h
 }
 
 // AllowIMERead 独立授权读取整个版本，含排除行。授权本身不打开正文。
@@ -203,6 +244,7 @@ func (a *App) OpenIME(ctx context.Context, q IMERef) (IMEOpened, error) {
 	if err != nil {
 		return IMEOpened{}, err
 	}
+	defer b.proof.close()
 	return a.openIME(ctx, b, q)
 }
 
@@ -234,11 +276,10 @@ func (b imeBook) editRef(cmd IMEPrepare) (IMERef, error) {
 	return ref, nil
 }
 
-func (a *App) editSource(ctx context.Context, b imeBook, cmd IMEPrepare) ([]ime.Row, error) {
+func (a *App) editSource(ctx context.Context, b imeBook, cmd IMEPrepare) (IMEOpened, error) {
 	ref, err := b.editRef(cmd)
 	if err != nil || ref.Version == 0 {
-		return nil, err
+		return IMEOpened{}, err
 	}
-	v, err := a.openIME(ctx, b, ref)
-	return v.Rows, err
+	return a.openIME(ctx, b, ref)
 }

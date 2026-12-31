@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Yhltmxh/Zhinian/internal/ime"
+
 	"github.com/Yhltmxh/Zhinian/internal/local"
 	"github.com/Yhltmxh/Zhinian/internal/policy"
 )
@@ -29,6 +30,12 @@ type imeEntry struct {
 	Store string `json:"store"`
 	// Record 绑定不可变整版及其格式，不返回给工作台。
 	Record string `json:"record"`
+	// Adopted 与当前修订和保存回执同时生效，不含正文。旧手填版本无此项。
+	Adopted []imeAdoption `json:"adopted,omitzero"`
+	// Linked 标明本版有来源，继续编辑同一行时也需显示期间复核。
+	Linked bool `json:"linked,omitzero"`
+	// Derived 仅登记本版新增的受限行号。重建时无需读取失权版即可拒绝摘除出处。
+	Derived []string `json:"derived,omitzero"`
 	// Saved 为本次保存的 UTC 时间。
 	Saved time.Time `json:"saved"`
 }
@@ -42,9 +49,13 @@ type imeFile struct {
 	Command IMESave `json:"command"`
 	// Rows 保留完整行序和选用状态。
 	Rows []ime.Row `json:"rows"`
+	// Origins 记录这版所有建议行，包括派生副本、已编辑行和排除项。
+	Origins []imeOrigin `json:"origins,omitzero"`
 }
 
 type imeBook struct {
+	// proof 只供一次调用共用。凡打开正文或加入建议均须关闭。
+	proof  *imeProof
 	index  imeIndex
 	status policy.Status
 	// indexRevision 为 0 仅表示尚未创建目录，首版保存前先建立独立的空清单。
@@ -58,6 +69,35 @@ func (s IMESave) approval(version uint64, record string) policy.LocalCommand {
 	c.Source, c.Collection, c.Intake, c.IMEVersion = "ime", "personal", s.Grant, version
 	c.Records = []string{record}
 	return c
+}
+
+// 清单可能在提交后、独立标记推进前领先一代。将非正文索引也绑定到已记录的保存决定，
+// 防止只还原部分清单而恢复已采用建议，或在重建时丢失受限行号。旧手填记录沿用原命令。
+func (e imeEntry) approval(n uint64) policy.LocalCommand {
+	c := e.Command.approval(n, e.Record)
+	if e.Linked || len(e.Adopted) > 0 || len(e.Derived) > 0 {
+		raw, err := json.Marshal(struct {
+			Adopted []imeAdoption
+			Derived []string
+			Linked  bool
+		}{e.Adopted, e.Derived, e.Linked})
+		if err != nil {
+			return policy.LocalCommand{}
+		}
+		c.IMEOrigins = checksum(raw)
+	}
+	return c
+}
+
+// 每个新增受限行号只记一次。查阅此索引不授予打开对应词条的权利。
+func (b imeBook) protectedIDs() map[string]bool {
+	ids := make(map[string]bool)
+	for _, e := range b.index.Entries {
+		for _, id := range e.Derived {
+			ids[id] = true
+		}
+	}
+	return ids
 }
 
 func (s IMESave) valid() bool {
@@ -81,7 +121,7 @@ func (a *App) imeBook(ctx context.Context) (book imeBook, resultErr error) {
 	if err != nil {
 		return imeBook{}, permissionError(err)
 	}
-	b := imeBook{status: status, index: imeIndex{Schema: 1}}
+	b := imeBook{proof: newIMEProof(), status: status, index: imeIndex{Schema: 1}}
 	// 按修订只新增独立标记，不在固定两个文件内轮换。把一版旧文件放回原位
 	// 无法抹去后续版本的标记。只查名称和最后一份摘要，无需打开各版词条。
 	marks, err := a.data.SnapshotIDsWithPrefix("identity", "ime-v-")
@@ -126,7 +166,7 @@ func (a *App) imeBook(ctx context.Context) (book imeBook, resultErr error) {
 		}
 		c := e.Command
 		if !c.valid() || i == 0 && c.Rebuild || c.ExpectedIdentity != status.Head.Identity || c.ExpectedRevision <= prior || e.Saved.IsZero() ||
-			!status.RecordedIME(e.Store, c.approval(uint64(i+1), e.Record)) {
+			!status.RecordedIME(e.Store, e.approval(uint64(i+1))) {
 			return imeBook{}, ErrStorage
 		}
 		prior = c.ExpectedRevision
@@ -178,7 +218,7 @@ func (a *App) openIME(ctx context.Context, b imeBook, q IMERef) (opened IMEOpene
 		return IMEOpened{}, ErrStorage
 	}
 	var f imeFile
-	if json.Unmarshal(snap.Body, &f, json.RejectUnknownMembers(true)) != nil || f.Schema != 1 || f.Version != q.Version || f.Command != e.Command || f.Rows == nil {
+	if json.Unmarshal(snap.Body, &f, json.RejectUnknownMembers(true)) != nil || f.Schema != 1 || f.Version != q.Version || f.Command != e.Command || f.Rows == nil || e.Linked != (len(f.Origins) > 0) {
 		return IMEOpened{}, ErrStorage
 	}
 	raw, err := json.Marshal(f)
@@ -192,7 +232,11 @@ func (a *App) openIME(ctx context.Context, b imeBook, q IMERef) (opened IMEOpene
 	if err := ctx.Err(); err != nil {
 		return IMEOpened{}, err
 	}
-	return IMEOpened{IMERef: q, Head: b.status.Head, Revision: b.revision(), Rows: f.Rows, Result: p}, nil
+	traces, _, err := a.traceRows(ctx, b, f.Rows, f.Origins, f.Version)
+	if err != nil {
+		return IMEOpened{}, err
+	}
+	return IMEOpened{IMERef: q, Traces: traces, origins: f.Origins, Head: b.status.Head, Revision: b.revision(), Rows: f.Rows, Result: p}, nil
 }
 
 func imeMarkID(revision uint64) string { return fmt.Sprintf("ime-v-%020d", revision) }
@@ -259,6 +303,10 @@ func (a *App) publishIME(ctx context.Context, b imeBook, e imeEntry, body []byte
 	}
 	if !time.Now().Before(until) {
 		return ErrExpired
+	}
+	// 本体落稳并未采用。切换可见清单前再次核对原件，失败时保留未引用的本体。
+	if !b.proof.valid() {
+		return ErrConflict
 	}
 	if _, err := a.data.SaveSnapshot("ime", "catalog", b.indexRevision, raw); err != nil {
 		return ErrStorage

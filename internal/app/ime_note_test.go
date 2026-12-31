@@ -23,12 +23,16 @@ type noteCase struct {
 func noteFixture(t *testing.T) noteCase {
 	t.Helper()
 	a, data, target := exportFixture(t)
+	return attachDictionaryNote(t, a, data, target, t.TempDir(), dictionaryNote)
+}
+
+func attachDictionaryNote(t *testing.T, a *App, data, target, dir, content string) noteCase {
+	t.Helper()
 	first := []ime.Row{{ID: strings.Repeat("1", 32), Kind: "phrase", Text: "知年评估", Code: "znpg", Selected: true}}
 	saveRows(t, a, IMERef{}, first)
 	ref := allowVersion(t, a, 1)
-	dir := t.TempDir()
 	file := filepath.Join(dir, "合成编号.md")
-	if os.WriteFile(file, []byte(dictionaryNote), 0600) != nil || os.WriteFile(filepath.Join(dir, "其他.md"), []byte("---\ntitle: 其他标记\n---"), 0600) != nil {
+	if os.WriteFile(file, []byte(content), 0600) != nil || os.WriteFile(filepath.Join(dir, "其他.md"), []byte("---\ntitle: 其他标记\n---"), 0600) != nil {
 		t.Fatal("准备合成笔记失败")
 	}
 	if _, err := a.data.OpenVault(dir); err != nil {

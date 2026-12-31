@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"encoding/json/v2"
+	"reflect"
 	"slices"
 
 	"github.com/Yhltmxh/Zhinian/internal/policy"
@@ -40,11 +42,13 @@ func (a *App) ConfirmDelivery(ctx context.Context, result any) error {
 		}
 		before = v.Head
 	case IMEExportPreview:
-		plan, err := a.imePlan(ctx, v.Query)
+		proof := newIMEProof()
+		defer proof.close()
+		plan, err := a.imePlan(ctx, v.Query, proof)
 		if err != nil {
 			return err
 		}
-		if plan.order.Command.Ticket != v.Ticket || v.ID != v.Query.id() {
+		if !reflect.DeepEqual(plan.preview(), v) || !proof.valid() {
 			return ErrConflict
 		}
 		before = policy.Head{Identity: v.Query.ExpectedIdentity, Revision: v.Query.ExpectedRevision}
@@ -59,11 +63,13 @@ func (a *App) ConfirmDelivery(ctx context.Context, result any) error {
 		}
 		before = v.Head
 	case IMEComparison:
-		current, err := a.compareIME(ctx, v.IMECompare)
+		proof := newIMEProof()
+		defer proof.close()
+		current, err := a.compareIME(ctx, v.IMECompare, proof)
 		if err != nil {
 			return err
 		}
-		if current.Head != v.Head {
+		if !reflect.DeepEqual(current, v) || !proof.valid() {
 			return ErrDenied
 		}
 		before = v.Head
@@ -72,7 +78,7 @@ func (a *App) ConfirmDelivery(ctx context.Context, result any) error {
 		if err != nil {
 			return err
 		}
-		if v.Head != b.status.Head || v.Revision != b.revision() {
+		if v.Head != b.status.Head || v.Revision != b.revision() || !slices.Equal(v.Versions, b.history().Versions) {
 			return ErrConflict
 		}
 		before = v.Head
@@ -81,14 +87,20 @@ func (a *App) ConfirmDelivery(ctx context.Context, result any) error {
 		if err != nil {
 			return err
 		}
+		defer b.proof.close()
 		if v.Head != b.status.Head || !b.readable(v.IMERef) {
 			return ErrDenied
 		}
 		if v.Revision != b.revision() {
 			return ErrConflict
 		}
-		if _, err := a.openIME(ctx, b, v.IMERef); err != nil {
+		current, err := a.openIME(ctx, b, v.IMERef)
+		if err != nil {
 			return err
+		}
+		// 返回对象含可变的行和出处。公开引用可被调用者替换，必须核实交接的整份结果。
+		if !reflect.DeepEqual(current, v) || !b.proof.valid() {
+			return ErrDenied
 		}
 		before = v.Head
 	case IMEPreview:
@@ -100,10 +112,12 @@ func (a *App) ConfirmDelivery(ctx context.Context, result any) error {
 		if err != nil {
 			return err
 		}
-		if v.Version != b.revision()+1 {
+		defer b.proof.close()
+		raw, err := json.Marshal(v)
+		if err != nil || checksum(raw) != a.imeDraft.response || v.Version != b.revision()+1 {
 			return ErrConflict
 		}
-		if _, err := a.editSource(ctx, b, a.imeDraft.prepare); err != nil {
+		if err := a.confirmDraft(ctx, b, a.imeDraft); err != nil {
 			return err
 		}
 		if _, err := a.policy.Selection(v.Grant); err != nil {

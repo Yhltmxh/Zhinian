@@ -113,7 +113,7 @@ func (a *App) runIMEExport(ctx context.Context) error {
 }
 
 // 复核订单和冻结的批准。签收时的输出与读权必须逐项相同，不能按相同版本号换用新授权。
-func (a *App) activeIMEPlan(ctx context.Context, id, state string) (imePlan, *imeTask, policy.LocalCommand, error) {
+func (a *App) activeIMEPlan(ctx context.Context, id, state string, proof *imeProof) (imePlan, *imeTask, policy.LocalCommand, error) {
 	var empty policy.LocalCommand
 	b, h, err := a.imeLedger(ctx)
 	if err != nil {
@@ -130,6 +130,7 @@ func (a *App) activeIMEPlan(ctx context.Context, id, state string) (imePlan, *im
 	if task.approval.Revoked || b.status.Head.Revision != task.approval.Revision {
 		return imePlan{}, nil, empty, ErrDenied
 	}
+	b.proof = proof
 	plan, err := a.planFor(ctx, b, h, r.Order.Command.IMEExportQuery, task)
 	if err != nil {
 		return imePlan{}, nil, empty, err
@@ -148,7 +149,9 @@ func (a *App) activeIMEPlan(ctx context.Context, id, state string) (imePlan, *im
 func (a *App) startIMEExport(ctx context.Context, id string) (*imeWork, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	plan, t, cmd, err := a.activeIMEPlan(ctx, id, "queued")
+	proof := newIMEProof()
+	defer proof.close()
+	plan, t, cmd, err := a.activeIMEPlan(ctx, id, "queued", proof)
 	if err != nil {
 		return nil, err
 	}
@@ -198,32 +201,45 @@ type imeIntent struct {
 	plan    imePlan
 	task    *imeTask
 	release func()
+	// proof 把当前批准涉及的各版来源固定到真正发布。
+	proof *imeProof
 }
 
 func (w *imeWork) intent() (*imeIntent, error) {
 	a := w.app
 	a.mu.Lock()
-	plan, t, cmd, err := a.activeIMEPlan(w.ctx, w.id, "staged")
+	// 这组原件一直持有到实际改名或放弃。前一轮暂存前的检查已失效。
+	proof := newIMEProof()
+	plan, t, cmd, err := a.activeIMEPlan(w.ctx, w.id, "staged", proof)
 	if err != nil {
+		proof.close()
 		a.mu.Unlock()
 		return nil, err
 	}
 	r := t.record
 	unlock, err := a.policy.AcquireIMEExport(w.ctx, r.Grant, cmd)
 	if err != nil {
+		proof.close()
 		a.mu.Unlock()
 		return nil, permissionError(err)
 	}
-	release := func() { unlock(); a.mu.Unlock() }
+	release := func() { unlock(); proof.close(); a.mu.Unlock() }
+	if !proof.valid() {
+		release()
+		return nil, ErrConflict
+	}
 	r.State = "publishing"
 	if err := a.saveIMETask(t, r); err != nil {
 		release()
 		return nil, err
 	}
-	return &imeIntent{plan: plan, task: t, release: release}, nil
+	return &imeIntent{plan: plan, task: t, release: release, proof: proof}, nil
 }
 
 func (i *imeIntent) move(ctx context.Context) error {
+	if !i.proof.valid() {
+		return ErrConflict
+	}
 	return i.plan.target.PublishIME(ctx, i.plan.space, i.task.record.Stamp)
 }
 
@@ -243,6 +259,18 @@ func (w *imeWork) publish() error {
 func (a *App) settleIME(ctx context.Context, id string, cause error) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	for {
+		err := a.settleCurrentIME(ctx, id, cause)
+		if err != errIMERecheck {
+			return err
+		}
+	}
+}
+
+// 核对中另页取消或推进了任务。未写任何证据，释放本次原件后重新核实当前状态。
+var errIMERecheck = errors.New("词表进度已更新")
+
+func (a *App) settleCurrentIME(ctx context.Context, id string, cause error) error {
 	b, h, err := a.imeLedger(ctx)
 	if err != nil {
 		return err
@@ -303,6 +331,19 @@ func (a *App) settleIME(ctx context.Context, id string, cause error) error {
 	if err != nil {
 		return err
 	}
+	// 已有发布回执在上方直接核账。还要核文件或清理暂存时，另在本次恢复中核验所有来源。
+	defer b.proof.close()
+	_, _, err = a.imeImpact(ctx, b, imeSources{Output: r.Order.Command.Output, Last: r.Order.Last.ref(), Baseline: r.Order.Baseline.ref()})
+	if err != nil {
+		// 不能以旧修订登记暂停证据，尤其不能把刚刚收到的取消误判成撤权。
+		if b.proof.stale {
+			return errIMERecheck
+		}
+		if imeSourceRestricted(err) {
+			return finish("review", "withdrawn")
+		}
+		return err
+	}
 	unlock, err := a.policy.AcquireIMEReview(ctx, r.Grant, cmd)
 	if err != nil {
 		if errors.Is(err, policy.ErrDenied) {
@@ -311,6 +352,10 @@ func (a *App) settleIME(ctx context.Context, id string, cause error) error {
 		return permissionError(err)
 	}
 	defer unlock()
+	// 等待核账锁期间原件仍可能变化，失去依据时保留现场。下方耗时核对目标后再复查。
+	if !b.proof.valid() {
+		return finish("review", "changed")
+	}
 	// 即使成品尚未出现，遇到已有文件外改也应保留双方，不能清理本批原件。
 	for id, link := range map[string]imeLink{r.Order.Command.Last: r.Order.Last, r.Order.Command.Baseline: r.Order.Baseline} {
 		if id == "" {
@@ -336,6 +381,9 @@ func (a *App) settleIME(ctx context.Context, id string, cause error) error {
 		withResult.History = append(slices.Clone(withResult.History), target.Site())
 		withResult.Outputs = append(slices.Clone(withResult.Outputs), r.Stamp.IMEFolder)
 		if target.Check(withResult) == nil && target.VerifyIME(ctx, r.Stamp) == nil {
+			if !b.proof.valid() {
+				return finish("review", "changed")
+			}
 			return a.recordIMEPublication(task)
 		}
 		if ctx.Err() != nil {
@@ -346,6 +394,9 @@ func (a *App) settleIME(ctx context.Context, id string, cause error) error {
 	}
 	if ctx.Err() != nil {
 		return ctx.Err()
+	}
+	if !b.proof.valid() {
+		return finish("review", "changed")
 	}
 	if target.DiscardIME(ctx, point.space, r.Stamp) == nil {
 		return finish("expired", reason)

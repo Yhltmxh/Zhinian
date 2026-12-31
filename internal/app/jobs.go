@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	_ "embed"
 	"encoding/hex"
@@ -43,6 +44,13 @@ type App struct {
 	previews map[string]*selection
 	// imeDraft 仅持有当前授权修订上的单次接收。任一新的接收决定会令旧版本失效。
 	imeDraft *imeSelection
+	// imeProgress 在任务锁内标记审阅或导出记录的变动，防止读取笔记期间漏掉取消。
+	imeProgress uint64
+	// imeRowKey 专用于本次进程给可加入草稿的候选绑定出处。重启后旧凭据不可重放。
+	imeRowKey string
+	// imePin 串行化单篇定位。字段及结果授权还持有至本次策略决定完成，避免中止同键读取。
+	// 先取 imePin 再取 mu 登记扫描、提交决定。等待和读取原件时不持有 mu。
+	imePin sync.Mutex
 	// imeDemo 只由隔离试用入口启用，普通工作台无法提交或请求模拟回答。
 	imeDemo bool
 	// imeActive 只调度当前进程完成签收的单次导出。退出后按原证据核对，禁止重发。
@@ -74,7 +82,7 @@ type App struct {
 func New(data *local.Data) *App {
 	p := policy.New(data)
 	return &App{
-		data: data, policy: p, archive: archive.New(data, p),
+		data: data, policy: p, imeRowKey: rand.Text(), archive: archive.New(data, p),
 		previews: make(map[string]*selection), wake: make(chan struct{}, 1),
 		checkedReceipts: make(map[string]bool),
 	}

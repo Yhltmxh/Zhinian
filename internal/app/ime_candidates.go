@@ -60,6 +60,14 @@ type IMECandidate struct {
 	Code string `json:"code"`
 	// Polyphonic 提醒用户核对常见多音字，非完整字典。
 	Polyphonic string `json:"polyphonic"`
+	// State 表明待决定、暂缓、拒绝或已采用。加入页面草稿没有采用效力。
+	State string `json:"state"`
+	// Version 只在已采用时标明实际提交的版本。
+	Version uint64 `json:"version,omitzero"`
+	// 指示这一项最后变动的批次修订，其他项暂缓不撤销草稿里的本项。
+	last uint64
+	// Ticket 为本次启动中获准带入草稿的来源凭据，不是保存决定。缺码或重码时没有。
+	Ticket string `json:"ticket,omitzero"`
 	// Relations 只包括有权看到的本地对照和本批冲突。
 	Relations []IMERelation `json:"relations"`
 }
@@ -76,7 +84,17 @@ type IMECandidates struct {
 	Compared bool `json:"compared"`
 	// IMEInput 回显本次选择和片段，不能将同名词的其他出处误认为当前选择。
 	IMEInput
-	// Items 原序呈现，空数组表示本次没有建议。
+	// Interrupted 表示曾批准保存但未找到已提交快照，单独批准恢复前不交付候选。
+	Interrupted bool `json:"interrupted"`
+	// Saved 表示这批结果已经单独保存，不代表可以阅读。
+	Saved bool `json:"saved"`
+	// Store 为当前可记录审阅决定的许可，空串时不能写决定。
+	Store string `json:"store"`
+	// Read 为本批当前阅读许可，空串时不能展示已存结果。
+	Read string `json:"read"`
+	// Revision 只随本批用户决定与实际采用而递增。
+	Revision uint64 `json:"revision"`
+	// Items 原序呈现。中断或已保存且未授权阅读时为空，其他情况下空数组表示本次没有建议。
 	Items []IMECandidate `json:"items"`
 	// 原始输入和修订只在本次交接内保留，不依赖可变的返回切片。
 	query IMECandidateQuery
@@ -201,19 +219,12 @@ func (a *App) IMECandidates(ctx context.Context, q IMECandidateQuery) (IMECandid
 func (a *App) checkCandidates(ctx context.Context, q IMECandidateQuery, previous *IMECandidates) (IMECandidates, error) {
 	q.IMEInput = q.IMEInput.clone()
 	q.Codes = slices.Clone(q.Codes)
-	s, err := a.pinIMENote(ctx, q.Selection.IMENote)
+	picked, err := a.pickBatch(ctx, q.IMEInput)
 	if err != nil {
 		return IMECandidates{}, err
 	}
+	s, batch, status, fields := picked.source, picked.batch, picked.status, picked.fields
 	defer s.Close()
-	status, err := a.policy.Status()
-	if err != nil {
-		return IMECandidates{}, permissionError(err)
-	}
-	fields, batch, err := a.extractWords(ctx, s, status, q.IMEInput)
-	if err != nil {
-		return IMECandidates{}, err
-	}
 	// 先在任务锁外固定笔记、解释回答。随后与读版、保存共用任务锁，
 	// 防止读取对照版到移交期间有新版插入。移交时还要复核持有的原件及每项用途。
 	a.mu.Lock()
@@ -222,6 +233,12 @@ func (a *App) checkCandidates(ctx context.Context, q IMECandidateQuery, previous
 	if err != nil {
 		return IMECandidates{}, err
 	}
+	// 同一篇笔记也可能是对照版来源，整个交接只读一次。
+	b.proof.notes[q.Selection.IMENote] = s
+	defer func() {
+		delete(b.proof.notes, q.Selection.IMENote)
+		b.proof.close()
+	}()
 	if b.status.Head != status.Head || q.Against.Version != b.revision() {
 		return IMECandidates{}, ErrConflict
 	}
@@ -233,13 +250,32 @@ func (a *App) checkCandidates(ctx context.Context, q IMECandidateQuery, previous
 		}
 		before = v.Rows
 	}
-	items, err := reviewWords(batch, fields, before, q.Codes)
-	if err != nil {
+	now := IMECandidates{Head: status.Head, head: status.Head, ID: batch.Key, Against: q.Against, Compared: q.Against.Read != "" || b.revision() == 0, IMEInput: q.IMEInput.clone(), query: q}
+	if err = a.resultFor(ctx, &now, batch, status); err != nil {
 		return IMECandidates{}, err
 	}
-	now := IMECandidates{Head: status.Head, head: status.Head, ID: batch.Key, Against: q.Against, Compared: q.Against.Read != "" || b.revision() == 0, IMEInput: q.IMEInput.clone(), Items: items, query: q}
+	if !now.Interrupted && (!now.Saved || now.Read != "") {
+		now.Items, err = reviewWords(batch, fields, before, q.Codes)
+		if err != nil {
+			return IMECandidates{}, err
+		}
+		var events []imeDecisionRecord
+		if now.Saved {
+			events, err = a.reviewLog()
+			if err != nil {
+				return IMECandidates{}, err
+			}
+		}
+		if err = b.reviewState(&now, events); err != nil {
+			return IMECandidates{}, err
+		}
+	}
+	a.offerRows(&now)
 	if previous != nil && !previous.matches(now) {
 		return IMECandidates{}, ErrConflict
+	}
+	if err := a.confirmProof(ctx, b); err != nil {
+		return IMECandidates{}, err
 	}
 	if err := a.checkFields(ctx, s, status.Head, fields, true); err != nil {
 		return IMECandidates{}, err
@@ -257,11 +293,11 @@ func (a *App) deliverCandidates(ctx context.Context, v IMECandidates) error {
 }
 
 func (v IMECandidates) matches(now IMECandidates) bool {
-	if !v.IMEInput.same(now.IMEInput) {
+	if !v.IMEInput.same(now.IMEInput) || v.Interrupted != now.Interrupted || v.Saved != now.Saved || v.Store != now.Store || v.Read != now.Read || v.Revision != now.Revision {
 		return false
 	}
 	return v.Head == now.Head && v.ID == now.ID && v.Against == now.Against && v.Compared == now.Compared && slices.EqualFunc(v.Items, now.Items, func(a, b IMECandidate) bool {
-		return a.Field == b.Field && a.Source == b.Source && a.Kind == b.Kind && a.Text == b.Text && a.Original == b.Original && a.Code == b.Code && a.Polyphonic == b.Polyphonic && slices.Equal(a.Relations, b.Relations)
+		return a.Ticket == b.Ticket && a.State == b.State && a.Version == b.Version && a.Field == b.Field && a.Source == b.Source && a.Kind == b.Kind && a.Text == b.Text && a.Original == b.Original && a.Code == b.Code && a.Polyphonic == b.Polyphonic && slices.Equal(a.Relations, b.Relations)
 	})
 }
 
