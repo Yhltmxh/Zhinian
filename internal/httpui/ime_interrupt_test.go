@@ -132,7 +132,8 @@ func stopWordChild(t *testing.T, base, cache string) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, exe, "-test.run=^TestIMEWordHardStop$")
+	// 两个顶层用例各自从本用例进入子进程，不能由一个场景替另一个触发就绪信号。
+	cmd := exec.CommandContext(ctx, exe, "-test.run=^"+t.Name()+"$")
 	cmd.Dir = base
 	cmd.Env = []string{"ZHINIAN_WORD_STOP=1"}
 	for _, key := range []string{"TEMP", "TMP", "TMPDIR", "USERPROFILE", "HOME", "APPDATA", "LOCALAPPDATA"} {
@@ -160,7 +161,7 @@ func stopWordChild(t *testing.T, base, cache string) {
 	}()
 	scanner := bufio.NewScanner(output)
 	if !scanner.Scan() || scanner.Text() != "ready" {
-		t.Fatal("未到达词表提交后且回执前")
+		t.Fatal("未到达本次提交后且回执前")
 	}
 	if err = cmd.Process.Kill(); err != nil {
 		t.Fatal(err)
