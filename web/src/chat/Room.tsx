@@ -9,6 +9,7 @@ import { chatTask, conversation, verifyPreview } from "./records.ts";
 type View = ReturnType<typeof conversation>;
 type Turn = View["turns"][number];
 type Preview = ReturnType<typeof verifyPreview>;
+/** 同一会话内共享一次配对和许可快照。 */
 interface Props {
   /** 本页配对。 */ token: string;
   /** 失配后停止等待。 */ expire: () => void;

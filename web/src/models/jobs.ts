@@ -245,7 +245,12 @@ export function modelJobs(value: unknown) {
 }
 
 /** 由用途所属页面核对终态。汇总和尝试只从同一次查询重算。 */
-export function verifyUsage<T extends { id: string; model: string }>(
+export function verifyUsage<
+  T extends {
+    /** 签收任务号。 */ id: string;
+    /** 同一次尝试核准的模型标识。 */ model: string;
+  },
+>(
   usage: unknown,
   jobs: T[],
   simulation: boolean,

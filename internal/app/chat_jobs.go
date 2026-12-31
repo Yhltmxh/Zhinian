@@ -76,8 +76,9 @@ type chatRecord struct {
 	Seq uint64 `json:"seq"`
 	// Step 标识此次用途，不能更换。
 	Step string `json:"step"`
-	// Read 和 Store 是签收时的会话许可。
-	Read  string `json:"read"`
+	// Read 是签收时的会话读取许可。
+	Read string `json:"read"`
+	// Store 是签收时的会话保存许可，恢复时不能借用新授权。
 	Store string `json:"store"`
 	// Recipient 固定接收方与选项。
 	Recipient model.Recipient `json:"recipient"`
