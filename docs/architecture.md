@@ -266,6 +266,7 @@ HTTP 路径统一以 `/api` 开头，下表省略此前缀和会话认证信息�
 | `GET /permissions` | 设置与归档共用当前策略身份、修订和仍可撤销的接收、保存与阅读许可。单次备份在原任务核对。可选的 `previews` 只列可查回的导出编号，最多两份。作决定须明确提交 `requestKey, expectedIdentity, expectedRevision`，首次修订为 0 |
 | `POST /ime/notes`、`POST /ime/fields` | 用户按挂载号和目录读权主动列出主库的笔记选择号与相对位置。选一篇后以 `note, read` 取显式标题、各个标签或跳过原因。复查只读所选原件，固定失败可登记失联，与 A-06 扫描和手动备份互斥 |
 | `POST /ime/allow-field`、`POST /ime/materials` | 每个字段的词条用途单独决定。按笔记、目录读权和有序的字段号与许可号对预览。仅返回选中的字段，移交前再验。用途和对应撤销不进手动备份 |
+| `POST /ime/candidates` | 提交 `selection, mode, against`。本地 `local` 另交单个 `pick`，按从 1 起、含两端的 Unicode 码点范围选择。标签须完整。可给 `codes` 按原序重新核对全批改码。隔离启动 `-ime-demo` 且选材预览返回 `simulation` 时才可请求 `sample`。不接收原回答。对照版无读权时标明无法核对 |
 | `POST /ime/prepare`、`POST /ime/preview` | 先发接收决定，附编辑起始修订 `base` 和实际来源读权 `read`。重建另给旧版号 `rebuildFrom` 或明确选择空表 `rebuildEmpty`，两者互斥。再用单值头 `X-Zhinian-Upload` 交付一次 `rows` 数组（JSON 对象内，最多 1 MiB、1000 行）。返回行号、错误字段。全批有效时给出同码提示以及个人词库与快捷短语两份独立预览。词条不随接收决定落盘。此来源和撤销引用不进入手动备份 |
 | `GET /ime/history`、`POST /ime/save` | 版本清单只列修订、逐版编号、保存时间、重建标记和当前读权号。保存提交独立决定、原接收号 `grant` 和是否保留短码冲突 `keep`。重建另存时再确认 `rebuild`。只按当前修订推进，原键只查回执 |
 | `POST /ime/read`、`POST /ime/open` | 阅读决定限定一个已保存版本 `version`。打开另带对应读权 `read`，仅返回本版完整条目、排除状态、重新生成的两表和提示。工作台与后台移交前均核对权限 |

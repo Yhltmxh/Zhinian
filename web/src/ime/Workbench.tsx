@@ -285,7 +285,12 @@ export function Workbench({ token, expire, onDirty }: Props) {
         <p role="alert">{permissions.error || error}</p>
       )}
       {!exporting && !view && (
-        <NotePicker token={token} access={permissions} expire={expire} />
+        <NotePicker
+          token={token}
+          access={permissions}
+          list={list}
+          expire={expire}
+        />
       )}
       {exporting && (
         <ExportPane

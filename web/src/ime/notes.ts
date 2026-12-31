@@ -110,6 +110,11 @@ export function noteFields(
     return invalid();
   const selected = "fields" in q ? q.fields : undefined;
   if (selected && selected.length !== value.fields.length) return invalid();
+  if (
+    "simulation" in value &&
+    (value.simulation !== true || selected?.length !== 2)
+  )
+    return invalid();
   const ids = new Set<string>();
   const grants = new Set<string>();
   return value.fields.map((v: unknown, i: number): Field => {
@@ -195,11 +200,13 @@ export async function previewNote(
     !valid(checked, q.read)
   )
     throw new Rejected("许可已变化。");
-  const result = noteFields(
-    await request("/api/ime/materials", token, selection, signal),
+  const response = await request(
+    "/api/ime/materials",
+    token,
     selection,
-    checked,
+    signal,
   );
+  const result = noteFields(response, selection, checked);
   const items = result.map((v, i) => {
     if (
       !("id" in v) ||
@@ -210,5 +217,10 @@ export async function previewNote(
       return invalid();
     return { ...v, grant: v.grant };
   });
-  return { selection, items, checked };
+  return {
+    selection,
+    items,
+    checked,
+    simulation: record(response) && response.simulation === true,
+  };
 }

@@ -12,6 +12,9 @@ import (
 // 调用方必须丢弃整份结果。核对词表发现成品外改时给原任务补记暂停。
 // 成功即视为传输已接管，不持锁等待连接。
 func (a *App) ConfirmDelivery(ctx context.Context, result any) error {
+	if v, ok := result.(IMECandidates); ok {
+		return a.deliverCandidates(ctx, v)
+	}
 	if v, ok := result.(IMEFields); ok {
 		return a.deliverFields(ctx, v)
 	}

@@ -42,7 +42,7 @@ func TestLoopbackEmbeddedAndShutdown(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer checkClose(t, data)
-	go func() { done <- run(ctx, l, io.Discard, data, nil, time.Second) }()
+	go func() { done <- run(ctx, l, io.Discard, data, nil, time.Second, false) }()
 	client := http.Client{Transport: &http.Transport{Proxy: nil}, Timeout: 2 * time.Second}
 	defer client.CloseIdleConnections()
 	for path, want := range map[string]string{"/": "知年", "/app.css": "body", "/app.js": "知年"} {

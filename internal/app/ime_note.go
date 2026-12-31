@@ -90,6 +90,8 @@ type IMEFields struct {
 	Note string `json:"note"`
 	// Fields 在预览时只含选中项，不含未选字段或文件名。
 	Fields []library.WordField `json:"fields"`
+	// Simulation 只有在隔离试用实例中预览指定的两个合成字段时才为真。
+	Simulation bool `json:"simulation,omitzero"`
 	// 只在后台核对本次版本，避免用可变的返回切片重建授权。
 	selection IMEMaterials
 	head      policy.Head
@@ -196,7 +198,7 @@ func (a *App) imeFields(ctx context.Context, q IMEMaterials) (IMEFields, error) 
 	if err := a.checkFields(ctx, s, status.Head, fields, len(q.Fields) > 0); err != nil {
 		return IMEFields{}, err
 	}
-	return IMEFields{Head: status.Head, Note: q.Note, Fields: fields, selection: q, head: status.Head}, nil
+	return IMEFields{Head: status.Head, Note: q.Note, Fields: fields, Simulation: len(q.Fields) > 0 && a.sampleFields(fields), selection: q, head: status.Head}, nil
 }
 
 // 未选项只按主库读权交付给用户。预览还须逐个核对固定的词条用途。
@@ -243,7 +245,7 @@ func (a *App) deliverFields(ctx context.Context, v IMEFields) error {
 			return err
 		}
 	}
-	if !slices.Equal(v.Fields, fields) {
+	if v.Simulation != (selected && a.sampleFields(fields)) || !slices.Equal(v.Fields, fields) {
 		return ErrConflict
 	}
 	a.mu.Lock()

@@ -22,7 +22,7 @@ const link = (p, name) => p.getByRole("link", { name, exact: true });
 const check = (p, name) => p.getByRole("checkbox", { name, exact: true });
 
 // 每次单独起空白实例，三个根互不嵌套，不继承个人环境。
-async function instance(browser, executable, run) {
+async function instance(browser, executable, run, simulation = false) {
   const dir = await mkdtemp(join(tmpdir(), "知年选材-"));
   const data = join(dir, "data"),
     vault = join(dir, "合成主库"),
@@ -41,7 +41,16 @@ async function instance(browser, executable, run) {
   });
   const child = spawn(
     executable,
-    ["-data", data, "-vault", vault, "-ime-export", target, "-no-browser"],
+    [
+      "-data",
+      data,
+      "-vault",
+      vault,
+      "-ime-export",
+      target,
+      "-no-browser",
+      ...(simulation ? ["-ime-demo"] : []),
+    ],
     {
       cwd: dir,
       stdio: ["ignore", "pipe", "pipe"],
@@ -78,7 +87,7 @@ async function instance(browser, executable, run) {
       }
       calls.push(u.pathname);
       if (
-        /^\/api\/ime\/(notes|fields|allow-field|materials)$/u.test(
+        /^\/api\/ime\/(notes|fields|allow-field|materials|candidates)$/u.test(
           u.pathname,
         ) &&
         /重庆|合成编号|PostgreSQL|内部样本/u.test(
@@ -133,7 +142,8 @@ async function instance(browser, executable, run) {
     }
     assert.ok(!bad);
   } catch (e) {
-    console.error("笔记词条浏览器检查失败", stage, e.name);
+    const line = /ime-note-e2e\.mjs:(\d+):/u.exec(e.stack ?? "")?.[1];
+    console.error("笔记词条浏览器检查失败", stage, e.name, line ?? "");
     throw new Error("笔记词条交互未通过");
   } finally {
     await context.close();
@@ -287,11 +297,166 @@ async function lostDirectory({ page, step }) {
   assert.equal(attempts, 1);
 }
 
-/** 常规入口只验证本地流程，不接收或发送任意模拟回答。 */
+const labeled = (p, label) => p.getByLabel(label, { exact: true });
+const reviewList = (page) =>
+  page.getByRole("region", { name: "待审词条", exact: true });
+const phonetics = "chong qing yin hang";
+
+async function firstVersion(page, open = true) {
+  await button(page, "快捷短语").click();
+  await labeled(page, "短语").fill("知年评估");
+  await labeled(page, "短码").fill("znpg");
+  await labeled(page, "短码").press("Enter");
+  await button(page, "允许临时接收并预览").click();
+  await button(page, "允许保存为第 1 版").click();
+  await page.getByText(/已保存第 1 版/u).waitFor();
+  if (open) {
+    await button(page, "允许读取并打开第 1 版").click();
+    await button(page, "打开第 1 版").waitFor();
+  }
+}
+
+async function localPick(page) {
+  assert.equal(
+    await page.getByRole("button", { name: /模拟建议/u }).count(),
+    0,
+  );
+  const input = labeled(page, "从标题中选择原文");
+  await input.focus();
+  await input.press("Control+Home");
+  for (let i = 0; i < 4; i++) await input.press("Shift+ArrowRight");
+  await button(page, "本地挑词").press("Enter");
+  const list = reviewList(page);
+  await list.getByText("重庆银行", { exact: true }).waitFor();
+  await list
+    .getByText(/待补全/u)
+    .first()
+    .waitFor();
+  return list;
+}
+
+async function localCandidates({ page, step, calls, target }) {
+  step("普通实例手填第一版");
+  await firstVersion(page, false);
+  await begin(page);
+  step("按键圈选标题中的四个字");
+  const list = await localPick(page);
+  await list.getByText(/无法核对冲突/u).waitFor();
+  const code = labeled(list, "候选 1 拼音");
+  await code.fill("chong qing");
+  await button(list, "重新核对").click();
+  await list.getByText(/核对拼音或短码/u).waitFor();
+  await code.fill(phonetics);
+  await button(list, "重新核对").click();
+  await list.getByText(/重、行/u).waitFor();
+  await list.locator("input:enabled").first().waitFor();
+  assert.ok(await button(list, "重新核对").isDisabled());
+  assert.ok(!/改码后|待补全/u.test(await list.innerText()));
+  assert.equal(await list.getByRole("alert").count(), 0);
+  assert.equal(await code.inputValue(), phonetics);
+  step("切页复核时隐藏候选，回来仍能继续手工补码");
+  await page.evaluate(() => {
+    Object.defineProperty(document, "hidden", {
+      configurable: true,
+      value: true,
+    });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await list.waitFor({ state: "hidden" });
+  await page.evaluate(() => {
+    Reflect.deleteProperty(document, "hidden");
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await labeled(page, "挑词来源").waitFor();
+  assert.ok(await code.isVisible());
+  assert.equal(await code.inputValue(), phonetics);
+  step("字段轮询碰到检查占用时保留补码，隐藏后重核");
+  const block = page.waitForResponse(
+    (r) => r.url().endsWith("/api/ime/fields") && r.status() === 409,
+  );
+  await page.route(
+    "**/api/ime/fields",
+    async (route) => {
+      await route.fulfill({ status: 409, json: { error: "scanning" } });
+    },
+    { times: 1 },
+  );
+  await block;
+  await list.waitFor({ state: "hidden" });
+  await code.waitFor({ timeout: 4500 });
+  assert.equal(await code.inputValue(), phonetics);
+  step("允许读取对照版后沿用补码并重新核对");
+  await button(page, "允许读取并打开第 1 版").click();
+  await button(page, "打开第 1 版").waitFor();
+  await list
+    .getByText(/重新核对/u)
+    .first()
+    .waitFor();
+  assert.equal(await code.inputValue(), phonetics);
+  await button(list, "重新核对").click();
+  await list.getByText("未发现冲突").waitFor();
+  step("只能选择完整标签");
+  await labeled(page, "挑词来源").selectOption({ label: "标签 · PostgreSQL" });
+  await button(page, "本地挑词").click();
+  await labeled(list, "候选 1 短码").waitFor();
+  assert.ok((await list.innerText()).includes("PostgreSQL"));
+  assert.equal(calls.filter((p) => p === "/api/ime/save").length, 1);
+  assert.deepEqual(await readdir(target), []);
+}
+
+async function simulatedCandidates({ page, step, calls, target, file }) {
+  step("隔离实例手填首版并独立授权读取");
+  await firstVersion(page);
+  await begin(page);
+  step("固定建议与已有短语并排核对");
+  await button(page, "查看模拟建议").click();
+  const list = reviewList(page);
+  await list.getByText(/模拟建议.*固定回答/u).waitFor();
+  await list.getByText(/重、行/u).waitFor();
+  await list.getByText(/知年评估.*znpg/u).waitFor();
+  await list.getByText(/短码重复/u).waitFor();
+  assert.equal(await list.locator("input:checked").count(), 0);
+  assert.equal(await labeled(list, "候选 1 拼音").inputValue(), phonetics);
+  assert.equal(await labeled(list, "候选 2 短码").inputValue(), "znpg");
+  assert.ok(!/内部样本|正文|合成编号/u.test(await list.innerText()));
+  await page.setViewportSize({ width: 360, height: 760 });
+  assert.ok(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  );
+  assert.equal(calls.filter((p) => p === "/api/ime/save").length, 1);
+  assert.ok(!calls.includes("/api/ime/exports"));
+  assert.deepEqual(await readdir(target), []);
+  assert.ok((await readFile(file, "utf8")) === noteText);
+  step("外改先由候选核对发现，不能等到下一次轮询才隐藏原文");
+  const release = Promise.withResolvers();
+  await page.route("**/api/ime/fields", async (route) => {
+    await release.promise;
+    if (!route.request().failure()) await route.abort();
+  });
+  try {
+    await labeled(list, "候选 2 短码").fill("zncs");
+    await writeFile(file, noteText + "改变正文\n");
+    const denied = page.waitForResponse("**/api/ime/candidates");
+    await button(list, "重新核对").click();
+    assert.ok([403, 409].includes((await denied).status()));
+    await list.waitFor({ state: "hidden", timeout: 1500 });
+    assert.ok(
+      !/重庆银行|PostgreSQL/u.test(await page.locator(".ime-note").innerText()),
+    );
+  } finally {
+    release.resolve();
+  }
+}
+
+/** 普通实例只提供本地挑词，模拟回答限独立启动的试用副本。 */
 export async function checkNotes(browser, executable) {
+  await instance(browser, executable, localCandidates);
+  await instance(browser, executable, simulatedCandidates, true);
   await instance(browser, executable, lostDirectory);
   await instance(browser, executable, selection);
-  console.log("笔记选材、单项授权、主动预览、原件外改、窄窗与双页撤权通过");
+  console.log("笔记选材、本地补码、模拟建议、键盘窄窗、原件外改与双页撤权通过");
 }
 
 if (import.meta.main) {

@@ -14,7 +14,7 @@ import (
 func (s *Server) command(w http.ResponseWriter, r *http.Request, dst any) bool {
 	limit := int64(4096)
 	switch dst.(type) {
-	case *app.IMEMaterials:
+	case *app.IMEMaterials, *app.IMECandidateQuery:
 		// 标题和至多 64 个标签各带字段与用途编号。
 		limit = 16 << 10
 	case *app.SampleQuery:
@@ -36,6 +36,27 @@ func (s *Server) command(w http.ResponseWriter, r *http.Request, dst any) bool {
 	}
 	var required []string
 	switch dst.(type) {
+	case *app.IMECandidateQuery:
+		// 空表版本号和未批准对照都要明确提供。null 编码不能解释成有意清空。
+		var against map[string]jsontext.Value
+		if json.Unmarshal(fields["against"], &against) != nil || against["version"].Kind() != '0' || against["read"].Kind() != '"' {
+			fail(w, 400, "invalid")
+			return false
+		}
+		if raw := fields["codes"]; raw != nil {
+			var codes []jsontext.Value
+			if json.Unmarshal(raw, &codes) != nil {
+				fail(w, 400, "invalid")
+				return false
+			}
+			for _, c := range codes {
+				if c.Kind() != '"' {
+					fail(w, 400, "invalid")
+					return false
+				}
+			}
+		}
+		required = []string{"selection", "mode", "against"}
 	case *app.IMEPrepare:
 		required = []string{"base"}
 	case *app.IMESave:

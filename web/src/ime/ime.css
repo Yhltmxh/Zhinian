@@ -363,3 +363,48 @@
 .ime-materials small {
   margin-right: 10px;
 }
+
+.ime-picker fieldset,
+.ime-candidates {
+  margin-top: 18px;
+}
+.ime-picker .row {
+  margin-top: 12px;
+}
+.ime-picker label {
+  display: block;
+  margin: 8px 0;
+  min-width: 0;
+}
+.ime-picker .row label {
+  flex: 1 1 12rem;
+}
+.ime-picker select,
+.ime-picker input,
+.ime-picker textarea {
+  display: block;
+  margin-top: 6px;
+  width: 100%;
+}
+.ime-picker textarea {
+  resize: vertical;
+  font-size: 1.12rem;
+  line-height: 1.65;
+}
+.ime-candidates h3 {
+  color: var(--accent);
+}
+.ime-candidate {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(12rem, 100%), 1fr));
+  gap: 12px 20px;
+  padding: 18px 0;
+  border-top: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.ime-candidate p {
+  margin: 6px 0;
+}
+.ime-candidate > div {
+  min-width: 0;
+}

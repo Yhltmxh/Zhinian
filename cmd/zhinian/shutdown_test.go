@@ -72,7 +72,7 @@ func TestStopDuringActivation(t *testing.T) {
 				grace = 30 * time.Millisecond
 			}
 			go func() {
-				err := run(ctx, observed, window, data, show, grace)
+				err := run(ctx, observed, window, data, show, grace, false)
 				done <- errors.Join(err, data.Close())
 			}()
 			select {

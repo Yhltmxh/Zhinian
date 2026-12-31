@@ -51,6 +51,13 @@ func (s *Server) ime(w http.ResponseWriter, r *http.Request) {
 		}
 		receipt, err := s.App.AllowIMEField(ctx, c)
 		businessReply(w, 200, receipt, err)
+	case "/api/ime/candidates":
+		var q app.IMECandidateQuery
+		if !s.command(w, r, &q) {
+			return
+		}
+		v, err := s.App.IMECandidates(ctx, q)
+		s.sendReading(w, r, v, err)
 	case "/api/ime/materials":
 		var q app.IMEMaterials
 		if !s.command(w, r, &q) {

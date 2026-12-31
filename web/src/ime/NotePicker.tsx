@@ -1,7 +1,13 @@
 /** 用户主动列一批笔记，再选一篇核对属性。所有原文只在本页存活。 */
 import { useEffect, useEffectEvent, useState } from "react";
 import { useAction } from "../action.ts";
-import { feedback, request, SessionExpired, Rejected } from "../api.ts";
+import {
+  feedback,
+  request,
+  SessionExpired,
+  Rejected,
+  NoteBusy,
+} from "../api.ts";
 import { location, type Directory } from "../archive/directories.ts";
 import { decision, permissions, receipt, type Head } from "../permissions.ts";
 import type { usePermissions } from "../usePermissions.ts";
@@ -13,7 +19,8 @@ import {
   type Field,
   type NoteRef,
 } from "./notes.ts";
-import { sameHead } from "./versions.ts";
+import { CandidatePane } from "./CandidatePane.tsx";
+import { sameHead, type History } from "./versions.ts";
 
 /** 与同页版本、编辑和导出共用一次权限轮询。 */
 interface Props {
@@ -21,6 +28,7 @@ interface Props {
   /** 失联、撤权和跨页通知使旧响应失效。 */ access: ReturnType<
     typeof usePermissions
   >;
+  /** 当前保存版本，只按已有许可对照。 */ list: History | null;
   /** 配对失效时清除整个工作台。 */ expire: () => void;
 }
 
@@ -44,7 +52,7 @@ const retry = "请点「重新列出笔记」后再选择。";
 const stale = "笔记或许可已变化，或暂时无法核实。" + retry;
 
 /** 只由用户动作发出目录检查、授权和预览。后台轮询仅复核已打开的一篇。 */
-export function NotePicker({ token, access, expire }: Props) {
+export function NotePicker({ token, access, expire, list }: Props) {
   const { status, changed, watch } = access;
   const action = useAction(expire);
   const [open, setOpen] = useState(false);
@@ -53,6 +61,7 @@ export function NotePicker({ token, access, expire }: Props) {
   const [choice, setChoice] = useState<Choice | null>(null);
   const [checked, setChecked] = useState<string[]>([]);
   const [verified, setVerified] = useState<Head | null>(null);
+  const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState("");
   const read = vault?.grant;
   const canList =
@@ -129,19 +138,27 @@ export function NotePicker({ token, access, expire }: Props) {
             );
           });
         if (!same) throw new Rejected(stale);
+        setBusy(false);
         setVerified(status.head);
         timer = window.setTimeout(() => void verify(), 2000);
       } catch (err: unknown) {
         if (controller.signal.aborted) return;
         if (err instanceof SessionExpired) expire();
-        else {
+        else if (err instanceof NoteBusy) {
+          // 只对明确的互斥占用延迟重核。失败或响应挂起仍按失联处理。
+          setBusy(true);
+          setVerified(null);
+          timer = window.setTimeout(() => void verify(), 1200);
+        } else {
+          setBusy(false);
           setChoice(null);
           setNames([]);
           setFailure(stale);
         }
       }
     }
-    if (sameHead(verified, status.head))
+    if (busy) timer = window.setTimeout(() => void verify(), 1200);
+    else if (sameHead(verified, status.head))
       timer = window.setTimeout(() => void verify(), 2000);
     else void verify();
     return () => {
@@ -157,9 +174,11 @@ export function NotePicker({ token, access, expire }: Props) {
     watch,
     action.pending,
     verified,
+    busy,
   ]);
 
   function reset() {
+    setBusy(false);
     setChoice(null);
     setChecked([]);
     setFailure("");
@@ -176,7 +195,7 @@ export function NotePicker({ token, access, expire }: Props) {
     );
     changed();
   }
-  function list(approve = false) {
+  function listNotes(approve = false) {
     if (!status) return;
     reset();
     setOpen(true);
@@ -299,7 +318,7 @@ export function NotePicker({ token, access, expire }: Props) {
               setVault(undefined);
               setNames([]);
               setOpen(false);
-            } else list();
+            } else listNotes();
           }}
         >
           {open ? "收起选材" : "从笔记整理"}
@@ -326,7 +345,7 @@ export function NotePicker({ token, access, expire }: Props) {
               <button
                 className="primary"
                 disabled={action.pending}
-                onClick={() => list(true)}
+                onClick={() => listNotes(true)}
               >
                 允许读取主库并列出笔记
               </button>
@@ -352,7 +371,7 @@ export function NotePicker({ token, access, expire }: Props) {
                   </select>
                 </label>
               )}
-              <button disabled={action.pending} onClick={() => list()}>
+              <button disabled={action.pending} onClick={() => listNotes()}>
                 重新列出笔记
               </button>
             </div>
@@ -417,7 +436,25 @@ export function NotePicker({ token, access, expire }: Props) {
             </>
           )}
           {action.pending && <p role="status">正在核对笔记和许可…</p>}
+          {busy && choice && (
+            <p role="status">正在检查目录或备份，暂停展示，稍后自动核对。</p>
+          )}
         </>
+      )}
+      {/* 暂时失联或授权后重查时只隐藏补码。改选或确认失权才卸载。 */}
+      {choice?.preview && (
+        <CandidatePane
+          token={token}
+          access={access}
+          expire={expire}
+          selection={choice.preview}
+          visible={!!visible}
+          list={list}
+          recheck={() => {
+            setVerified(null);
+            access.refresh();
+          }}
+        />
       )}
     </section>
   );

@@ -130,3 +130,11 @@ test("授权容量已满时不提示反复重选笔记", async (t) => {
     /授权记录已达容量/u,
   );
 });
+
+test("选材确认前不显示模拟入口，未知模拟标识停用", () => {
+  const fields = [title];
+  for (const flag of ["yes", true, null])
+    assert.throws(() =>
+      noteFields({ head, note, fields, simulation: flag }, source, status),
+    );
+});

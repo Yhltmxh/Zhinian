@@ -43,6 +43,8 @@ type App struct {
 	previews map[string]*selection
 	// imeDraft 仅持有当前授权修订上的单次接收。任一新的接收决定会令旧版本失效。
 	imeDraft *imeSelection
+	// imeDemo 只由隔离试用入口启用，普通工作台无法提交或请求模拟回答。
+	imeDemo bool
 	// imeActive 只调度当前进程完成签收的单次导出。退出后按原证据核对，禁止重发。
 	imeActive imeSlot
 	// imeHold 仅在异常暂停标记落盘失败时保住本进程已发现的外改限制。
@@ -76,6 +78,14 @@ func New(data *local.Data) *App {
 		previews: make(map[string]*selection), wake: make(chan struct{}, 1),
 		checkedReceipts: make(map[string]bool),
 	}
+}
+
+// NewIMEDemo 仅供显式启动的隔离实例。只为固定合成字段提供标为模拟的离线回答。
+// 目录、词条用途、结果、词典版本和导出仍须分别判权。
+func NewIMEDemo(data *local.Data) *App {
+	a := New(data)
+	a.imeDemo = true
+	return a
 }
 
 // DemoCommand 提交内嵌的三条演示记录。入口不接收任意正文，也不接触两库。
