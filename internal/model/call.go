@@ -129,7 +129,8 @@ func call(ctx context.Context, d *local.Data, p *policy.Policy, q Request, send 
 	}
 	release()
 	// 模型名来自与批准指纹逐字节核对过的接收方，不能另传一个报表名。
-	approved := permission{grant.Job, grant.Approval, grant.Step, grant.Scope, grant.Recipient, q.Recipient.Profile.Name}
+	c.Retry = grant.Retry
+	approved := permission{grant.Job, grant.Approval, grant.Step, grant.Scope, grant.Recipient, q.Recipient.Profile.Name, grant.Retry}
 	a, fresh, err := prepare(ctx, d, c, approved)
 	if err != nil {
 		return nil, err
@@ -182,7 +183,7 @@ func handoff(ctx context.Context, d *local.Data, p *policy.Policy, plan policy.W
 		return nil, err
 	}
 	c := a.Intent
-	if saved.revision != a.revision || saved.State != sending || !saved.Intent.same(c) || g.Job != c.Job || g.Scope != c.Scope || g.Step != c.Step || g.Recipient != r.Fingerprint() || c.Request != hashBytes([]byte(body)) || !g.Current() {
+	if saved.revision != a.revision || saved.State != sending || !saved.Intent.same(c) || g.Retry != c.Retry || g.Job != c.Job || g.Scope != c.Scope || g.Step != c.Step || g.Recipient != r.Fingerprint() || c.Request != hashBytes([]byte(body)) || !g.Current() {
 		return nil, ErrConflict
 	}
 	if err := ctx.Err(); err != nil {

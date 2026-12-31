@@ -150,7 +150,7 @@ func (p *Policy) status(d decisions) Status {
 			if c.Action == Simulate {
 				result.simulated[key] = g
 			} else {
-				result.offline[id] = OfflinePermit{Approval: id, Job: OfflineJob(c.ExpectedIdentity, c.RequestKey), Step: wordStep, Scope: key, Recipient: c.Simulation.Recipient, expires: c.Simulation.Expires}
+				result.offline[id] = OfflinePermit{Approval: id, Retry: c.Retry, Job: OfflineJob(c.ExpectedIdentity, c.RequestKey), Step: wordStep, Scope: key, Recipient: c.Simulation.Recipient, expires: c.Simulation.Expires}
 			}
 			result.Grants = append(result.Grants, g)
 			continue

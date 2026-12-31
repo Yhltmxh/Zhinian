@@ -3,6 +3,7 @@ package model
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json/v2"
@@ -52,6 +53,8 @@ type intent struct {
 	Request string `json:"request"`
 	// Result 是业务内容与模型策略的复用键，不含易变许可和命令键。
 	Result string `json:"result"`
+	// Retry 绑定本次已获批准的所有重叠失败记录。没有核对风险不能重发。
+	Retry string `json:"retry,omitzero"`
 	// Evidence 是同一步骤可能重叠的来源依据，不含路径、原文和许可。
 	Evidence []string `json:"evidence"`
 }
@@ -62,6 +65,9 @@ func hashBytes(b []byte) string {
 }
 
 func (c intent) valid() bool {
+	if c.Retry != "" && !digestPattern.MatchString(c.Retry) {
+		return false
+	}
 	if !stepPattern.MatchString(c.Step) || !modelName.MatchString(c.Model) || len(c.Approval) != 65 || c.Approval[0] != 'G' || len(c.Evidence) == 0 || len(c.Evidence) > 130 {
 		return false
 	}
@@ -111,6 +117,8 @@ type attempt struct {
 	Started time.Time `json:"started"`
 	// Answer 只允许完整离线回答的摘要。对应字节由随程序交付的固定样本保留。
 	Answer string `json:"answer,omitzero"`
+	// Failure 在明确失败时才生成，确保先于失败签发的批准不能作为重批。
+	Failure string `json:"failure,omitzero"`
 	// Tokens 只留三个读数，缺失时与已知为零分别处理。
 	Tokens   *reading `json:"tokens,omitzero"`
 	revision uint64
@@ -121,6 +129,9 @@ func attemptID(job string) string { return hashBytes([]byte("offline-attempt-v1\
 func (a attempt) valid() bool {
 	u := a.usage()
 	if u.Input < -2 || u.Output < -2 || u.Total < -3 || a.Started.IsZero() {
+		return false
+	}
+	if a.failed() && !digestPattern.MatchString(a.Failure) || !a.failed() && a.Failure != "" {
 		return false
 	}
 	if a.Schema != 1 || !a.Simulation || !a.Intent.valid() || a.ID != attemptID(a.Intent.Job) {
@@ -154,6 +165,9 @@ func readAttempt(d *local.Data, id string) (attempt, error) {
 
 // 调用者持有数据根的提交锁。快照保存错误可能发生在发布后，只能重新查账。
 func writeAttempt(d *local.Data, a attempt) (attempt, error) {
+	if a.failed() && a.Failure == "" {
+		a.Failure = hashBytes([]byte(rand.Text()))
+	}
 	if !a.valid() {
 		return attempt{}, ErrInvalid
 	}
@@ -171,7 +185,7 @@ func writeAttempt(d *local.Data, a attempt) (attempt, error) {
 
 // 来自已核实的批准清单，独立于待登记的最终请求。仅供模型入口在本次核对期间使用。
 type permission struct {
-	job, approval, step, scope, recipient, model string
+	job, approval, step, scope, recipient, model, retry string
 }
 
 // 只有首次成功落盘才返回 true。查回旧记录只能核账，不能继续移交给传输。
@@ -181,7 +195,7 @@ func prepare(ctx context.Context, d *local.Data, c intent, grant permission) (at
 	if !c.valid() {
 		return attempt{}, false, ErrInvalid
 	}
-	if grant != (permission{c.Job, c.Approval, c.Step, c.Scope, c.Recipient, c.Model}) {
+	if grant != (permission{c.Job, c.Approval, c.Step, c.Scope, c.Recipient, c.Model, c.Retry}) {
 		return attempt{}, false, ErrConflict
 	}
 	lock := d.CommitLock()
@@ -190,41 +204,21 @@ func prepare(ctx context.Context, d *local.Data, c intent, grant permission) (at
 	if err := ctx.Err(); err != nil {
 		return attempt{}, false, err
 	}
-	ids, err := d.SnapshotIDs("attempts")
+	prior, previous, err := scan(ctx, d, c)
 	if err != nil {
-		return attempt{}, false, ErrStorage
-	}
-	var prior attempt
-	var blocked bool
-	for _, id := range ids {
-		if err := ctx.Err(); err != nil {
-			return attempt{}, false, err
-		}
-		a, err := readAttempt(d, id)
-		if err != nil {
-			return attempt{}, false, err
-		}
-		switch {
-		case a.Intent.Job == c.Job:
-			if !c.same(a.Intent) {
-				return attempt{}, false, ErrConflict
-			}
-			prior = a
-		case a.Intent.Approval == c.Approval:
-			return attempt{}, false, ErrConflict
-		case (a.State == prepared || a.State == sending || a.State == unknown) && c.overlaps(a.Intent),
-			a.State == received && a.Intent.Result == c.Result:
-			blocked = true
-		}
-	}
-	if err := ctx.Err(); err != nil {
 		return attempt{}, false, err
 	}
 	if prior.ID != "" {
 		return prior, false, nil
 	}
-	if blocked {
+	if previous.Job != "" {
+		return attempt{}, false, &Reuse{Job: previous.Job}
+	}
+	if previous.Pending {
 		return attempt{}, false, ErrPending
+	}
+	if previous.Retry != grant.retry {
+		return attempt{}, false, ErrConflict
 	}
 	a, err := writeAttempt(d, attempt{Schema: 1, ID: attemptID(c.Job), Simulation: true, Started: time.Now().UTC(), Intent: c, State: prepared})
 	return a, err == nil, err

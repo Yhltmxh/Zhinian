@@ -106,6 +106,8 @@ type LocalCommand struct {
 	Rule *Rule `json:"rule,omitzero"`
 	// Simulation 保存本机演示或单次离线派发的范围摘要和期限，不含原文。
 	Simulation *simulationScope `json:"simulation,omitzero"`
+	// Retry 仅在用户确认已有失败的重复调用风险后关联该组失败证据。
+	Retry string `json:"retry,omitzero"`
 	// Grant 在撤销或移除规则时给出对应的原决定号。
 	Grant string `json:"grant,omitzero"`
 }
@@ -183,6 +185,9 @@ func KnownSource(source, collection string) bool {
 
 func (c LocalCommand) valid() bool {
 	if !keyPattern.MatchString(c.RequestKey) || c.IMEVersion != 0 && c.Source != "ime" {
+		return false
+	}
+	if c.Retry != "" && (c.Action != Offline || !versionPattern.MatchString(c.Retry)) {
 		return false
 	}
 	if c.Source == "ime-result" && !versionPattern.MatchString(c.WordInput) || c.Source != "ime-result" && c.WordInput != "" {

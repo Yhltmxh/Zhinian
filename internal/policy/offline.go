@@ -27,8 +27,10 @@ type OfflinePermit struct {
 	Scope string
 	// Recipient 固定选项和本次设置修订。
 	Recipient string
-	expires   int64
-	current   func() bool
+	// Retry 是本批用户另外核对过的旧失败依据，空值只允许没有旧失败的任务。
+	Retry   string
+	expires int64
+	current func() bool
 }
 
 // Current 只在持有原提交锁时调用。核账可能耗时，移交前再核截止时间及当前原件。
