@@ -189,6 +189,27 @@ func TestIsolatedChatUsesOnlyReceivedAnswers(t *testing.T) {
 	hiddenChat(t, NewIMEDemo(b.data), id)
 }
 
+func TestIsolatedIntentLengthBeforePreview(t *testing.T) {
+	s := &trialReplies{}
+	a, tr := testIsolated(t, t.TempDir(), s, true)
+	defer closeApp(t, a)
+	defer a.Stop()
+	id := startSession(t, a, "isolated")
+	boundary := strings.Repeat("甲", 682) + "ab"
+	_, v := isolatedChatPreview(t, a, id, policy.Understand, boundary)
+	if _, err := chat.VerifyObjectIntent(v.Messages[1].Content, `{"action":"clarify"}`); err != nil {
+		t.Fatal("边界内的合法澄清无法验收", err)
+	}
+	long := strings.Repeat("甲", 683)
+	view := trialTurns(t, a, id, 0)
+	q := ChatQuery{Session: id, Intake: chatIntake(t, a, id), Revision: view.Revision, Step: policy.Understand, Input: chat.Input{Question: long}}
+	if p, err := a.PreviewChat(t.Context(), q); !errors.Is(err, ErrChatLength) || p.Scope != "" {
+		t.Error("超过本机意图上限仍能预览", err)
+	}
+	isolatedChatPreview(t, a, id, policy.Ask, long)
+	s.check(t, tr, 0)
+}
+
 func TestIsolatedIntentRejectsInventedOperations(t *testing.T) {
 	for _, test := range []struct{ name, reply, state, action string }{
 		{"code", `{"action":"code","value":"pgdb"}`, "completed", "code"},

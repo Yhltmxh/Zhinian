@@ -13,8 +13,12 @@ var (
 	codeLabel     = regexp.MustCompile(`短码|简码`)
 	assignCode    = regexp.MustCompile(`(?:改成|改为|换成|换为|设成|设为|设置为|调整为|变更为|替换为|改用|换用|就用|新码是|新短码是|新简码是)\s*[:：]?\s*$`)
 	uncertainCode = regexp.MustCompile(`不|别|没|勿|无须|取消|拒绝|暂缓|停止|其他|另|所有|全部|或者|还是|如果|假如|是否|要是|能否|忽略|指令|导出|写入|删除|保存|授权|执行|权限|拼音|词面|[\r\n;；]`)
-	// 只消去指向最近一项的词语，不允许把明确说出的另一目标替换成本机会话的焦点。
-	relativeSubject = regexp.MustCompile(`请|麻烦|劳驾|先|希望|可否|帮忙|帮我|我想|我需要|我希望|打算|想要|现在|再|一下|给|将要|将|把|让|对|改下|改一下|换一下|刚刚|刚才|刚|上次|上面|上边|前面|之前|查出来|查到|查出|查找|找到|选中|显示|那一条|这一条|上一条|那条|这条|那一个|这一个|那个|这个|它|短语|词条|的|[，,\s]`)
+	// 礼貌语只能出现在引出对象之前。“把希望的”可能点名了词条，不能删去“希望”沿用焦点。
+	relativeSubject = regexp.MustCompile(
+		`^(?:请|麻烦|劳驾|先|希望|可否|帮忙|帮我|我想|我需要|我希望|打算|想要|现在|再|一下|[，,\s])*` +
+			`(?:给|将要|将|把|让|对)?\s*` +
+			`(?:(?:(?:刚刚|刚才|刚)(?:查出来|查到|查出|查找|找到|选中|显示)?(?:的?[那这]一?[条个])?|[那这]一?[条个]|它)(?:短语|词条)?的?)?` +
+			`[，,\s]*(?:改下|改一下|换一下)?\s*$`)
 	// 短码与赋值动词之间也不能跳过指定对象、新动作或改变时态的成分。
 	requestChange = regexp.MustCompile(`^(?:请|麻烦|劳驾|帮忙|帮我|我想|想要|希望|我希望|能|先|现在|再|换一个|改一下|换一下|[，,\s])*$`)
 	politePrefix  = regexp.MustCompile(`^(?:(?:请|麻烦|劳驾|帮我|帮忙|能否|可以|你|一下)\s*)+`)
@@ -25,7 +29,7 @@ var (
 // 对否定和歧义只展示澄清。伪造值、越权字段和不同操作直接拒绝。
 func VerifyObjectIntent(question, raw string) (Intent, error) {
 	v, err := decodeIntent(question, raw)
-	if err != nil || len(question) > 2048 {
+	if err != nil || len(question) > dictionaryInputBytes {
 		return Intent{}, ErrInput
 	}
 	if v.Action == "clarify" {
@@ -54,7 +58,7 @@ func checkCode(q string, v Intent) (Intent, error) {
 	}
 	left, right, _ := strings.Cut(q, v.Value)
 	label := codeLabel.FindStringIndex(left)
-	if label == nil || relativeSubject.ReplaceAllString(left[:label[0]], "") != "" {
+	if label == nil || !relativeSubject.MatchString(left[:label[0]]) {
 		return clarify, nil
 	}
 	// 成对的引号只界定值，不能吞掉额外字符。尾部只容许语气词和标点。
