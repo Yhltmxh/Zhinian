@@ -17,11 +17,25 @@ interface GrantsProps {
   refresh: (notice: string) => void;
 }
 
-const purpose = { collect: "临时接收", store: "永久保存", read: "本机阅读" };
+const purpose = {
+  collect: "临时接收",
+  store: "永久保存",
+  read: "本机阅读",
+  export: "单次导出",
+};
+const exportImpact = "撤销会阻止尚未发布的这次导出。已发布的文件仍会保留。";
 const impact = {
+  export: exportImpact,
   collect: "本次预检和选择会立即失效。已签收的归档任务不受影响。",
   store: "依赖此许可的待办不能再保存。已保存的原文和单独获准的阅读不受影响。",
   read: "该许可覆盖的原文会在工作台锁定。已保存的文件仍保留在本机。",
+};
+
+const imeImpact = {
+  export: exportImpact,
+  collect: "本批接收和预览将失效。页面上手填的草稿仍保留。",
+  store: "撤销不删除本版，也不改变单独授予的阅读许可。",
+  read: "本版及依赖它的草稿和预览将隐藏，未保存编辑会丢失。磁盘上的版本仍保留。",
 };
 
 /** 从当前清单明确选中一个许可，显示撤销后果，再按选中时的修订提交。 */
@@ -73,7 +87,7 @@ export function Grants({ token, status, expire, refresh }: GrantsProps) {
                   <div>
                     <strong>
                       {purpose[g.action]} · {sourceLabel(g)}
-                      {g.count && g.source !== "markdown"
+                      {g.count && g.source !== "markdown" && g.source !== "ime"
                         ? " · " + g.count + " 条"
                         : ""}
                     </strong>
@@ -109,8 +123,15 @@ export function Grants({ token, status, expire, refresh }: GrantsProps) {
                     <p tabIndex={-1} ref={panel}>
                       {g.source === "markdown"
                         ? "依赖此许可的扫描将停止，相关清单与原文会隐藏。磁盘文件和单独授权的归档阅读不受影响。"
-                        : impact[g.action]}
+                        : g.source === "ime"
+                          ? imeImpact[g.action]
+                          : impact[g.action]}
                       未完成的备份可能因撤权而停止。
+                      {g.action !== "export" &&
+                        status.grants.some(
+                          (other) => other.action === "export",
+                        ) &&
+                        "这也会停止尚未发布的词表导出。"}
                     </p>
                     <div className="row">
                       <button disabled={action.pending} onClick={clear}>

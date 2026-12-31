@@ -3,7 +3,12 @@ import { useEffect, useRef } from "react";
 import { partialMessages, type MessageRef } from "./references.ts";
 import type { useMessages } from "./useMessages.ts";
 
-const kinds = { demo: "合成预检", import: "会话归档", backup: "本地备份" };
+const kinds = {
+  demo: "合成预检",
+  import: "会话归档",
+  backup: "本地备份",
+  ime: "词表导出",
+};
 const results = {
   paused: "已暂停",
   review: "待核对",
@@ -11,6 +16,8 @@ const results = {
   cancelled: "已停止",
   failed: "未完成",
   verified: "已校验",
+  exported: "已导出，待手动部署",
+  expired: "未发布",
 };
 const date = new Intl.DateTimeFormat("zh-CN", {
   dateStyle: "medium",
@@ -18,7 +25,7 @@ const date = new Intl.DateTimeFormat("zh-CN", {
   hour12: false,
 });
 
-/** 只使用本次配对取得的任务和备份引用。 */
+/** 只使用本次配对取得的签收记录引用。 */
 interface MessagesProps {
   /** 与工作台待办数共用同一份查询结果。关闭提醒不影响本页查询。 */
   inbox: ReturnType<typeof useMessages>;
@@ -30,7 +37,13 @@ function hint(item: MessageRef) {
   switch (item.event) {
     case "paused":
       return "请核对本机授权，再决定是否继续归档。";
+    case "exported":
+      return "核对这次导出的版本、两份文件和手动部署步骤。";
+    case "expired":
+      return "查看停止原因。再次导出需要重新确认。";
     case "review":
+      if (item.kind === "ime")
+        return "请保留词表目录和原件，暂勿复制或重新导出。";
       return "请保留原目标中的文件，核对备份现场。";
     case "failed":
       return "查看中断原因与下一步。";
@@ -87,7 +100,11 @@ export function Messages({ inbox, open }: MessagesProps) {
                     </small>
                   </span>
                   <span className="message-link">
-                    {item.kind === "backup" ? "查看备份" : "查看任务"}{" "}
+                    {item.kind === "backup"
+                      ? "查看备份"
+                      : item.kind === "ime"
+                        ? "查看导出"
+                        : "查看任务"}{" "}
                     <span aria-hidden="true">→</span>
                   </span>
                 </button>
@@ -120,6 +137,9 @@ export function Messages({ inbox, open }: MessagesProps) {
             <div role="alert" className="message-warning">
               {data.jobsUnavailable && (
                 <p>暂时无法核对任务，请检查本机存储。</p>
+              )}
+              {data.imeUnavailable && (
+                <p>暂时无法核实词表导出，请保留原件并检查本机存储。</p>
               )}
               {data.backupsUnavailable && (
                 <p>暂时无法核对备份，请检查原目标、权限和存储。</p>

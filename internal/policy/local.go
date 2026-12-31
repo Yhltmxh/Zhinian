@@ -33,7 +33,10 @@ type Policy struct {
 	now     func() time.Time
 	collect map[string]intake
 	initial string
-	// 权限修订变化会取消旧扫描与在途备份。
+	// 只有本进程新批准的词表导出能开工一次，重启或终结后只保留核账依据。
+	activeExport  string
+	exportStarted bool
+	// 权限修订变化会取消旧扫描、在途备份和词表暂存。
 	scans map[context.Context]context.CancelFunc
 }
 
@@ -59,6 +62,8 @@ const (
 	Read Action = "read"
 	// Backup 仅授权单次备份到指定目录。两库和归档原文仍各需对应读权。
 	Backup Action = "backup"
+	// Export 只允许将一次已核对的词表版本发布到专用目录。
+	Export Action = "export"
 	// Revoke 使一个已有决定失效，不恢复更早的决定。
 	Revoke Action = "revoke"
 )
@@ -81,6 +86,10 @@ type LocalCommand struct {
 	Records []string `json:"records,omitzero"`
 	// Intake 是从预检发起永久保存时消费过的接收许可，重交不能更换清单。
 	Intake string `json:"intake,omitzero"`
+	// IMEVersion 为词表保存、阅读或导出的具体版本。原文范围仍由 Records 绑定。
+	IMEVersion uint64 `json:"imeVersion,omitzero"`
+	// Export 仅供词表导出，禁止与其他用途混用。
+	Export *IMEExportScope `json:"export,omitzero"`
 	// Backup 只在批准本次手动备份时给出，和普通材料清单互斥。
 	Backup *BackupScope `json:"backup,omitzero"`
 	// Assignment 只在手动归类时引用由归档模块保存的不可变记录。
@@ -105,7 +114,7 @@ type Receipt struct {
 
 // Access 由执行者在接收、读取或落盘前从实际对象构造。
 type Access struct {
-	// Grant 绑定本次冻结的许可。仅本地浏览按当前读权取用，可以为空。
+	// Grant 绑定本次冻结的许可。词表和目录必须带号，仅归档浏览可按当前读权省略。
 	Grant string
 	// Action 确定用途，不能用存储授权核对阅读。
 	Action Action
@@ -163,11 +172,14 @@ func KnownSource(source, collection string) bool {
 }
 
 func (c LocalCommand) valid() bool {
-	if !keyPattern.MatchString(c.RequestKey) {
+	if !keyPattern.MatchString(c.RequestKey) || c.IMEVersion != 0 && c.Source != "ime" {
 		return false
 	}
 	if c.Intake != "" && c.Action != Store {
 		return false
+	}
+	if c.Action == Export || c.Export != nil {
+		return c.validExport()
 	}
 	if c.Action == Classify || c.Assignment != nil {
 		return c.validClassification()
@@ -180,6 +192,16 @@ func (c LocalCommand) valid() bool {
 	}
 	if c.Action.ends() {
 		return c.Source == "" && c.Collection == "" && len(c.Records) == 0 && c.Grant != ""
+	}
+	// 词表不加入归档 KnownSource。保存限定到一次已消费的接收，读取另核对应版本。
+	if c.Source == "ime" {
+		if c.Collection != "personal" || c.Grant != "" {
+			return false
+		}
+		if c.Action == Collect {
+			return len(c.Records) == 0 && c.IMEVersion == 0
+		}
+		return c.IMEVersion > 0 && len(c.Records) == 1 && versionPattern.MatchString(c.Records[0]) && (c.Action == Store && c.Intake != "" || c.Action == Read)
 	}
 	if c.Source == "markdown" {
 		return c.Action == Read && c.Grant == "" && (c.Collection == "vault" || c.Collection == "sources") &&
@@ -249,10 +271,34 @@ func (p *Policy) load() (decisions, error) {
 	}
 	active := make(map[string]Action, len(d.Entries))
 	intakes := make(map[string]LocalCommand)
+	imeRecords := make(map[string]uint64)
+	imeReads := make(map[string]string)
 	for i, e := range d.Entries {
 		c := e.Command
 		id := d.grantID(c.RequestKey)
 		if _, exists := active[id]; exists || c.ExpectedIdentity != d.Namespace || c.ExpectedRevision != uint64(i) || e.Time.IsZero() || !c.valid() || e.Hash == "" || e.Hash != c.hash() {
+			return decisions{}, ErrUnverified
+		}
+		if c.Source == "ime" && c.IMEVersion > 0 {
+			if c.Action == Store {
+				if imeRecords[c.Records[0]] != 0 {
+					return decisions{}, ErrUnverified
+				}
+				imeRecords[c.Records[0]] = c.IMEVersion
+			} else if imeRecords[c.Records[0]] != c.IMEVersion {
+				return decisions{}, ErrUnverified
+			}
+		}
+		if c.Action == Read && c.Source == "ime" {
+			imeReads[c.Records[0]] = id
+		}
+		if c.Action == Export && !c.exportReadable(func(record string) string {
+			prior := imeReads[record]
+			if active[prior] != Read {
+				return ""
+			}
+			return prior
+		}) {
 			return decisions{}, ErrUnverified
 		}
 		if c.Intake != "" {
@@ -349,6 +395,11 @@ func (p *Policy) Decide(ctx context.Context, c LocalCommand) (Receipt, bool, err
 		rule := *c.Rule
 		c.Rule = &rule
 	}
+	if c.Export != nil {
+		scope := *c.Export
+		scope.Target.Trail = slices.Clone(c.Export.Target.Trail)
+		c.Export = &scope
+	}
 	if c.Backup != nil {
 		scope := *c.Backup
 		c.Backup = &scope
@@ -387,6 +438,23 @@ func (p *Policy) Decide(ctx context.Context, c LocalCommand) (Receipt, bool, err
 	if hash == "" || !c.valid() || (c.Action.ends() && !d.canRevoke(c.Grant, c.Action)) {
 		return Receipt{}, false, ErrDenied
 	}
+	if c.Source == "ime" && c.IMEVersion > 0 {
+		// 核对保存依据，撤销保存不会擦除旧版本或自动撤回单独授予的读权。
+		var saved uint64
+		for _, e := range d.Entries {
+			past := e.Command
+			if past.Source == "ime" && past.Action == Store && past.Records[0] == c.Records[0] {
+				saved = past.IMEVersion
+				break
+			}
+		}
+		if c.Action == Store && saved != 0 || c.Action != Store && saved != c.IMEVersion {
+			return Receipt{}, false, ErrDenied
+		}
+		if c.Action == Export && !c.exportReadable(p.status(d).imeRead) {
+			return Receipt{}, false, ErrDenied
+		}
+	}
 	if c.Action == ArchiveOnly || c.Action == Classify {
 		status := p.status(d)
 		if status.ReadGrant(c.Source, c.Collection, c.Records[0]) == "" {
@@ -423,13 +491,18 @@ func (p *Policy) Decide(ctx context.Context, c LocalCommand) (Receipt, bool, err
 	if !c.Action.ends() && !d.fits(len(b)) {
 		return Receipt{}, false, ErrCapacity
 	}
-	// 即使落盘报错，也不能假定旧范围继续有效。先令正在枚举的调用停在下一项。
+	// 即使落盘报错，也不能假定旧范围继续有效。先令在途处理停在下一项。
+	p.activeExport = ""
+	p.exportStarted = false
 	for scan, cancel := range p.scans {
 		cancel()
 		delete(p.scans, scan)
 	}
 	if _, err := p.data.SaveSnapshot("policy", "local", rev+1, b); err != nil {
 		return Receipt{}, false, ErrUnverified
+	}
+	if c.Action == Export {
+		p.activeExport = id
 	}
 	if c.Action == Collect {
 		// 临时接收许可不从磁盘恢复，丢失或过期时需用户重新决定。
@@ -458,6 +531,10 @@ func (p *Policy) Acquire(ctx context.Context, want Access) (func(), error) {
 }
 
 func (p *Policy) authorize(ctx context.Context, want Access) error {
+	// 词表写入只能走专用的整批保存或导出复核。
+	if want.Source == "ime" && (want.Action == Store || want.Grant == "") {
+		return ErrDenied
+	}
 	if (want.Action != Collect && want.Action != Store && want.Action != Read) || want.Source == "markdown" && want.Grant == "" {
 		return ErrDenied
 	}

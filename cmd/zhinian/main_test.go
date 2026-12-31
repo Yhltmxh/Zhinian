@@ -84,7 +84,7 @@ func TestSecondLaunch(t *testing.T) {
 	}
 }
 
-func checkLaunches(t *testing.T, firstManual, secondManual bool, want int32) {
+func checkLaunches(t *testing.T, firstManual, secondManual bool, want int32, targets ...string) {
 	t.Helper()
 	dir := t.TempDir()
 	ctx, stop := context.WithTimeout(t.Context(), 10*time.Second)
@@ -102,7 +102,7 @@ func checkLaunches(t *testing.T, firstManual, secondManual bool, want int32) {
 		}
 		return nil
 	}
-	args := []string{"-data", dir}
+	args := append([]string{"-data", dir}, targets...)
 	firstArgs := args
 	if firstManual {
 		firstArgs = append(firstArgs, "-no-browser")

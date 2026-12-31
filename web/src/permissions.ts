@@ -13,14 +13,16 @@ export interface Head {
 export interface Grant {
   /** 对应一次明确授权，撤销时按此编号定位。 */
   id: string;
-  /** 临时接收、永久保存或本机阅读。 */
-  action: "collect" | "store" | "read";
+  /** 临时接收、永久保存、本机阅读或单次词表导出。 */
+  action: "collect" | "store" | "read" | "export";
   /** 已识别的数据源。 */
-  source: "example" | "chatgpt" | "markdown";
+  source: "example" | "chatgpt" | "markdown" | "ime";
   /** 限定同源内的集合。 */
   collection: string;
   /** 仍被许可覆盖的版本数。整库许可仅覆盖一个根目录。 */
   count: number;
+  /** 保存和读取按词表版本授权，导出标记本次输出版本。 */
+  imeVersion?: number;
   /** 当初确认的时刻。 */
   time: string;
 }
@@ -73,7 +75,14 @@ export function sourceScope(source: unknown, collection: unknown) {
 }
 
 /** 许可与原话使用同一集合号，方便撤销前对照。 */
-export function sourceLabel(value: Pick<Grant, "source" | "collection">) {
+export function sourceLabel(
+  value: Pick<Grant, "source" | "collection" | "imeVersion">,
+) {
+  if (value.source === "ime")
+    return (
+      "输入法词表" +
+      (value.imeVersion ? " · 第 " + value.imeVersion + " 版" : "")
+    );
   if (value.source === "markdown")
     return value.collection === "vault"
       ? "主库全部 Markdown"
@@ -88,13 +97,35 @@ function grant(v: unknown): Grant {
   const { id, action, source, collection, time } = v;
   if (
     !grantID(id) ||
-    (action !== "store" && action !== "read" && action !== "collect") ||
+    (action !== "store" &&
+      action !== "read" &&
+      action !== "collect" &&
+      action !== "export") ||
     !instant(time) ||
     !count(v.count) ||
     v.count > 1000 ||
     (action === "collect") !== (v.count === 0)
   )
     return invalid();
+  if (source === "ime") {
+    if (collection !== "personal") return invalid();
+    if (action !== "collect") {
+      if (!count(v.imeVersion) || v.imeVersion === 0 || v.count !== 1)
+        return invalid();
+      return {
+        id,
+        action,
+        source,
+        collection,
+        time,
+        count: v.count,
+        imeVersion: v.imeVersion,
+      };
+    }
+    if ("imeVersion" in v) return invalid();
+    return { id, action, source, collection, time, count: v.count };
+  }
+  if (action === "export" || "imeVersion" in v) return invalid();
   if (source === "markdown") {
     if (
       action !== "read" ||
@@ -139,13 +170,16 @@ export function permissions(value: unknown): Permissions {
   return { head: { identity, revision }, grants, previews };
 }
 
-/** 按后台相同的本机命名规则核对响应归属，归档任务、备份与许可有独立编号。不能凭此推断已经获准。 */
-export async function expectedID(original: Decision, kind: "G" | "J" | "B") {
+/** 按后台相同的本机命名规则核对响应归属，归档任务、备份、词表导出与许可有独立编号。不能凭此推断已经获准。 */
+export async function expectedID(
+  original: Decision,
+  kind: "G" | "J" | "B" | "E",
+) {
   const identity = kind === "G" ? original.expectedIdentity + "\0" : "";
   const input = new TextEncoder().encode(
     identity +
       "local\0" +
-      (kind === "B" ? "backup\0" : "") +
+      (kind === "B" ? "backup\0" : kind === "E" ? "ime-export\0" : "") +
       original.requestKey,
   );
   const bytes = new Uint8Array(await crypto.subtle.digest("SHA-256", input));

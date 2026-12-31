@@ -22,12 +22,12 @@ func fileIdentity(f *os.File) (fileKey, error) {
 }
 
 // 进程可以使用不同的应用数据目录。先按目录身份互斥，再在用户区取得锁文件。
-func (s *libraryRoot) lockLibrary() error {
-	id := s.Identity()
-	if err := s.tree.mark(libraryMarker, id); err != nil {
-		return err
-	}
-	lock, err := s.libraryLockFile(id)
+func (s *libraryRoot) claimLibrary() error {
+	return s.tree.mark(libraryMarker, s.Identity())
+}
+
+func (s *libraryRoot) finishLibraryLock() error {
+	lock, err := s.libraryLockFile(s.Identity())
 	if lock != nil {
 		s.tree = append(s.tree, lock.Close)
 	}

@@ -153,7 +153,27 @@ export async function request(
     credentials: "omit",
     signal,
   };
-  if (path === "/api/imports/inspect") {
+  if (path === "/api/ime/preview") {
+    if (
+      !token ||
+      !record(body) ||
+      !grantID(body.grant) ||
+      !Array.isArray(body.rows) ||
+      Object.keys(body).length !== 2
+    )
+      return invalid();
+    // 许可单独放在请求头。服务端在接收任何原文前先核实它。
+    const data = JSON.stringify({ rows: body.rows });
+    if (
+      body.rows.length > 1000 ||
+      new TextEncoder().encode(data).length > 1 << 20
+    )
+      throw new Rejected("每批最多 1000 行、1 MiB，含排除项。请缩小范围。");
+    headers["X-Zhinian-Upload"] = body.grant;
+    headers["Content-Type"] = "application/json";
+    init.method = "POST";
+    init.body = data;
+  } else if (path === "/api/imports/inspect") {
     if (
       !token ||
       !record(body) ||
@@ -190,6 +210,22 @@ export async function request(
       throw new RequestError("刚刚申请过配对码，请等 5 秒再试。");
     if (res.status === 503 && path === "/api/ticket")
       throw new RequestError("无法显示新配对码，请检查知年启动窗口。");
+    if (path === "/api/ime/prepare" || path === "/api/ime/preview") {
+      if (res.status === 403 || res.status === 410)
+        throw new Rejected(
+          "本批接收许可失效。草稿仍在，请核对权限后重新预览。",
+        );
+      if (res.status === 503)
+        throw new RequestError(
+          "暂时无法核实本次接收。草稿仍在，请检查后台和存储后重新预览。",
+        );
+    }
+    if (path.startsWith("/api/ime/")) {
+      if (res.status === 403 || res.status === 410)
+        throw new Rejected("词表许可已失效，请核对版本和读权。");
+      if (res.status === 503)
+        throw new RequestError("暂时无法核实词表版本，请检查本机存储。");
+    }
     if (res.status === 403)
       throw new Rejected("当前操作未获许可，请刷新并核对本机权限。");
     if (res.status === 410) throw new Rejected("临时选择已失效，请重新预检。");
@@ -220,6 +256,16 @@ export async function request(
       if (path === "/api/settings/reminders")
         throw new Rejected("提醒设置已变化，请核对最新状态后再决定。");
       const detail: unknown = await res.json();
+      if (path.startsWith("/api/ime/exports") && record(detail)) {
+        if (detail.error === "ime_fresh")
+          throw new Rejected(
+            "重建后须另选独立空目录。请停止后台，更换导出目录后重新预览。",
+          );
+        if (detail.error === "ime_target")
+          throw new Rejected(
+            "请核对导出目录、已有文件和待核对任务，暂勿复制或重发。",
+          );
+      }
       if (record(detail) && detail.error === "backup_busy")
         throw new Rejected("正在备份，请稍后再试。可在任务页查看进度。");
       if (
@@ -234,6 +280,10 @@ export async function request(
         throw new Rejected("文件、位置或权限已变化，请重新检查。");
       }
       if (record(detail) && detail.error === "upload_busy") {
+        if (path === "/api/ime/prepare" || path === "/api/ime/preview")
+          throw new Rejected(
+            "后台正在接收另一批内容。草稿仍在，请稍后重新预览。",
+          );
         if (path === "/api/imports/inspect")
           throw new Rejected(
             "已有上传正在处理或临时清单已满，本次未接收。请稍后重选，或在归档页撤销不用的接收许可。",
@@ -244,6 +294,12 @@ export async function request(
         throw new Rejected(
           "本机授权记录已达容量上限，仍可查看和撤销原有许可。",
         );
+      if (
+        path.startsWith("/api/ime/") &&
+        record(detail) &&
+        detail.error === "conflict"
+      )
+        throw new Rejected("词表版本或权限已变化，请核对历史后再决定。");
       if (record(detail) && detail.error === "isolated")
         throw new Rejected("这项任务的进度无法核实，已隔离并停止处理。");
       throw new Rejected(

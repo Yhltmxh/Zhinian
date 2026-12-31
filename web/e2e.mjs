@@ -4,6 +4,7 @@ import {
   singleExport,
   extendedExport,
 } from "./export-fixture.mjs";
+import { checkIME } from "./ime-e2e.mjs";
 import { chromium } from "playwright";
 import { checkMessageFocus } from "./message-focus-e2e.mjs";
 import { checkBackupReview } from "./backup-review-e2e.mjs";
@@ -118,6 +119,8 @@ try {
   assert.equal(second.stderr, "");
   stage = "启动隔离浏览器";
   browser = await chromium.launch();
+  stage = "隔离词表工作台";
+  await checkIME(browser, executable);
   const context = await browser.newContext({
     serviceWorkers: "block",
     locale: "zh-CN",
@@ -302,6 +305,9 @@ try {
   await stateOf(reopened, "进行中").waitFor();
   const stopped = await idOf(reopened);
   assert.notEqual(first, stopped);
+  assert.deepEqual(await reopened.evaluate(() => history.state), {
+    task: stopped,
+  });
   stage = "取消失败只提示原任务";
   const pick = (p, id) =>
     p.getByRole("button", { name: new RegExp(id.slice(-8)) });

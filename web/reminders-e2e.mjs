@@ -106,15 +106,24 @@ export async function checkReminderSettings(watch, page) {
     await badge(page)
       .filter({ hasText: /^99\+$/ })
       .waitFor({ timeout: 3000 });
-    assert.ok(
-      await page.evaluate(() => {
-        const nav = document.querySelector(".topbar nav");
-        return (
-          document.documentElement.scrollWidth <= innerWidth &&
-          nav.scrollWidth <= nav.clientWidth
-        );
-      }),
-    );
+    // 加上词表与最大角标后，临界宽度不能把导航拆成单字，窄窗也要看到最后的设置。
+    for (const width of [701, 320]) {
+      await page.setViewportSize({ width, height: 720 });
+      assert.ok(
+        await page.evaluate(() => {
+          const nav = document.querySelector(".topbar nav");
+          return (
+            document.documentElement.scrollWidth <= innerWidth &&
+            nav.scrollWidth <= nav.clientWidth &&
+            Array.from(nav.querySelectorAll("a")).every((link) => {
+              const label = document.createRange();
+              label.selectNodeContents(link.firstChild);
+              return label.getClientRects().length === 1;
+            })
+          );
+        }),
+      );
+    }
 
     snapshot = inbox;
     unavailable = true;

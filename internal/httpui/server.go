@@ -170,6 +170,9 @@ func (s *Server) allowed(r *http.Request) bool {
 	if r.URL.Path == "/api/imports/inspect" {
 		return single(r, "Content-Type", "application/octet-stream") && len(r.Header.Values("Content-Encoding")) == 0 && len(r.Header.Values("Content-Disposition")) == 0
 	}
+	if strings.HasPrefix(r.URL.Path, "/api/ime/") && (len(r.Header.Values("Content-Encoding")) != 0 || len(r.Header.Values("Content-Disposition")) != 0) {
+		return false
+	}
 	return single(r, "Content-Type", "application/json")
 }
 
@@ -209,7 +212,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
 	w.Header().Set("X-Frame-Options", "DENY")
 	// 上传提前拒绝或取消时不为复用连接继续读取剩余正文。
-	if r.URL.Path == "/api/imports/inspect" {
+	if r.URL.Path == "/api/imports/inspect" || r.URL.Path == "/api/ime/preview" {
 		w.Header().Set("Connection", "close")
 	}
 	if !s.allowed(r) {
@@ -277,6 +280,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method == "POST" && r.URL.Path == "/api/runtime/stop" {
 		s.stop(w, r)
+		return
+	}
+	if strings.HasPrefix(r.URL.Path, "/api/ime/") {
+		s.ime(w, r)
 		return
 	}
 	if r.URL.Path == "/api/settings/reminders" {

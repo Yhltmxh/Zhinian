@@ -1,5 +1,6 @@
 @import "./archive/samples.css";
 @import "./messages/messages.css";
+@import "./ime/ime.css";
 
 /* 本机工作台使用系统中文字体，窄窗内容自然折行。 */
 :root {
@@ -536,7 +537,7 @@ small {
     flex-wrap: wrap;
   }
 }
-@media (max-width: 700px) {
+@media (max-width: 760px) {
   .topbar > div {
     flex-wrap: wrap;
     gap: 7px;
@@ -567,6 +568,16 @@ small {
   }
   .task-list ul {
     max-height: 162px;
+  }
+}
+
+@media (max-width: 359px) {
+  /* 六个入口分两行，中列按消息中心和待办数取宽，角标出现时不挤走设置。 */
+  .topbar nav {
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
+    row-gap: 0;
+    overflow: visible;
   }
 }
 

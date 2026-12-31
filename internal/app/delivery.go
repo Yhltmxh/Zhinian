@@ -9,7 +9,8 @@ import (
 
 // ConfirmDelivery 在慢读取或编码结束后，核对本次由业务入口产生的原始返回值。
 // 仅用于这些内容的最后移交，不能授权另一次读取。停服、修订变化或清单失效时
-// 调用方必须丢弃整份结果。成功即视为传输已接管，不持锁等待连接。
+// 调用方必须丢弃整份结果。核对词表发现成品外改时给原任务补记暂停。
+// 成功即视为传输已接管，不持锁等待连接。
 func (a *App) ConfirmDelivery(ctx context.Context, result any) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -23,6 +24,77 @@ func (a *App) ConfirmDelivery(ctx context.Context, result any) error {
 	// 长期读权只随策略身份或修订变化。临时清单还有到期、签收等独立失效条件。
 	var before policy.Head
 	switch v := result.(type) {
+	case IMEExportPreview:
+		plan, err := a.imePlan(ctx, v.Query)
+		if err != nil {
+			return err
+		}
+		if plan.order.Command.Ticket != v.Ticket || v.ID != v.Query.id() {
+			return ErrConflict
+		}
+		before = policy.Head{Identity: v.Query.ExpectedIdentity, Revision: v.Query.ExpectedRevision}
+	case IMEExports:
+		current, err := a.listIMEExports(ctx)
+		if err != nil {
+			return err
+		}
+		if v.Head != current.Head || v.Revision != current.Revision || v.Target != current.Target || v.Latest != current.Latest ||
+			v.Blocked != current.Blocked || v.Needed != current.Needed || !slices.Equal(v.Jobs, current.Jobs) {
+			return ErrConflict
+		}
+		before = v.Head
+	case IMEComparison:
+		current, err := a.compareIME(ctx, v.IMECompare)
+		if err != nil {
+			return err
+		}
+		if current.Head != v.Head {
+			return ErrDenied
+		}
+		before = v.Head
+	case IMEHistory:
+		b, err := a.imeBook(ctx)
+		if err != nil {
+			return err
+		}
+		if v.Head != b.status.Head || v.Revision != b.revision() {
+			return ErrConflict
+		}
+		before = v.Head
+	case IMEOpened:
+		b, err := a.imeBook(ctx)
+		if err != nil {
+			return err
+		}
+		if v.Head != b.status.Head || !b.readable(v.IMERef) {
+			return ErrDenied
+		}
+		if v.Revision != b.revision() {
+			return ErrConflict
+		}
+		if _, err := a.openIME(ctx, b, v.IMERef); err != nil {
+			return err
+		}
+		before = v.Head
+	case IMEPreview:
+		// 接收后到编码完成之间仍可撤销，过期或已用作保存的预览也不能再次交付。
+		if err := a.checkIMEIntake(v.Grant); err != nil {
+			return err
+		}
+		b, err := a.imeBook(ctx)
+		if err != nil {
+			return err
+		}
+		if v.Version != b.revision()+1 {
+			return ErrConflict
+		}
+		if _, err := a.editSource(ctx, b, a.imeDraft.prepare); err != nil {
+			return err
+		}
+		if _, err := a.policy.Selection(v.Grant); err != nil {
+			return permissionError(err)
+		}
+		before = a.imeDraft.head
 	case Preview:
 		if _, err := a.selection(v.ID); err != nil {
 			return err
@@ -58,8 +130,20 @@ func (a *App) ConfirmDelivery(ctx context.Context, result any) error {
 		}
 		before = v.Head
 	case MessageList:
+		if !v.IMEUnavailable {
+			head, refs, err := a.imeMessageRefs(ctx)
+			if err != nil {
+				return err
+			}
+			if head != v.imeHead {
+				return ErrDenied
+			}
+			if !slices.Equal(v.imeRefs, refs) {
+				return ErrConflict
+			}
+		}
 		if v.BackupsUnavailable {
-			// 权限损坏时只保留任务页同样可查的签收状态，不能带出备份信息。
+			// 备份来源不可用不影响已单独核实的其他来源。
 			return ctx.Err()
 		}
 		if a.backupBlocked {

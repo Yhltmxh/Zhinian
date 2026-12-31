@@ -96,7 +96,7 @@ func (t *BackupTarget) StageBackup(ctx context.Context, operation string) (*Back
 	if err := missing(dir, p.final()); err != nil {
 		return nil, errors.Join(err, dir.Close())
 	}
-	out, err := createBackup(dir, p.temporary())
+	out, err := createPrivateOutput(dir, p.temporary())
 	if err != nil {
 		return nil, errors.Join(err, dir.Close())
 	}
@@ -241,6 +241,10 @@ func (t *BackupTarget) recordedArea(p BackupStamp) (*os.Root, error) {
 	}
 	dir, _, err := t.area(false, p.Area)
 	return dir, err
+}
+
+func guardBackup(dir *os.Root, name string, p BackupStamp, change bool) (*os.File, error) {
+	return guardOutput(dir, name, p.Size, Baseline{Identity: p.File, Digest: p.Digest}, change)
 }
 
 // VerifyBackup 只复核记录所指的成品。重新计算完整摘要，不能在授权短锁内调用。

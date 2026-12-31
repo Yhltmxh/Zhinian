@@ -41,10 +41,20 @@ type App struct {
 	policy   *policy.Policy
 	archive  *archive.Archive
 	previews map[string]*selection
-	upload   activeUpload
-	mu       sync.Mutex
-	worker   context.CancelFunc
-	scan     context.CancelFunc
+	// imeDraft 仅持有当前授权修订上的单次接收。任一新的接收决定会令旧版本失效。
+	imeDraft *imeSelection
+	// imeActive 只调度当前进程完成签收的单次导出。退出后按原证据核对，禁止重发。
+	imeActive imeSlot
+	// imeHold 仅在异常暂停标记落盘失败时保住本进程已发现的外改限制。
+	imeHold string
+	// imeSecret 用于本次启动内确认整对输出。发现目标不符后丢弃。
+	imeSecret string
+	// imeTargetID 是确认对应的目录号，核对已损坏记录时无需接触导出目标。
+	imeTargetID string
+	upload      activeUpload
+	mu          sync.Mutex
+	worker      context.CancelFunc
+	scan        context.CancelFunc
 	// importVersion 只在本实例内比较。持有 mu 时登记可能改变归档历史的交接。
 	importVersion uint64
 	// checkedReceipts 仅由唯一执行循环使用。启动后每个待核对的终态任务只查一轮。

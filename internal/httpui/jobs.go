@@ -10,7 +10,7 @@ import (
 	"github.com/Yhltmxh/Zhinian/internal/app"
 )
 
-// command 接受已在入口检查过会话的扁平操作命令。交给业务层之前再查一次会话。
+// command 接受已在入口检查过会话的操作命令。交给业务层之前再查一次会话。
 func (s *Server) command(w http.ResponseWriter, r *http.Request, dst any) bool {
 	limit := int64(4096)
 	switch dst.(type) {
@@ -33,6 +33,20 @@ func (s *Server) command(w http.ResponseWriter, r *http.Request, dst any) bool {
 	}
 	var required []string
 	switch dst.(type) {
+	case *app.IMEPrepare:
+		required = []string{"base"}
+	case *app.IMESave:
+		required = []string{"keep"}
+	case *app.IMEExportQuery, *app.IMEExportCommand:
+		// 空的上次回执和部署基准也要明示，不能因漏传退回首次导出。
+		required = []string{"revision", "output", "target", "last", "mode", "baseline"}
+		if _, ok := dst.(*app.IMEExportCommand); ok {
+			required = append(required, "ticket", "keep")
+		}
+	case *app.IMECompare:
+		required = []string{"revision", "from", "to"}
+	case *app.IMERef:
+		required = []string{"version", "read"}
 	case *app.ReminderCommand:
 		// 关闭提醒与首次修改也要明确给出 false 和 0。
 		required = []string{"requestKey", "expectedRevision", "enabled"}
@@ -52,7 +66,7 @@ func (s *Server) command(w http.ResponseWriter, r *http.Request, dst any) bool {
 		}
 	}
 	switch dst.(type) {
-	case *app.BackupCommand, *app.ReviewBackupCommand, *app.Decision, *app.ImportCommand, *app.ReadCommand, *app.RevokeCommand, *app.UploadCommand, *app.DirectoryCommand, *app.CategoryCommand, *app.RestrictCommand, *app.RemoveRuleCommand, *app.SampleQuery:
+	case *app.IMEPrepare, *app.IMESave, *app.IMERead, *app.IMEExportQuery, *app.IMEExportCommand, *app.BackupCommand, *app.ReviewBackupCommand, *app.Decision, *app.ImportCommand, *app.ReadCommand, *app.RevokeCommand, *app.UploadCommand, *app.DirectoryCommand, *app.CategoryCommand, *app.RestrictCommand, *app.RemoveRuleCommand, *app.SampleQuery:
 		// 修订 0 也必须明确提交，不能把漏传当成同意首次授权。
 		if fields["expectedRevision"] == nil || fields["expectedIdentity"] == nil {
 			fail(w, 400, "invalid")
@@ -68,6 +82,14 @@ func (s *Server) command(w http.ResponseWriter, r *http.Request, dst any) bool {
 	if json.Unmarshal(data, dst, json.RejectUnknownMembers(true)) != nil {
 		fail(w, 400, "invalid")
 		return false
+	}
+	// 两个重建入口按字段出现与否互斥，零值不能把缺失的来源变成主动选空表。
+	if cmd, ok := dst.(*app.IMEPrepare); ok {
+		from, empty := fields["rebuildFrom"] != nil, fields["rebuildEmpty"] != nil
+		if from && empty || from && cmd.RebuildFrom == 0 || empty && !cmd.RebuildEmpty {
+			fail(w, 400, "invalid")
+			return false
+		}
 	}
 	if !s.authenticated(r) {
 		fail(w, 401, "session_expired")
@@ -141,6 +163,10 @@ func businessReply(w http.ResponseWriter, status int, value any, err error) {
 		fail(w, 409, "backup_busy")
 	case errors.Is(err, app.ErrScanning):
 		fail(w, 409, "scanning")
+	case errors.Is(err, app.ErrIMETarget):
+		fail(w, 409, "ime_target")
+	case errors.Is(err, app.ErrIMEFresh):
+		fail(w, 409, "ime_fresh")
 	case errors.Is(err, app.ErrDirectory):
 		fail(w, 503, "directory_unavailable")
 	case errors.Is(err, app.ErrDirectoryLimit):

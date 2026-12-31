@@ -1,0 +1,313 @@
+/* 与工作台共享颜色和焦点。长拼音在自己的编辑格换行。 */
+.ime fieldset {
+  margin-inline: 0;
+  min-width: 0;
+}
+.ime-notice,
+.ime-origin {
+  color: var(--accent);
+  margin: 0 0 14px;
+}
+.ime-versions > .row + .row {
+  margin: 14px 0 8px;
+  align-items: end;
+}
+.ime-versions label {
+  min-width: 0;
+}
+.ime-versions select {
+  display: block;
+  margin-top: 6px;
+  max-width: 100%;
+}
+.ime-choice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 550;
+  margin-top: 16px;
+}
+.ime-choice input {
+  min-height: 18px;
+  width: 18px;
+  accent-color: var(--accent);
+}
+.ime-switch {
+  display: flex;
+  padding: 4px;
+  gap: 4px;
+  background: #eef3f0;
+  border-radius: 11px;
+}
+.ime-switch button {
+  padding: 7px 12px;
+  background: none;
+  border-color: transparent;
+  font-size: 0.96rem;
+  color: var(--muted);
+}
+.ime-switch button[aria-pressed="true"] {
+  background: #fff;
+  color: var(--accent);
+  font-weight: 650;
+  border-color: var(--line);
+}
+.ime-excluded {
+  margin-block: 14px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.ime-excluded summary {
+  cursor: pointer;
+  color: var(--accent);
+}
+.ime-excluded p {
+  margin: 7px 0;
+}
+.ime-warning {
+  color: var(--warn);
+  margin-block: 8px;
+}
+.ime-output h3 {
+  margin: 18px 0 6px;
+  font-size: 1.02rem;
+}
+.ime-add,
+.ime-line {
+  display: grid;
+  align-items: end;
+  gap: 12px;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) auto;
+}
+.ime-add {
+  margin: 20px 0 8px;
+}
+.ime-add label {
+  font-weight: 550;
+}
+.ime textarea {
+  display: block;
+  resize: vertical;
+  min-width: 0;
+  width: 100%;
+  padding: 7px 11px;
+  border: 1px solid #c9d6d0;
+  border-radius: 8px;
+  background: #fff;
+  line-height: 1.6;
+  font-weight: 400;
+  field-sizing: content;
+  min-height: 40px;
+  max-height: 12em;
+}
+.ime-add textarea {
+  margin-top: 5px;
+}
+.ime textarea[aria-invalid="true"] {
+  border-color: var(--warn);
+}
+.ime-tools,
+.ime-empty {
+  border-top: 1px solid var(--line);
+  margin-top: 20px;
+  padding-top: 18px;
+}
+.ime-tools input {
+  flex: 1 1 180px;
+}
+.ime-tools button {
+  padding-inline: 10px;
+  font-size: 0.9rem;
+}
+.ime-lines {
+  margin-top: 10px;
+  max-height: 55vh;
+  overflow: auto;
+  padding: 5px;
+  margin-inline: -5px;
+}
+.ime-line {
+  grid-template-columns: 65px minmax(0, 1fr) minmax(0, 1.4fr) auto;
+  align-items: center;
+  padding-block: 8px;
+}
+.ime-line label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+.ime-line input {
+  margin: 0;
+  min-height: 20px;
+  width: 18px;
+  accent-color: var(--accent);
+}
+.ime-line [role="alert"] {
+  grid-column: 2 / -1;
+  margin-top: 0;
+}
+.ime .stats p {
+  font-size: 0.9rem;
+}
+.ime-output pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  tab-size: 4;
+  background: #f5f8f6;
+  padding: 16px;
+  border-radius: 8px;
+  font:
+    0.92rem/1.85 Consolas,
+    monospace;
+}
+@media (min-width: 641px) {
+  .ime-editor[data-kind="phrase"] .ime-add {
+    grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) auto;
+  }
+  .ime-editor[data-kind="phrase"] .ime-line {
+    grid-template-columns: 65px minmax(0, 2fr) minmax(0, 1fr) auto;
+  }
+}
+@media (max-width: 640px) {
+  .ime-add {
+    grid-template-columns: 1fr;
+  }
+  .ime-line {
+    grid-template-columns: 1fr auto;
+    gap: 8px;
+    border-top: 1px solid var(--line);
+  }
+  .ime-line button {
+    grid-column: 2;
+    grid-row: 1;
+  }
+  .ime-line textarea,
+  .ime-line [role="alert"] {
+    grid-column: 1/-1;
+  }
+  .ime-tools {
+    gap: 7px;
+  }
+  .ime-tools input {
+    width: 100%;
+  }
+  .ime-tools button {
+    flex: 1 1 auto;
+  }
+}
+
+.ime-rebuild,
+.ime-compare {
+  border-top: 1px solid var(--line);
+  margin-top: 16px;
+  padding-top: 12px;
+}
+.ime-rebuild summary,
+.ime-compare summary,
+.ime-diff summary {
+  color: var(--accent);
+  cursor: pointer;
+  font-weight: 550;
+}
+.ime-compare > .row {
+  align-items: end;
+}
+.ime-diff {
+  overflow-wrap: anywhere;
+}
+.ime-diff section,
+.ime-diff details {
+  max-height: 38vh;
+  overflow: auto;
+  padding: 10px 14px;
+  background: #f5f8f6;
+  border-radius: 8px;
+  margin-top: 10px;
+}
+.ime-diff p {
+  margin: 6px 0;
+  white-space: pre-wrap;
+}
+.ime-diff h3 {
+  margin: 0 0 8px;
+}
+.ime-diff span,
+.ime-change p:first-child {
+  color: var(--muted);
+}
+.ime-diff code {
+  color: var(--accent);
+  margin-inline-start: 4px;
+}
+.ime-change + .ime-change {
+  border-top: 1px solid var(--line);
+  margin-top: 8px;
+}
+
+.ime-jobs label,
+.ime-jobs select {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  margin-top: 10px;
+}
+.ime-receipt {
+  overflow-wrap: anywhere;
+  margin-top: 16px;
+  border-top: 1px solid var(--line);
+  padding-top: 14px;
+}
+.ime-receipt p,
+.ime-receipt li {
+  margin: 8px 0;
+}
+.ime-receipt ol {
+  padding-left: 1.5em;
+}
+.ime-receipt code {
+  font:
+    0.92em Consolas,
+    monospace;
+}
+.ime-receipt summary {
+  cursor: pointer;
+  color: var(--accent);
+}
+.ime-receipt[data-state="review"] .tag,
+.ime-receipt[data-state="expired"] .tag {
+  color: var(--warn);
+  background: #fff1e7;
+}
+
+.ime-export {
+  overflow-wrap: anywhere;
+}
+.ime-export-field {
+  display: block;
+  max-width: 32em;
+  margin-block: 12px;
+}
+.ime-export-field select {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  margin-top: 6px;
+}
+.ime-export .ime-output {
+  margin-top: 18px;
+  border-top: 1px solid var(--line);
+  padding-top: 16px;
+}
+.ime-export .ime-diff {
+  margin-bottom: 20px;
+}
+.ime-export .ime-output pre,
+.ime-export .ime-excluded {
+  max-height: 48vh;
+  overflow: auto;
+}
+.ime-export .primary {
+  margin-top: 12px;
+}
