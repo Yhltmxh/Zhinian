@@ -59,7 +59,7 @@ type intent struct {
 	Request string `json:"request"`
 	// Result 用于匹配已有回答。笔记建议按内容和模型策略复用，问答还绑定会话、轮次与读写许可。
 	Result string `json:"result"`
-	// Retry 绑定本次已获批准的所有重叠失败记录。没有核对风险不能重发。
+	// Retry 绑定重叠的失败及结果无法取回的证据。没有核对风险不能重发。
 	Retry string `json:"retry,omitzero"`
 	// Evidence 是同一步骤可能重叠的来源依据，不含路径、原文和许可。
 	Evidence []string `json:"evidence"`
@@ -267,7 +267,7 @@ type permission struct {
 
 // 只有首次成功落盘才返回 true。查回旧记录只能核账，不能继续移交给传输。
 // 查重和发布在同一锁内，即使另一任务换了命令键也不得并发登记重叠步骤。
-func prepare(ctx context.Context, d *local.Data, c intent, grant permission) (attempt, bool, error) {
+func (q Request) prepare(ctx context.Context, d *local.Data, c intent, grant permission) (attempt, bool, error) {
 	c.Evidence = slices.Clone(c.Evidence)
 	if !c.valid() {
 		return attempt{}, false, ErrInvalid
@@ -281,21 +281,15 @@ func prepare(ctx context.Context, d *local.Data, c intent, grant permission) (at
 	if err := ctx.Err(); err != nil {
 		return attempt{}, false, err
 	}
-	prior, previous, err := scan(ctx, d, c)
+	prior, previous, err := q.scan(ctx, d, c)
 	if err != nil {
 		return attempt{}, false, err
 	}
 	if prior.ID != "" {
 		return prior, false, nil
 	}
-	if previous.Job != "" {
-		return attempt{}, false, &Reuse{Job: previous.Job}
-	}
-	if previous.Pending {
-		return attempt{}, false, ErrPending
-	}
-	if previous.Retry != grant.retry && (previous.resolvedRetry == "" || previous.resolvedRetry != grant.retry) {
-		return attempt{}, false, ErrConflict
+	if err := previous.check(grant.retry); err != nil {
+		return attempt{}, false, err
 	}
 	a, err := writeAttempt(d, attempt{Schema: 1, ID: attemptID(c.Job), Simulation: true, Started: time.Now().UTC(), Intent: c, Resumed: previous.limit, State: prepared})
 	return a, err == nil, err

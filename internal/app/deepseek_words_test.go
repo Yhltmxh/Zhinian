@@ -1,7 +1,6 @@
 package app
 
 import (
-	"encoding/json/v2"
 	"os"
 	"path/filepath"
 	"slices"
@@ -398,23 +397,12 @@ func TestIsolatedWordStoreDecisionDoesNotProvePublication(t *testing.T) {
 	f := trialNoteCase(t, trialObject)
 	ctx, a := t.Context(), f.a
 	j, _ := f.receive(t)
-	v := f.pending(t, j)
+	c := f.approveBeforeWrite(t, j)
 	r, err := a.readModel(j.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := IMEResultPermit{Decision: imeDecision(t, a), ID: v.ID, IMEInput: v.IMEInput}
-	raw, err := json.Marshal(c.IMEInput)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cmd := c.command(policy.Store)
-	cmd.WordInput = checksum(raw)
-	cmd.Source, cmd.Collection, cmd.Records = "ime-result", c.Mode, []string{r.WordRecord}
-	if _, fresh, err := a.policy.Decide(ctx, cmd); err != nil || !fresh {
-		t.Fatal("无法落稳保存决定", err)
-	}
-	if _, err := a.data.SaveSnapshot("results", "word-"+v.ID, 0, []byte(`{"unrelated":true}`)); err != nil {
+	if _, err := a.data.SaveSnapshot("results", "word-"+c.ID, 0, []byte(`{"unrelated":true}`)); err != nil {
 		t.Fatal(err)
 	}
 	if err := a.runModels(ctx); err != nil {
@@ -423,7 +411,7 @@ func TestIsolatedWordStoreDecisionDoesNotProvePublication(t *testing.T) {
 	if _, err := a.SaveIMEResult(ctx, c); err == nil {
 		t.Error("错误将同名快照交付为原决定的成功回执")
 	}
-	if _, err := a.AllowIMEResult(ctx, IMEResultPermit{Decision: imeDecision(t, a), ID: v.ID, IMEInput: v.IMEInput}); err == nil {
+	if _, err := a.AllowIMEResult(ctx, IMEResultPermit{Decision: imeDecision(t, a), ID: c.ID, IMEInput: c.IMEInput}); err == nil {
 		t.Error("为无关快照颁发了读权")
 	}
 	out, e := model.Lookup(a.data, j.ID, j.Approval, r.Result)

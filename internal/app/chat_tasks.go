@@ -27,7 +27,7 @@ type ChatJobs struct {
 	Simulation bool `json:"simulation"`
 	// Gap 表示有任务缺少原尝试，仍可查进度，但不能将空汇总理解为零次。
 	Gap bool `json:"gap"`
-	// CleanupPending 提醒本机仍有无法安全清理的项目，不提供任何目录、任务或回答线索。
+	// CleanupPending 提醒本机暂存清理或发布状态仍待核实，不提供任何目录、任务或回答线索。
 	CleanupPending bool `json:"cleanupPending,omitzero"`
 	// Jobs 只含会话签收的轮次。
 	Jobs []ChatActivity `json:"jobs"`

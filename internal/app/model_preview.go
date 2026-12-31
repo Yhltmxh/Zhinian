@@ -28,11 +28,11 @@ type ModelPreview struct {
 	Simulation bool `json:"simulation"`
 	// Offline 仅隔离实例的合成选材允许另行提交离线任务。
 	Offline bool `json:"offline,omitzero"`
-	// Existing 为已有完整回执的任务号，实际使用仍须续验。
+	// Existing 指向仍可续验或核实正式结果的原任务，实际使用仍须验权。
 	Existing string `json:"existing,omitzero"`
 	// Pending 表示有重叠尝试，不能派发。
 	Pending bool `json:"pending,omitzero"`
-	// Retry 只在已有明确失败时提供，须提示风险并由用户另行确认。
+	// Retry 绑定已知失败或送达后无法取回的证据。新派发前须提示风险并由用户另行确认。
 	Retry string `json:"retry,omitzero"`
 	// Recipient 只含本批适用的接收方和模型选项。
 	Recipient model.Recipient `json:"recipient"`
@@ -147,6 +147,7 @@ func (a *App) modelPlan(ctx context.Context, in modelInput) (ModelPreview, polic
 		return ModelPreview{}, policy.ModelPlan{}, modelError(err)
 	}
 	request := in.request(recipient)
+	request.Published = a.wordPublication(in.status)
 	v := ModelPreview{Head: in.status.Head, Simulation: recipient.Mode == "", Recipient: recipient, Template: request.Template, Fields: request.Fields, selection: in.selection}
 	plan, err := request.Plan()
 	if err != nil {

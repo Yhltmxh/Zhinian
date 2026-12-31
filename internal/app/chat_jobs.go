@@ -43,7 +43,7 @@ type ChatPreview struct {
 	Recipient model.Recipient `json:"recipient"`
 	// Messages 为用户可以展开核对的全部消息。
 	Messages []policy.Message `json:"messages"`
-	// Retry 非空时须提示并确认已有失败的重复请求风险。
+	// Retry 非空时须提示并确认已有失败或无法取回原结果的重复请求风险。
 	Retry string `json:"retry,omitzero"`
 	// Pending 表示未决尝试，不可提交。
 	Pending bool `json:"pending"`
@@ -60,7 +60,7 @@ type ChatSubmission struct {
 	Scope string `json:"scope"`
 	// Ticket 不得跨进程或超时使用。
 	Ticket policy.PreviewSeal `json:"ticket"`
-	// Retry 仅在另行确认风险后返回本次预览所列失败证据。
+	// Retry 仅在另行确认风险后返回本次预览所列依据。
 	Retry string `json:"retry,omitzero"`
 	// Dispatch 必须由明确的用户操作置为真。
 	Dispatch bool `json:"dispatch"`
@@ -238,7 +238,12 @@ func (a *App) chatRequest(ctx context.Context, q ChatQuery, s ChatSession, prior
 	if err != nil {
 		return model.Request{}, chatError(err)
 	}
-	return model.Request{Recipient: r, Dialogue: &x}, nil
+	// 只核对原任务是否已经写入第二代。新会话也不得借缺失的原回答免除重复风险提示。
+	published := func(ref model.ResponseRef) bool {
+		saved, e := chat.AnswerSaved(a.data, ref.Job)
+		return e == nil && saved
+	}
+	return model.Request{Recipient: r, Dialogue: &x, Published: published}, nil
 }
 
 // PreviewChat 只在本机核对问题与可用的完整问答，未提交内容不进入历史。

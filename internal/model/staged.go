@@ -65,7 +65,7 @@ func ReadResponse(ctx context.Context, d *local.Data, p *policy.Policy, q Reques
 	return a.Response, stage, nil
 }
 
-// ResponseRef 只供后台按原任务检查保留期限。没有回答、凭据、发送许可或业务输入。
+// ResponseRef 只供后台按原任务检查保留期限和发布状态。没有回答、凭据、发送许可或业务输入。
 type ResponseRef struct {
 	// Job 定位签收过的原任务。
 	Job string
@@ -77,6 +77,11 @@ type ResponseRef struct {
 	Result string
 	// answer 和 scope 仅供失权时复核原尝试，不授权恢复或读取。
 	answer, scope string
+}
+
+func (a attempt) responseRef() ResponseRef {
+	i := a.Intent
+	return ResponseRef{Job: i.Job, Approval: i.Approval, Step: i.Step, Result: i.Result, answer: a.Answer, scope: i.Scope}
 }
 
 // WithdrawExpired 仅在业务证据暂不可核时按原尝试撤下已失权的暂存。
@@ -126,7 +131,7 @@ func PendingResponses(ctx context.Context, d *local.Data) ([]ResponseRef, error)
 			}
 		}
 		if a.Response != "" || a.NeedsCheck {
-			refs = append(refs, ResponseRef{Job: i.Job, Approval: i.Approval, Step: i.Step, Result: i.Result, answer: a.Answer, scope: i.Scope})
+			refs = append(refs, a.responseRef())
 		}
 	}
 	return refs, err

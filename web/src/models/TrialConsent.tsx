@@ -14,7 +14,7 @@ export function TrialConsent({
   /** 原预览指定的用途。 */ purpose:
     "chat.ask" | "dictionary.intent" | "dictionary.suggest";
   /** 签发时固定的截止秒数。 */ expires: number;
-  /** 之前已有失败时还须核对重复调用风险。 */ retry: boolean;
+  /** 已有失败或无法取回原结果时还须核对重复调用风险。 */ retry: boolean;
   /** 等待其他决定或本次回执。 */ disabled: boolean;
   /** 只有用户分别批准后才回交父组件。 */ submit: (decisions: Choices) => void;
 }) {

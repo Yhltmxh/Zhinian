@@ -67,6 +67,8 @@ node web/deepseek-e2e.mjs
 
 `TestIsolatedCleanupDuringMissingTurn` 移走原消息，仅保留会话任务和尝试。停止、撤读或撤存后即清两代，恢复后再判是否正式保存。`TestIsolatedCleanupBeforeWordPin` 让原任务等在笔记定位锁外，分别取消、撤销暂存或撤销字段用途，放锁前就应清掉两代，放锁后不可转成待审。两组均以只撤派发为对照。
 
+`TestIsolatedRetryDuringMissingTurn` 和 `TestIsolatedRetryDuringMissingResult` 共 11 例。分别移走消息、在批准保存后中断、在正式发布后移走结果。换会话或凭据不能免除风险确认。待核状态随原结果恢复解除，旧批准失效。另批的新尝试要分开核账、保存和阅读。`TestIsolatedRetryRechecksPublicationAtHandoff` 另在写入 `sending` 后移走或放回正式结果。两种情况均须零新增接管与实收，新尝试记为未发。
+
 [3C 的真实请求](../roadmap.md#首次真实-api-交付怎样验收)只在另获授权的 Windows 实例逐次进行。自动检查不使用真实凭据，不调用 DeepSeek。离线结果、Windows 实测和平台证据分别记录。
 
 ## 提交与 PR 消息检查

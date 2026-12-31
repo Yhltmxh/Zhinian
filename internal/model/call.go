@@ -27,6 +27,9 @@ type Request struct {
 	Fields []policy.Fragment
 	// Dialogue 非空时只核对有序会话输入，不能同时提供笔记模板或字段。
 	Dialogue *policy.Dialogue
+	// Published 只核实原任务是否有正式结果，不读取或交付业务内容。缺少此核对时不能假定已发布。
+	// 回调在提交锁内运行，只能查询原记录，不能申请权限或再次获取提交锁。
+	Published func(ResponseRef) bool `json:"-"`
 	// loopback 限包内的隔离协议试验，应用层和工作台都不能切换。
 	loopback bool
 }
@@ -231,7 +234,7 @@ func call(ctx context.Context, d *local.Data, p *policy.Policy, q Request, send 
 	// 模型名来自与批准指纹逐字节核对过的接收方，不能另传一个报表名。
 	c.Retry = grant.Retry
 	approved := permission{grant.Job, grant.Approval, grant.Step, grant.Scope, grant.Recipient, q.Recipient.Profile.Name, grant.Retry}
-	a, fresh, err := prepare(ctx, d, c, approved)
+	a, fresh, err := q.prepare(ctx, d, c, approved)
 	if err != nil {
 		return nil, err
 	}
@@ -249,7 +252,7 @@ func call(ctx context.Context, d *local.Data, p *policy.Policy, q Request, send 
 	if checkpoint != nil {
 		checkpoint(sending)
 	}
-	work, err := handoff(ctx, d, p, plan, a, q.Recipient, body, send)
+	work, err := q.handoff(ctx, d, p, plan, a, body, send)
 	if err != nil {
 		// 只有刚写入意图、尚未离开本次调用且明确没有进入传输函数，才有未发证据。
 		if abort := abortBeforeTransfer(d, a); abort != nil {
@@ -282,7 +285,8 @@ func call(ctx context.Context, d *local.Data, p *policy.Policy, q Request, send 
 	}, nil
 }
 
-func handoff(ctx context.Context, d *local.Data, p *policy.Policy, plan policy.ModelPlan, a attempt, r Recipient, body string, send Transport) (func(context.Context) Reply, error) {
+func (q Request) handoff(ctx context.Context, d *local.Data, p *policy.Policy, plan policy.ModelPlan, a attempt, body string, send Transport) (func(context.Context) Reply, error) {
+	r := q.Recipient
 	g, release, err := p.AcquireOffline(ctx, a.Intent.Approval, plan)
 	if err != nil {
 		return nil, err
@@ -301,6 +305,14 @@ func handoff(ctx context.Context, d *local.Data, p *policy.Policy, plan policy.M
 	}
 	msg := delivery{recipient: r, body: body, late: func(raw string) error { return supplement(d, c, []byte(raw)) }}
 	if r.Mode == "isolated" {
+		// 登记后到接管前，旧结果可能失联或已恢复。按同一批准重核风险，不能沿用预览结论。
+		_, previous, e := q.scan(ctx, d, c)
+		if e != nil {
+			return nil, e
+		}
+		if e = previous.check(g.Retry); e != nil {
+			return nil, e
+		}
 		// 登记后仍可换钥或改设置。与撤销共用锁，重读版本并只在最后一次核对通过时移交认证头。
 		current, err := resolveDeepSeek(d, c.Step != policy.Ask, r.Target)
 		if err != nil || current != r {

@@ -52,7 +52,7 @@ func WordObjectRef(resultKey, record string) (WordBatch, error) {
 	return WordBatch{Key: k, record: record, result: wordResult{Key: k, Step: objectStep, Mode: "offline"}}, nil
 }
 
-// PublishedObject 仅供核实是否可以撤下同一批暂存。未曾批准保存、快照不全或
+// PublishedObject 仅供清理暂存和查重时核实同一批结果是否正式发布。未曾批准保存、快照不全或
 // 摘要不符时一律保留现场，不能把同名入口当作发布回执，也不能据此回填正文。
 func (b WordBatch) PublishedObject(d *local.Data, status policy.Status) bool {
 	if _, known := status.ResultStore("offline", b.record); !known || b.result.Step != objectStep || b.Key != b.result.Key {

@@ -27,7 +27,7 @@ type OfflinePermit struct {
 	Scope string
 	// Recipient 固定选项和本次设置修订。
 	Recipient string
-	// Retry 是本批用户另外核对过的旧失败依据，空值只允许没有旧失败的任务。
+	// Retry 绑定本批已另行确认的失败或结果无法取回的证据。空值不能用于重试。
 	Retry   string
 	expires int64
 	current func() bool

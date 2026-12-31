@@ -138,8 +138,12 @@ func (a *App) checkPublication(ref model.ResponseRef, s policy.Status) (int64, e
 		if e != nil || r.Job.Approval != ref.Approval || r.Result != ref.Result || r.Recipient.Mode != "isolated" {
 			return 0, ErrStorage
 		}
-		if keep, e := a.keepWordStage(r, out, s, false); e != nil || !keep {
+		stage, e := a.reviewWordStage(r, out, s, false)
+		if e != nil || stage == wordStageDone {
 			return 0, e
+		}
+		if stage == wordStageUnverified {
+			return 0, ErrStorage
 		}
 	}
 	return s.ResponseDeadline(ref.Approval, ref.Job), nil

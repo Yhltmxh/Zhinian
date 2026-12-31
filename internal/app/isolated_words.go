@@ -11,6 +11,18 @@ import (
 	"github.com/Yhltmxh/Zhinian/internal/policy"
 )
 
+// 只供模型入口在提交锁内查重。由原任务和结果所有者共同确认发布，不读取候选。
+func (a *App) wordPublication(s policy.Status) func(model.ResponseRef) bool {
+	return func(ref model.ResponseRef) bool {
+		r, err := a.readModel(ref.Job)
+		if err != nil || r.Recipient.Mode != "isolated" || r.Job.Approval != ref.Approval || r.Result != ref.Result {
+			return false
+		}
+		b, err := distill.WordObjectRef(r.Result, r.WordRecord)
+		return err == nil && b.PublishedObject(a.data, s)
+	}
+}
+
 // 先核对原尝试和选材。结果已保存时只认正式结果，未另批阅读时只返回申请许可所需的编号。
 // 没有正式结果才可使用仍在期限内的暂存，必须重建原清单，不得换成演示样本或当前设置。
 func (a *App) isolatedWords(ctx context.Context, in modelInput, r modelRecord) (distill.WordBatch, error) {
@@ -185,35 +197,51 @@ func (a *App) checkWordStage(ctx context.Context, want modelRecord, sourceLost b
 	if err != nil {
 		return false, permissionError(err)
 	}
-	return a.keepWordStage(r, out, s, sourceLost)
+	stage, err := a.reviewWordStage(r, out, s, sourceLost)
+	return stage == wordStageKept, err
 }
 
-// 计时清理与原任务续办共用发布和失权判定。持任务锁，仅在仍需保留时返回 true。
+type wordStageState uint8
+
+const (
+	wordStageDone wordStageState = iota
+	wordStageKept
+	// 两代暂存均已撤下，正式结果还需独立复查。由清理循环提示，不阻塞其他任务。
+	wordStageUnverified
+)
+
+// 计时清理与原任务续办共用发布和失权判定，调用方持任务锁。
 // 完整回答刚落盘而业务尚未核对时没有结果编号，不替执行者写进度。
-func (a *App) keepWordStage(r modelRecord, out model.Outcome, s policy.Status, sourceLost bool) (bool, error) {
+func (a *App) reviewWordStage(r modelRecord, out model.Outcome, s policy.Status, sourceLost bool) (wordStageState, error) {
 	reason := wordDiscardReason(r, out, s, sourceLost)
 	if _, known := s.ResultStore("offline", r.WordRecord); r.WordRecord != "" && known {
 		ref, err := distill.WordObjectRef(r.Result, r.WordRecord)
 		if err != nil {
-			return false, ErrStorage
+			return wordStageDone, ErrStorage
 		}
 		// 保存决定先于发布。无法核实正式结果时仍执行原期限和撤权，
 		// 只撤下暂存，不推断保存失败，原结果恢复后仍可按权核对。
-		if reason != "" || ref.PublishedObject(a.data, s) {
-			return false, modelError(model.ClearResponse(a.data, r.Job.ID, r.Job.Approval, out))
+		if ref.PublishedObject(a.data, s) {
+			return wordStageDone, modelError(model.ClearResponse(a.data, r.Job.ID, r.Job.Approval, out))
+		}
+		if out.NeedsCheck {
+			return wordStageUnverified, nil
+		}
+		if reason != "" {
+			return wordStageUnverified, modelError(model.WithdrawUnverified(a.data, r.Job.ID, r.Job.Approval, out))
 		}
 	}
 	if reason == "" {
-		return true, nil
+		return wordStageKept, nil
 	}
 	err := model.DiscardWords(a.data, r.Job.ID, r.Job.Approval, r.Result, reason)
 	if err != nil {
-		return false, modelError(err)
+		return wordStageDone, modelError(err)
 	}
 	if r.Job.State == "waiting_review" {
 		_, err = a.saveModel(r, "invalid")
 	}
-	return false, err
+	return wordStageDone, err
 }
 
 // 无关权限变动可打断扫描。后台须重新取得原件，不能把中断推断为用户拒存或来源丢失。

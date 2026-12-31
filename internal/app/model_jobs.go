@@ -23,7 +23,7 @@ type ModelSubmission struct {
 	Stage bool `json:"stage,omitzero"`
 	// Reuse 非空时只核对并复用指定的完整回执，绝不签收新任务。与 Dispatch 互斥。
 	Reuse string `json:"reuse,omitzero"`
-	// Retry 仅在知悉重复调用风险后回传本批失败依据。
+	// Retry 原样回传预览的风险依据。新派发前须另行确认，复用只核对原任务。
 	Retry string `json:"retry,omitzero"`
 }
 
@@ -328,7 +328,12 @@ func (a *App) SubmitModel(ctx context.Context, c ModelSubmission) (ModelJob, err
 			case "queued", "running":
 				job = r.Job
 				return a.recordReuse(id, cmd, job)
-			case "waiting_review", "unknown", "restricted":
+			case "waiting_review":
+				// 同键仍可复用时已在上面返回。仅在确认无法取回的原回执后另批新任务。
+				if a.trial == nil || v.Retry == "" {
+					return ErrConflict
+				}
+			case "unknown", "restricted":
 				return ErrConflict
 			}
 		}

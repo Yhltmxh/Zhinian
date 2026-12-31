@@ -185,6 +185,7 @@ func (a *App) handoffModel(ctx context.Context, r modelRecord) (model.Wait, erro
 			return err
 		}
 		q := in.request(r.Recipient)
+		q.Published = a.wordPublication(in.status)
 		result, err := q.ResultKey()
 		if err != nil || result != r.Result {
 			return ErrConflict

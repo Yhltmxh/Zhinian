@@ -401,10 +401,10 @@ export async function preview(
 export interface Choices {
   /** 已核对原清单并同意派发一次。 */ send: boolean;
   /** 只允许本批在本机短期暂存。 */ stage: boolean;
-  /** 已核对同一证据的失败经历。 */ retry: boolean;
+  /** 已核对本次失败或无法取回原结果的证据。 */ retry: boolean;
 }
 
-/** 复用只查原任务。新派发和暂存分别确认，历史失败还须用户承认重复调用风险。 */
+/** 复用只查原任务。新派发和暂存分别确认，已有失败或原结果无法取回时还须确认重复调用风险。 */
 export function wordDispatch(
   view: Awaited<ReturnType<typeof preview>>,
   choice: Choices,
