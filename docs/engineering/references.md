@@ -21,6 +21,17 @@
 | [代码引用与验证流程](https://github.com/mozilla-firefox/firefox/blob/4f8f30701bae255263db10dd41e299b5e62f8b20/AGENTS.md#L63-L80)优先用符号名，按变更选验证，并提醒调度成功时可能根本没执行构建 | **直接采用**　DEV-03、QA-01 要求查到符号和实际结果。**调整采用**　避免重复执行慢检查，按 SEC-03 只留必要的脱敏证据，代价是定位问题时可能需要用合成样本重现 |
 | [注释取向](https://github.com/mozilla-firefox/firefox/blob/4f8f30701bae255263db10dd41e299b5e62f8b20/AGENTS.md#L1-L4)尽量减少新增注释，保留与改动无关的已有注释 | **不采用**　极少注释的默认做法。个人维护时尤其需要知道哪些操作会写盘、收费或使旧确认失效。[注释标准](COMMENT-STANDARD.md)要求逐项核实这些说明，代价是行为改变时要一并维护 |
 
+## DeepSeek 开放平台
+
+2027 年 1 月 1 日核对公开资料，供[AI 第三阶段](../roadmap.md#第三阶段怎样接入-deepseek)设计使用。尚未实连。接口与条款可能变化，3C 前须按所用账号、地区和当时有效版本复核。下节的 Harness 是开发工具参考。
+
+| 官方依据 | 知年的取舍与代价 |
+|---|---|
+| [首次调用](https://api-docs.deepseek.com/zh-cn/)列出官方端点和可选模型。[思考模式](https://api-docs.deepseek.com/zh-cn/guides/thinking_mode/)默认开启 | **调整采用**　按[设置方案](../ai-agent-design.md#首次配置-deepseek)显式选模型和关闭思考。只交付完整文本，简化恢复，代价是用户需等待回答完成。模型名称可能沿用而服务版本已变，记录实测日期和可核实的模型信息 |
+| [Chat Completions](https://api-docs.deepseek.com/zh-cn/api/create-chat-completion/)定义完成标识、结束原因、元数据及用量。[JSON Output](https://api-docs.deepseek.com/zh-cn/guides/json_mode/)要求指明 JSON 并给出样例，正常结束也可能只有空格 | **调整采用**　按[请求和回执](../architecture.md#deepseek-请求与回执)区分文本和两种结构化建议。补充服务专用样本，仍由业务模块核实原句、出处及修改值。空白不当空列表，不自动重发 |
+| [限速与隔离](https://api-docs.deepseek.com/zh-cn/quick_start/rate_limit/)说明排队时非流式连接可能持续收到空行。[错误码](https://api-docs.deepseek.com/zh-cn/quick_start/error_codes/)区分认证、余额、限流与服务故障 | **调整采用**　等待有上限并显示可停止的进度。只据可信回执判断送达，故障时可能须用户稍后核对。账户问题到平台处理，知年不查余额 |
+| [开放平台服务协议第 2.4 条](https://cdn.deepseek.com/policies/zh-CN/deepseek-open-platform-terms-of-service.html)要求妥善保管密钥。[中国大陆开放平台隐私政策第七节](https://cdn.deepseek.com/policies/zh-CN/deepseek-open-platform-privacy-policy.html)说明，除另有书面约定外，平台可能将加密处理、去标识化后的输入与输出用于模型训练、评估和改进 | **直接采用**　密钥留在本机后台，配置时说明平台的数据用途。首次实连只用获准的合成材料。不能承诺平台不留存或不训练，也不能用本机撤权代替平台处理 |
+
 ## DeepSeek Harness
 
 [deepseek-ai/deepseek-harness](https://github.com/deepseek-ai/deepseek-harness) · `master` · [a27af8b2726eccfcbdbffc1c79b5100248bb81bc](https://github.com/deepseek-ai/deepseek-harness/commit/a27af8b2726eccfcbdbffc1c79b5100248bb81bc) · 提交时间 2026-12-26 15:42:48 UTC
