@@ -123,9 +123,11 @@ export function Grants({ token, status, expire, refresh }: GrantsProps) {
                     <p tabIndex={-1} ref={panel}>
                       {g.source === "markdown"
                         ? "依赖此许可的扫描将停止，相关清单与原文会隐藏。磁盘文件和单独授权的归档阅读不受影响。"
-                        : g.source === "ime"
-                          ? imeImpact[g.action]
-                          : impact[g.action]}
+                        : g.source === "ime-note"
+                          ? "本项词条用途将失效。相关选材会隐藏，笔记原件和已保存的文件仍保留。"
+                          : g.source === "ime"
+                            ? imeImpact[g.action]
+                            : impact[g.action]}
                       未完成的备份可能因撤权而停止。
                       {g.action !== "export" &&
                         status.grants.some(

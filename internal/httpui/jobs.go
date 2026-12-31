@@ -14,6 +14,9 @@ import (
 func (s *Server) command(w http.ResponseWriter, r *http.Request, dst any) bool {
 	limit := int64(4096)
 	switch dst.(type) {
+	case *app.IMEMaterials:
+		// 标题和至多 64 个标签各带字段与用途编号。
+		limit = 16 << 10
 	case *app.SampleQuery:
 		// 各容纳 1000 条入选和临时排除的选择，以及当前圈选参数。
 		limit = 192 << 10
@@ -66,7 +69,7 @@ func (s *Server) command(w http.ResponseWriter, r *http.Request, dst any) bool {
 		}
 	}
 	switch dst.(type) {
-	case *app.IMEPrepare, *app.IMESave, *app.IMERead, *app.IMEExportQuery, *app.IMEExportCommand, *app.BackupCommand, *app.ReviewBackupCommand, *app.Decision, *app.ImportCommand, *app.ReadCommand, *app.RevokeCommand, *app.UploadCommand, *app.DirectoryCommand, *app.CategoryCommand, *app.RestrictCommand, *app.RemoveRuleCommand, *app.SampleQuery:
+	case *app.IMEFieldPermit, *app.IMEPrepare, *app.IMESave, *app.IMERead, *app.IMEExportQuery, *app.IMEExportCommand, *app.BackupCommand, *app.ReviewBackupCommand, *app.Decision, *app.ImportCommand, *app.ReadCommand, *app.RevokeCommand, *app.UploadCommand, *app.DirectoryCommand, *app.CategoryCommand, *app.RestrictCommand, *app.RemoveRuleCommand, *app.SampleQuery:
 		// 修订 0 也必须明确提交，不能把漏传当成同意首次授权。
 		if fields["expectedRevision"] == nil || fields["expectedIdentity"] == nil {
 			fail(w, 400, "invalid")

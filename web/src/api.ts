@@ -210,6 +210,16 @@ export async function request(
       throw new RequestError("刚刚申请过配对码，请等 5 秒再试。");
     if (res.status === 503 && path === "/api/ticket")
       throw new RequestError("无法显示新配对码，请检查知年启动窗口。");
+    const noteSelection =
+      /^\/api\/ime\/(notes|fields|allow-field|materials)$/u.test(path);
+    if (noteSelection) {
+      if (res.status === 403 || res.status === 410)
+        throw new Rejected("笔记阅读或词条用途已失效，请核对后重新列出笔记。");
+      if (res.status === 503)
+        throw new RequestError(
+          "暂时无法核实笔记，请检查主库和本机存储后重新列出笔记。",
+        );
+    }
     if (path === "/api/ime/prepare" || path === "/api/ime/preview") {
       if (res.status === 403 || res.status === 410)
         throw new Rejected(
@@ -293,6 +303,10 @@ export async function request(
       if (record(detail) && detail.error === "capacity")
         throw new Rejected(
           "本机授权记录已达容量上限，仍可查看和撤销原有许可。",
+        );
+      if (noteSelection)
+        throw new Rejected(
+          "笔记、位置或许可已变化，或其他检查仍在进行。请稍后重新列出笔记。",
         );
       if (
         path.startsWith("/api/ime/") &&

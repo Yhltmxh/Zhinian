@@ -131,7 +131,8 @@ function position(value: unknown): value is string {
   );
 }
 
-function path(value: unknown): value is string {
+/** 主库浏览和词表选材只显示库内相对 Markdown 名称。 */
+export function path(value: unknown): value is string {
   return position(value) && /\.md$/iu.test(value);
 }
 

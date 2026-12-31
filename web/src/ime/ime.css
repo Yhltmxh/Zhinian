@@ -311,3 +311,55 @@
 .ime-export .primary {
   margin-top: 12px;
 }
+
+.ime-note h2 {
+  margin: 0 0 4px;
+}
+.ime-note .ime-note-source {
+  margin: 18px 0;
+  align-items: end;
+}
+.ime-note-source label {
+  flex: 1;
+  min-width: min(16rem, 100%);
+}
+.ime-note-source select {
+  width: 100%;
+  display: block;
+  margin-top: 6px;
+}
+.ime-note .ime-choice {
+  flex-wrap: wrap;
+}
+.ime-note .ime-choice input {
+  flex-shrink: 0;
+}
+.ime-note bdi {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.ime-note fieldset {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 4px 16px 16px;
+}
+.ime-note fieldset p {
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+.ime-materials {
+  padding: 16px;
+  margin-top: 14px;
+  background: var(--soft);
+  border-radius: 12px;
+}
+.ime-materials h3,
+.ime-materials p {
+  margin: 0;
+}
+.ime-materials p {
+  margin-top: 10px;
+}
+.ime-materials small {
+  margin-right: 10px;
+}

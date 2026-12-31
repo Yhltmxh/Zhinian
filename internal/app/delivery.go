@@ -12,6 +12,9 @@ import (
 // 调用方必须丢弃整份结果。核对词表发现成品外改时给原任务补记暂停。
 // 成功即视为传输已接管，不持锁等待连接。
 func (a *App) ConfirmDelivery(ctx context.Context, result any) error {
+	if v, ok := result.(IMEFields); ok {
+		return a.deliverFields(ctx, v)
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.stopped {
@@ -24,6 +27,15 @@ func (a *App) ConfirmDelivery(ctx context.Context, result any) error {
 	// 长期读权只随策略身份或修订变化。临时清单还有到期、签收等独立失效条件。
 	var before policy.Head
 	switch v := result.(type) {
+	case IMENotes:
+		if v.Head != v.head {
+			return ErrDenied
+		}
+		d, _ := a.location("vault", v.Head.Identity)
+		if d.ID == "" || d.ID != v.root {
+			return ErrDirectory
+		}
+		before = v.Head
 	case IMEExportPreview:
 		plan, err := a.imePlan(ctx, v.Query)
 		if err != nil {

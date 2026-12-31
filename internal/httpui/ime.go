@@ -30,6 +30,34 @@ func (s *Server) ime(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch r.URL.Path {
+	case "/api/ime/notes":
+		var q app.IMENoteList
+		if !s.command(w, r, &q) {
+			return
+		}
+		v, err := s.App.ListIMENotes(ctx, q)
+		s.sendReading(w, r, v, err)
+	case "/api/ime/fields":
+		var q app.IMENote
+		if !s.command(w, r, &q) {
+			return
+		}
+		v, err := s.App.IMENoteFields(ctx, q)
+		s.sendReading(w, r, v, err)
+	case "/api/ime/allow-field":
+		var c app.IMEFieldPermit
+		if !s.command(w, r, &c) {
+			return
+		}
+		receipt, err := s.App.AllowIMEField(ctx, c)
+		businessReply(w, 200, receipt, err)
+	case "/api/ime/materials":
+		var q app.IMEMaterials
+		if !s.command(w, r, &q) {
+			return
+		}
+		v, err := s.App.PreviewIMENote(ctx, q)
+		s.sendReading(w, r, v, err)
 	case "/api/ime/exports/list":
 		// 核查成品可能为原任务补记暂停，须像提交一样验证同源和严格空命令。
 		if !s.command(w, r, &struct{}{}) {

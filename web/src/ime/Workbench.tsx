@@ -6,6 +6,7 @@ import { usePermissions } from "../usePermissions.ts";
 import type { Permissions } from "../permissions.ts";
 import { Comparison } from "./Comparison.tsx";
 import { ExportPane } from "./ExportPane.tsx";
+import { NotePicker } from "./NotePicker.tsx";
 import { Editor } from "./Editor.tsx";
 import { Tables } from "./Tables.tsx";
 import {
@@ -272,7 +273,7 @@ export function Workbench({ token, expire, onDirty }: Props) {
           {dirty && <span className="tag">未保存 · 仅本页</span>}
         </div>
         <p>
-          手填个人词和快捷短语，核对雾凇全拼。知年不读取输入记录和输入法目录。
+          管理个人词和快捷短语，核对雾凇全拼。知年不读取输入记录和输入法目录。
         </p>
       </header>
       {notice && (
@@ -282,6 +283,9 @@ export function Workbench({ token, expire, onDirty }: Props) {
       )}
       {(permissions.error || error) && (
         <p role="alert">{permissions.error || error}</p>
+      )}
+      {!exporting && !view && (
+        <NotePicker token={token} access={permissions} expire={expire} />
       )}
       {exporting && (
         <ExportPane
