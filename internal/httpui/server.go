@@ -286,6 +286,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.ime(w, r)
 		return
 	}
+	if r.URL.Path == "/api/settings/models" {
+		s.models(w, r)
+		return
+	}
 	if r.URL.Path == "/api/settings/reminders" {
 		s.reminders(w, r)
 		return

@@ -80,6 +80,14 @@ func (s *Server) command(w http.ResponseWriter, r *http.Request, dst any) bool {
 		required = []string{"revision", "from", "to"}
 	case *app.IMERef:
 		required = []string{"version", "read"}
+	case *app.ModelChange:
+		// 漏传词典配置不能被当成主动改用全局接收方。只有显式 null 表示沿用。
+		var profiles map[string]jsontext.Value
+		if json.Unmarshal(fields["profiles"], &profiles) != nil || profiles["dictionary"] == nil {
+			fail(w, 400, "invalid")
+			return false
+		}
+		required = []string{"requestKey", "expectedRevision", "profiles"}
 	case *app.ReminderCommand:
 		// 关闭提醒与首次修改也要明确给出 false 和 0。
 		required = []string{"requestKey", "expectedRevision", "enabled"}
