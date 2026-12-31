@@ -272,6 +272,7 @@ export async function preview(
           "retry",
         ].includes(k),
     ) ||
+    (mode === "isolated" && value.offline !== true) ||
     ("offline" in value &&
       (!((demo && !mode) || mode === "isolated") || value.offline !== true)) ||
     (("existing" in value || "pending" in value || "retry" in value) &&
@@ -394,4 +395,26 @@ export async function preview(
     },
     fields: data,
   };
+}
+
+/** 本次签收的三个决定独立记录在当前表单。 */
+export interface Choices {
+  /** 已核对原清单并同意派发一次。 */ send: boolean;
+  /** 只允许本批在本机短期暂存。 */ stage: boolean;
+  /** 已核对同一证据的失败经历。 */ retry: boolean;
+}
+
+/** 复用只查原任务。新派发和暂存分别确认，历史失败还须用户承认重复调用风险。 */
+export function wordDispatch(
+  view: Awaited<ReturnType<typeof preview>>,
+  choice: Choices,
+) {
+  if (!view.offline) return null;
+  const previous = view.retry ? { retry: view.retry } : {};
+  if (view.existing)
+    return { dispatch: false, reuse: view.existing, ...previous };
+  if (view.pending || !choice.send || (view.retry && !choice.retry))
+    return null;
+  if (view.simulation) return { dispatch: true, ...previous };
+  return choice.stage ? { dispatch: true, stage: true, ...previous } : null;
 }

@@ -133,7 +133,31 @@ function resultAccess(
     (!read && revision !== 0)
   )
     return invalid();
-  return { saved, interrupted, read, store, revision };
+  const until = v.stagedUntil;
+  if (
+    "stagedUntil" in v &&
+    (mode !== "offline" ||
+      saved ||
+      !count(until) ||
+      !until ||
+      until * 1000 <= Date.now() ||
+      !status.grants.some(
+        (g) =>
+          g.source === "model-response" &&
+          g.collection === "dictionary.suggest" &&
+          g.action === "store" &&
+          g.expires === until,
+      ))
+  )
+    return invalid();
+  return {
+    saved,
+    interrupted,
+    read,
+    store,
+    revision,
+    stagedUntil: count(until) ? until : 0,
+  };
 }
 
 // 临时凭据只供原候选带入草稿。页面不解签，后台仍须按凭据核对原件与决定。
@@ -316,7 +340,10 @@ export function candidates(
   const access = resultAccess(value, mode, status);
   const total = value.items.length,
     compared = value.compared;
-  const hidden = access.interrupted || (access.saved && !access.read);
+  const hidden =
+    !!access.stagedUntil ||
+    access.interrupted ||
+    (access.saved && !access.read);
   if (
     hidden
       ? total !== 0

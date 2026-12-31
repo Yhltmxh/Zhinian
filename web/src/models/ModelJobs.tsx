@@ -104,7 +104,7 @@ export function ModelJobs({ token, expire, editor }: Props) {
     status &&
     editor?.list &&
     !outdated &&
-    (!opened || current?.state === "waiting_review")
+    (!opened || (current?.state === "waiting_review" && !current.cancelled))
   );
   // 进度、阅读或对照清单中断时，连同首次接手、手工复核等在途操作一起失效。
   // 旧回执不能跨过中断解除遮挡，重新核实原件后才使用新的观察起点。
@@ -183,7 +183,10 @@ export function ModelJobs({ token, expire, editor }: Props) {
         return value;
       },
       () => {
-        setNotice("已请求取消。若已接管，仍会按原尝试核对送达与用量。");
+        if (job.state === "waiting_review") {
+          setOpened(null);
+          setNotice("已拒绝保存，后台将清除暂存回答。原请求的用量仍可核对。");
+        } else setNotice("已请求取消。若已接管，仍会按原尝试核对送达与用量。");
         refresh();
       },
       (err) => {
@@ -234,7 +237,10 @@ export function ModelJobs({ token, expire, editor }: Props) {
           <article key={j.id}>
             <div className="row spread">
               <h3>
-                #{j.id.slice(-8)} · {progress[j.state]}
+                #{j.id.slice(-8)} ·{" "}
+                {j.state === "invalid" && entry?.reason
+                  ? "未保存本批建议"
+                  : progress[j.state]}
               </h3>
               <small>
                 修订 {j.revision} ·{" "}
@@ -263,6 +269,7 @@ export function ModelJobs({ token, expire, editor }: Props) {
                 </button>
               )}
               {j.state === "waiting_review" &&
+                !j.cancelled &&
                 (editor ? (
                   <button
                     type="button"
@@ -305,6 +312,10 @@ export function ModelJobs({ token, expire, editor }: Props) {
             access={{ ...editor.access, watch }}
             token={token}
             expire={expire}
+            decline={
+              current && !current.cancelled ? () => cancel(current) : undefined
+            }
+            declining={action.pending}
             visible={granted && available}
             recheck={editor.access.refresh}
           />

@@ -25,10 +25,20 @@ function ResultActions({
 }: Controls & {
   /** 一次只请求一个用途。 */ allow: (purpose: "store" | "read") => void;
 }) {
-  const { interrupted, saved, store, read, items } = review;
-  if (!saved && !interrupted && !items.length) return <p>本次没有建议。</p>;
+  const { interrupted, saved, store, read, items, stagedUntil } = review;
+  if (!stagedUntil && !interrupted && (!saved || read) && !items.length)
+    return <p>本次没有建议。</p>;
   return (
     <div className="ime-review-access">
+      {!!stagedUntil && (
+        <p>
+          原回答只暂存至{" "}
+          {new Date(stagedUntil * 1000).toLocaleString("zh-CN", {
+            hour12: false,
+          })}
+          。正式保存并允许读取后才能查看建议。拒存、到期、撤销暂存或选材失效后清除暂存文本。
+        </p>
+      )}
       {!saved || !store ? (
         <>
           <p>
@@ -66,7 +76,7 @@ function ResultActions({
           <p>
             加入后仍可撤回。核对两表并保存新版才会采用。
             {review.mode !== "local"
-              ? "本批每项和副本都要保留两个字段的许可。"
+              ? "本批每项和副本都要保留全部所选字段的许可。"
               : "本地挑词和副本都要保留所选字段的许可。"}
           </p>
           {!draft && review.compared && (

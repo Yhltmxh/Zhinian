@@ -315,6 +315,71 @@ test("只承认 DeepSeek 独立对象模板，普通预览不能暗含已批准�
       },
     });
   assert.equal((await read({})).recipient.mode, "local");
+  const target = { ...v.recipient, mode: "isolated", target: "1".repeat(64) };
+  const check = (change) =>
+    preview(
+      { ...v, recipient: target, offline: true, ...change },
+      head,
+      items,
+      settings,
+      [],
+      false,
+      {
+        mode: "isolated",
+        keys: {
+          revision: 1,
+          global: { state: "memory", version: target.keyVersion },
+          dictionary: { state: "missing", version: "" },
+        },
+      },
+    );
+  assert.equal((await check({})).offline, true);
+  for (const patch of [
+    { offline: false },
+    { simulation: true },
+    { approved: "G" + "2".repeat(64) },
+    { recipient: { ...target, target: "" } },
+  ])
+    await assert.rejects(check(patch));
+  const noMode = { ...v, recipient: target };
+  await assert.rejects(
+    preview(noMode, head, items, settings, [], false, {
+      mode: "isolated",
+      keys: {
+        revision: 1,
+        global: { state: "memory", version: target.keyVersion },
+        dictionary: { state: "missing", version: "" },
+      },
+    }),
+  );
+  // 同一结果可复用时，其他交叠证据的失败与未决只限制新派发。
+  const { wordDispatch } = await import("../src/models/options.ts");
+  const choice = { send: true, stage: true, retry: false };
+  const ready = await check({});
+  assert.deepEqual(wordDispatch(ready, choice), {
+    dispatch: true,
+    stage: true,
+  });
+  for (const change of [{ send: false }, { stage: false }])
+    assert.equal(wordDispatch(ready, { ...choice, ...change }), null);
+  assert.equal(wordDispatch(await read({}), choice), null);
+  assert.equal(wordDispatch(await check({ pending: true }), choice), null);
+  const retry = "e".repeat(64),
+    existing = "b".repeat(64);
+  assert.equal(wordDispatch(await check({ retry }), choice), null);
+  assert.deepEqual(
+    wordDispatch(await check({ retry }), { ...choice, retry: true }),
+    { dispatch: true, stage: true, retry },
+  );
+  assert.deepEqual(
+    wordDispatch(await check({ retry, existing, pending: true }), {
+      send: false,
+      stage: false,
+      retry: false,
+    }),
+    { dispatch: false, reuse: existing, retry },
+  );
+
   for (const patch of [
     { simulation: true },
     { offline: true },

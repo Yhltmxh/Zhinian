@@ -135,7 +135,9 @@ function Request({
             <dd>
               <bdi>{selected.profile.account}</bdi>
             </dd>
-            <dt>端点</dt>
+            <dt>
+              {!view.simulation && view.offline ? "协议参照端点" : "端点"}
+            </dt>
             <dd>
               <bdi>{selected.profile.endpoint}</bdi>
             </dd>
@@ -169,7 +171,7 @@ function Request({
               : "非流式，只收一个 JSON 对象，关闭思考与工具。"}
             预览不连接服务，不记录 Token 用量。
           </p>
-          {!view.simulation ? (
+          {!view.simulation && !view.offline ? (
             <button type="button" onClick={() => setView(null)}>
               关闭预览
             </button>

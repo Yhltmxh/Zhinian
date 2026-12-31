@@ -34,15 +34,17 @@ export async function resumeReview(
   verify();
   const raw = await request("/api/ime/materials", token, selection, signal);
   verify();
-  if (!record(raw) || raw.simulation !== true) return invalid();
+  if (!record(raw)) return invalid();
   const items = noteFields(raw, selection, checked).map((f) => {
     if (!("id" in f) || !f.grant) return invalid();
     return { ...f, grant: f.grant };
   });
   const query = { selection, against, mode: "offline" as const, task };
   const review = candidates(batch, query, items, checked);
+  const simulation = raw.simulation === true;
+  if (!review.saved && simulation === !!review.stagedUntil) return invalid();
   return {
-    selection: { selection, items, checked, simulation: true },
+    selection: { selection, items, checked, simulation },
     initial: { query, review, current },
   };
 }

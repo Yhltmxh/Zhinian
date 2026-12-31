@@ -5,7 +5,8 @@ import { Rejected, request } from "../api.ts";
 import type { Materials } from "../ime/notes.ts";
 import { decision, receipt } from "../permissions.ts";
 import { modelJob } from "./jobs.ts";
-import type { preview } from "./options.ts";
+import { wordDispatch, type preview, type Choices } from "./options.ts";
+import { TrialConsent } from "./TrialConsent.tsx";
 
 /** 每次打开预览独立确认，切换预览时父组件卸载此表单。 */
 interface Props {
@@ -56,14 +57,13 @@ export function Approval({
       selection,
       scope: view.scope,
       ticket: view.ticket,
-      simulation: true,
+      simulation: view.simulation,
     };
   }
-  const ready =
-    !!view.existing ||
-    (!view.pending && sendOnce && (!view.retry || allowRetry));
-  function submit() {
-    if (!view.offline || !ready) return;
+  const choice = { send: sendOnce, stage: false, retry: allowRetry };
+  function submit(selected: Choices) {
+    const delivery = wordDispatch(view, selected);
+    if (!delivery) return;
     const cmd = command();
     if (!cmd) return;
     const { existing } = view;
@@ -76,10 +76,7 @@ export function Approval({
             token,
             {
               ...cmd,
-              ...(existing
-                ? { dispatch: false, reuse: existing }
-                : { dispatch: true }),
-              ...(view.retry ? { retry: view.retry } : {}),
+              ...delivery,
             },
             AbortSignal.any([signal, AbortSignal.timeout(8000)]),
           ),
@@ -105,7 +102,7 @@ export function Approval({
     );
   }
   function approve() {
-    if (!agreed || view.approved) return;
+    if (!view.simulation || !agreed || view.approved) return;
     const cmd = command();
     if (!cmd) return;
     action.submit(
@@ -145,11 +142,11 @@ export function Approval({
             hour12: false,
           })}
         </time>{" "}
-        或后台退出时结束。模拟批准不能派发。
+        或后台退出时结束。{view.simulation && "模拟批准不能派发。"}
       </p>
       {view.offline && (
         <div className="model-dispatch">
-          <h4>离线词条任务 · 固定回答</h4>
+          <h4>离线词条任务 · {view.simulation ? "固定回答" : "本机接收端"}</h4>
           {view.existing ? (
             <p>
               本批已有回答 #{view.existing.slice(-8)}
@@ -157,6 +154,18 @@ export function Approval({
             </p>
           ) : view.pending ? (
             <p>相关任务的送达情况尚未核清。已暂停新派发，请核对原任务。</p>
+          ) : !view.simulation ? (
+            <>
+              <p>批准会停止尚未发布的词表导出。采用和导出仍须单独确认。</p>
+              <TrialConsent
+                key={view.ticket.seal}
+                purpose="dictionary.suggest"
+                expires={view.ticket.expires}
+                retry={!!view.retry}
+                disabled={action.pending}
+                submit={submit}
+              />
+            </>
           ) : (
             <>
               <p>
@@ -185,51 +194,57 @@ export function Approval({
               </label>
             </>
           )}
-          {(view.existing || !view.pending) && (
+          {(view.existing || (view.simulation && !view.pending)) && (
             <button
               type="button"
               className="primary"
-              disabled={action.pending || !ready}
-              onClick={submit}
+              disabled={action.pending || !wordDispatch(view, choice)}
+              onClick={() => submit(choice)}
             >
               {view.existing ? "核对并复用原任务" : "批准并提交离线任务"}
             </button>
           )}
         </div>
       )}
-      {view.offline && <h4>仅演示批准 · 不创建任务</h4>}
-      {view.approved && (ended || !cutoff) ? (
-        <p>原模拟批准已结束，重新预览后可再次演示。</p>
-      ) : view.approved ? (
-        <p>
-          本批已有模拟批准 #{view.approved.slice(-8)}。原批准截止于{" "}
-          <time dateTime={new Date(cutoff * 1000).toISOString()}>
-            {new Date(cutoff * 1000).toLocaleString("zh-CN", { hour12: false })}
-          </time>{" "}
-          或后台退出时。
-          <a href="#settings">到设置撤销</a>
-        </p>
-      ) : (
+      {view.simulation && (
         <>
-          {view.recorded && (
-            <p>上次模拟批准已结束，历史回执 #{view.recorded.slice(-8)}。</p>
+          {view.offline && <h4>仅演示批准 · 不创建任务</h4>}
+          {view.approved && (ended || !cutoff) ? (
+            <p>原模拟批准已结束，重新预览后可再次演示。</p>
+          ) : view.approved ? (
+            <p>
+              本批已有模拟批准 #{view.approved.slice(-8)}。原批准截止于{" "}
+              <time dateTime={new Date(cutoff * 1000).toISOString()}>
+                {new Date(cutoff * 1000).toLocaleString("zh-CN", {
+                  hour12: false,
+                })}
+              </time>{" "}
+              或后台退出时。
+              <a href="#settings">到设置撤销</a>
+            </p>
+          ) : (
+            <>
+              {view.recorded && (
+                <p>上次模拟批准已结束，历史回执 #{view.recorded.slice(-8)}。</p>
+              )}
+              <p>
+                批准会停止尚未发布的词表导出。若正在备份，请等备份结束后重新预览。
+              </p>
+              <label className="ime-choice">
+                <input
+                  type="checkbox"
+                  checked={agreed}
+                  disabled={action.pending}
+                  onChange={(e) => setAgreed(e.currentTarget.checked)}
+                />
+                我已核对本批文字、用途、接收方、模型和输出上限
+              </label>
+            </>
           )}
-          <p>
-            批准会停止尚未发布的词表导出。若正在备份，请等备份结束后重新预览。
-          </p>
-          <label className="ime-choice">
-            <input
-              type="checkbox"
-              checked={agreed}
-              disabled={action.pending}
-              onChange={(e) => setAgreed(e.currentTarget.checked)}
-            />
-            我已核对本批文字、用途、接收方、模型和输出上限
-          </label>
         </>
       )}
       <div className="row">
-        {!view.approved && (
+        {view.simulation && !view.approved && (
           <button
             type="button"
             className={view.offline ? undefined : "primary"}

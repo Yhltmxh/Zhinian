@@ -137,20 +137,28 @@ const statuses = [
   "unknown",
 ];
 
-/** 平台错误只映射到本机固定提示，不展示原始错误。 */
+/** 服务拒绝和本机清理只映射到固定提示，不展示原始错误。 */
 export const refusal = {
+  declined: "本批未保存，已清除暂存回答。仍可核对原请求与用量。",
+  stage: "暂存许可已到期或撤销，本批未保存，已清除暂存回答。",
+  source: "笔记原件或选材许可已变化，本批未保存，已清除暂存回答。",
   auth: "合成凭据未获接受。请核对账号和凭据，重新预览后另行决定。",
   balance: "模拟余额不足。实际余额请到原平台核对，知年不查询余额。",
   rate: "模拟服务限流。已暂停同一服务的请求，不会自动重试或改用其他模型。",
 };
 
-function taskUsage(v: unknown) {
+function taskUsage(v: unknown, words: boolean) {
   if (
     !record(v) ||
     Object.keys(v).length !==
       6 + Number("reason" in v) + Number("requestNumber" in v) ||
     ("reason" in v &&
       !(
+        (words &&
+          v.state === "invalid" &&
+          (v.reason === "declined" ||
+            v.reason === "stage" ||
+            v.reason === "source")) ||
         (v.state === "rejected" &&
           (v.reason === "auth" || v.reason === "balance")) ||
         (v.state === "limited" && v.reason === "rate")
@@ -178,7 +186,12 @@ function taskUsage(v: unknown) {
   return {
     ...g,
     reason:
-      v.reason === "auth" || v.reason === "balance" || v.reason === "rate"
+      v.reason === "auth" ||
+      v.reason === "balance" ||
+      v.reason === "rate" ||
+      v.reason === "declined" ||
+      v.reason === "stage" ||
+      v.reason === "source"
         ? v.reason
         : undefined,
     requestNumber:
@@ -267,7 +280,7 @@ export function modelJobs(value: unknown) {
     simulation,
     gap,
     jobs,
-    usage: verifyUsage(usage, jobs, simulation, gap, matches),
+    usage: verifyUsage(usage, jobs, simulation, gap, matches, "words"),
     head: { identity: value.head.identity, revision: value.head.revision },
   };
 }
@@ -284,6 +297,7 @@ export function verifyUsage<
   simulation: boolean,
   gap: boolean,
   consistent: (job: T, state: string | undefined) => boolean,
+  purpose: "words" | "chat" = "chat",
 ) {
   if (
     !record(usage) ||
@@ -294,7 +308,7 @@ export function verifyUsage<
   )
     return invalid();
   const all = totals(usage.all),
-    tasks = usage.tasks.map(taskUsage),
+    tasks = usage.tasks.map((v: unknown) => taskUsage(v, purpose === "words")),
     models = usage.models.map((raw: unknown) => {
       if (!record(raw) || Object.keys(raw).length !== 2) return invalid();
       return grouped(raw);
@@ -344,7 +358,8 @@ export function selectionFor(
     !digest(note) ||
     !grantID(read) ||
     !Array.isArray(fields) ||
-    fields.length !== 2
+    fields.length === 0 ||
+    fields.length > 65
   )
     return invalid();
   const selection = {
@@ -357,7 +372,8 @@ export function selectionFor(
   };
   if (
     !allowed(selection, status) ||
-    new Set(selection.fields.map((f) => f.id)).size !== 2
+    new Set(selection.fields.map((f) => f.id)).size !== fields.length ||
+    new Set(selection.fields.map((f) => f.grant)).size !== fields.length
   )
     return invalid();
   return selection;
