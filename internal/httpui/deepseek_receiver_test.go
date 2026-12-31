@@ -1,0 +1,165 @@
+package httpui
+
+import (
+	"crypto/sha256"
+	"encoding/json/v2"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/Yhltmxh/Zhinian/internal/app"
+	"github.com/Yhltmxh/Zhinian/internal/local"
+	"github.com/Yhltmxh/Zhinian/internal/model"
+)
+
+// 工作台样本独立于模板中的示例。一次后台只应接管这一条，不靠读取原任务拼出期望值。
+type localAnswer struct {
+	number, input, output int
+	system                string
+	turns                 []string
+	answer                string
+}
+
+const (
+	walk          = "本次活动 A 是步行，B 是骑车。请只回复收到"
+	askB          = "刚才的 B 是什么？"
+	receivedWalk  = "收到"
+	ride          = "B 是骑车，A 是步行。"
+	codeRequest   = "麻烦把刚查到的那条短码换成 pgdb"
+	otherCode     = "刚那条的简码我想换一个，就用 pgdb 吧"
+	codeAnswer    = `{"action":"code","value":"pgdb"}`
+	noteSelection = `[{"ref":"s1","field":"title","text":"重庆银行接口联调"},{"ref":"s2","field":"tag","text":"PostgreSQL"}]`
+	noteAnswer    = `{"candidates":[{"ref":"s1","kind":"word","text":"重庆银行","code":"zhong qing yin xing"},{"ref":"s2","kind":"phrase","text":"PostgreSQL","code":"znpg"}]}`
+	goQuestion    = "合成路线里，甲是轮船，乙是缆车。"
+	goReply       = "已记下这两种交通方式。"
+	goNext        = "乙是怎么走的？"
+	goLast        = "乙乘缆车。"
+	// 测试接收端独立固定三条指令的字节指纹。生产模板变更须重新核对。
+	askSystem    = "f4e2fd0508a5e008918b7663f31e5ac4a190147ac99e6802e1256cb0bc0d25fe"
+	intentSystem = "94972437e9b686c3d2688b22d4dbc6c658cfa58739c5e326ca2add27de0a3191"
+	wordsSystem  = "6aa09861bcb30fdf89c0320490783bbe08c041d41055a00abf5a28f13207c960"
+)
+
+func sampleResponse(name string) localAnswer {
+	switch name {
+	case "first":
+		return localAnswer{1, 101, 11, askSystem, []string{walk}, receivedWalk}
+	case "second":
+		return localAnswer{2, 123, 19, askSystem, []string{walk, receivedWalk, askB}, ride}
+	case "intent":
+		return localAnswer{3, 143, 23, intentSystem, []string{codeRequest}, codeAnswer}
+	case "words", "decline":
+		return localAnswer{4, 173, 47, wordsSystem, []string{noteSelection}, noteAnswer}
+	case "start-go", "close", "cancel", "lost", "http":
+		return localAnswer{5, 89, 10, askSystem, []string{goQuestion}, goReply}
+	case "continue":
+		return localAnswer{6, 110, 17, askSystem, []string{goQuestion, goReply, goNext}, goLast}
+	case "other":
+		return localAnswer{7, 130, 25, intentSystem, []string{otherCode}, codeAnswer}
+	case "empty":
+		return localAnswer{8, 155, 12, wordsSystem, []string{noteSelection}, `{"candidates":[]}`}
+	}
+	return localAnswer{}
+}
+
+type receiver struct {
+	localAnswer
+	arrived, valid atomic.Int64
+	wire           *model.Trial
+	release        chan struct{}
+}
+
+// 先计实收，再逐字比较完整请求。既不向日志输出请求、认证头，也不把它们带进回答。
+func (f *receiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	n := f.arrived.Add(1)
+	body, err := io.ReadAll(io.LimitReader(r.Body, 256<<10+1))
+	if err != nil || n != 1 || f.number == 0 || r.Method != "POST" || r.TLS == nil || r.RequestURI != "/chat/completions" || r.Header.Get("Content-Type") != "application/json" || len(r.Header.Values("Authorization")) != 1 || !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ZHINIAN-OFFLINE-") {
+		w.WriteHeader(400)
+		return
+	}
+	name, ok := f.match(body)
+	if !ok {
+		w.WriteHeader(400)
+		return
+	}
+	f.valid.Add(1)
+	if f.release != nil {
+		select {
+		case <-f.release:
+		case <-r.Context().Done():
+			return
+		case <-time.After(30 * time.Second):
+			w.WriteHeader(408)
+			return
+		}
+	}
+	content, _ := json.Marshal(f.answer)
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("X-Request-ID", fmt.Sprintf("trial-request-%d", f.number))
+	_, _ = fmt.Fprintf(w, "\n\n"+`{"id":"trial-%d","object":"chat.completion","model":"%s","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":%s,"reasoning_content":"NEVER_KEEP_TRACE"}}],"usage":{"prompt_tokens":%d,"completion_tokens":%d,"total_tokens":%d}}`, f.number, name, content, f.input, f.output, f.input+f.output)
+}
+
+func (f localAnswer) match(raw []byte) (string, bool) {
+	var body struct {
+		Messages []struct {
+			Content string `json:"content"`
+		} `json:"messages"`
+	}
+	if json.Unmarshal(raw, &body) != nil || len(body.Messages) != len(f.turns)+1 {
+		return "", false
+	}
+	instruction := body.Messages[0].Content
+	if fmt.Sprintf("%x", sha256.Sum256([]byte(instruction))) != f.system {
+		return "", false
+	}
+	name := "deepseek-flash"
+	if f.system != askSystem {
+		name = "deepseek-v4-pro"
+	}
+	quote := func(s string) string { b, _ := json.Marshal(s); return string(b) }
+	expected := `{"model":"` + name + `","messages":[{"role":"system","content":` + quote(instruction) + `}`
+	for i, s := range f.turns {
+		role := "user"
+		if i%2 == 1 {
+			role = "assistant"
+		}
+		expected += `,{"role":"` + role + `","content":` + quote(s) + `}`
+	}
+	expected += `],"max_tokens":2048,"stream":false,"thinking":{"type":"disabled"}`
+	if f.system != askSystem {
+		expected += `,"response_format":{"type":"json_object"}`
+	}
+	return name, string(raw) == expected+"}"
+}
+
+func newReceiver(t *testing.T, d *local.Data, sample string) (*app.App, *receiver) {
+	t.Helper()
+	f := &receiver{localAnswer: sampleResponse(sample)}
+	if sample == "close" || sample == "cancel" {
+		f.release = make(chan struct{}, 1)
+	}
+	localTLS := httptest.NewTLSServer(f)
+	t.Cleanup(localTLS.Close)
+	wire, err := model.NewTrial(localTLS)
+	if err != nil {
+		t.Fatal("仅允许测试进程使用本机接收端")
+	}
+	f.wire = wire
+	a, err := app.NewIsolated(d, wire)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a, f
+}
+
+func (f *receiver) check(t *testing.T, n int64) {
+	t.Helper()
+	if f.wire.Handoffs() != n || f.arrived.Load() != n || f.valid.Load() != n {
+		t.Fatalf("期望接管、实收与匹配各 %d 次，实际 %d %d %d", n, f.wire.Handoffs(), f.arrived.Load(), f.valid.Load())
+	}
+}
