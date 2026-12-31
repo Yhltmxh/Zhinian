@@ -2,7 +2,7 @@
 
 **先让知年替你整理一批词，最后由你核对变化。** 选一篇笔记，知年列出准备使用的文字和预计费用。你批准并看到后台签收后就可以关页。回来时看哪些词值得收、读音哪里需要改、哪个短码已被占用。只采用合适的几条，手工补上遗漏。保存成新版、导出两表分别确认。
 
-这是[整体架构](architecture.md#agent-native)的专项设计，依据[需求第 5 节](requirements/个人助手需求说明书-v1.0-完整版.md#5-任务权限与模型)。当前已有[后台执行循环](../internal/app/worker.go)、本机授权、[手填词表与版本](../internal/app/ime_versions.go)和[独立导出](../internal/app/ime_export.go)。[本地挑词和模拟候选核对](../README.md#从笔记整理)已接通。模型入口、真实 AI 建议和 Agent 规划尚未实现。实施顺序与放行条件见[近期计划](roadmap.md#通用模型能力怎样复用)。
+这是[整体架构](architecture.md#agent-native)的专项设计，依据[需求第 5 节](requirements/个人助手需求说明书-v1.0-完整版.md#5-任务权限与模型)。当前已有[后台执行循环](../internal/app/worker.go)、本机授权、[手填词表与版本](../internal/app/ime_versions.go)和[独立导出](../internal/app/ime_export.go)。[词典管理 1A](ime-trial.md)已接通从选材到审阅、保存和回退的本地流程。固定回答直接进入校验，不经过模型或模拟传输。模型入口、真实 AI 建议和 Agent 规划尚未实现。实施顺序与放行条件见[近期计划](roadmap.md#通用模型能力怎样复用)。
 
 ## 三种能力怎样配合
 
