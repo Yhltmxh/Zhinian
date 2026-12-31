@@ -13,7 +13,7 @@ import (
 // 避免将用户另行选择备份的主库笔记本体误当作词条流程的副本。
 func TestIMEWordPrivacy(t *testing.T) {
 	f := noteFixture(t)
-	a, ctx := f.a, t.Context()
+	a := f.a
 	v, rows := chosenTrial(t, f, "sample")
 	saved := commitRows(t, a, acceptRows(t, a, f.base, rows))
 	ref := allowVersion(t, a, 2)
@@ -28,6 +28,13 @@ func TestIMEWordPrivacy(t *testing.T) {
 	}
 	ensureOmitted(t, messages, forbidden...)
 	ensureOmitted(t, exportPanel(t, a), forbidden...)
+	checkLegacyBackup(t, a, forbidden)
+}
+
+// 历史开关只允许既有的归档记录。解包核对本次备份按原规则选取的每一项。
+func checkLegacyBackup(t *testing.T, a *App, forbidden []string) {
+	t.Helper()
+	ctx := t.Context()
 	if _, err := a.data.OpenSources(t.TempDir(), false); err != nil {
 		t.Fatal(err)
 	}
@@ -51,9 +58,9 @@ func TestIMEWordPrivacy(t *testing.T) {
 			t.Fatal("未实际核对指定历史范围")
 		}
 		for name, body := range files {
-			for _, s := range forbidden {
+			for i, s := range forbidden {
 				if strings.Contains(name, s) || bytes.Contains(body, []byte(s)) {
-					t.Fatal("词条或授权混入旧备份")
+					t.Errorf("旧备份出现合成隔离标记 %d，位于许可历史 %t", i, name == "records/policy.json")
 				}
 			}
 		}

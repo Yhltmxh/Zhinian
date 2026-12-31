@@ -113,7 +113,7 @@ func TestIMEVersionRights(t *testing.T) {
 	checkIMEBackup(t, p, 5, save.ID, read.ID, once.ID, r1.ID, r2.ID)
 }
 
-// 只过滤词表相关决定及指向它们的撤销。不能通过丢弃全部历史来满足断言。
+// 只过滤不属于旧备份的决定及指向它们的撤销。不能通过丢弃全部历史来满足断言。
 func checkIMEBackup(t *testing.T, p *Policy, revision uint64, excluded ...string) {
 	t.Helper()
 	read := decision(Read, revision, 'e')
@@ -128,7 +128,7 @@ func checkIMEBackup(t *testing.T, p *Policy, revision uint64, excluded ...string
 	}
 	for _, key := range append(excluded, `"ime"`) {
 		if bytes.Contains(data, []byte(key)) {
-			t.Fatal("历史备份含词表决定或撤销引用")
+			t.Fatal("历史备份含会话、词表决定或撤销引用")
 		}
 	}
 }
