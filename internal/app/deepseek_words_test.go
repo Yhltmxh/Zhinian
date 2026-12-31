@@ -1,6 +1,7 @@
 package app
 
 import (
+	"encoding/json/v2"
 	"os"
 	"path/filepath"
 	"slices"
@@ -305,5 +306,134 @@ func TestIsolatedWordReselectionInDictionary(t *testing.T) {
 	if jobsPanel(t, a).Usage.All.Total.Known != "150" {
 		t.Fatal("重复核算原用量")
 	}
+	f.replies.check(t, f.wire, 1)
+}
+
+func TestIsolatedWordReleaseRequiresEvidence(t *testing.T) {
+	for _, state := range []string{"moved", "file", "empty", "foreign", "revoke"} {
+		t.Run(state, func(t *testing.T) {
+			f := trialNoteCase(t, trialObject)
+			ctx, a := t.Context(), f.a
+			j, _ := f.receive(t)
+			v := f.pending(t, j)
+			base := filepath.Join(f.data, "private", "results")
+			if err := os.MkdirAll(base, 0700); err != nil {
+				t.Fatal(err)
+			}
+			name := "word-" + v.ID
+			target, parked := filepath.Join(base, name), filepath.Join(f.data, "parked")
+			switch state {
+			case "moved":
+				v = f.authorize(t, v)
+				if err := os.Rename(target, parked); err != nil {
+					t.Fatal(err)
+				}
+				c := ModelCancellation{Job: j.ID, CancelCommand: CancelCommand{RequestKey: strings.Repeat("f", 32), ExpectedRevision: j.Revision, All: true}}
+				if _, e := a.CancelModel(ctx, c); e != ErrConflict {
+					t.Error("正式结果暂时失联后仍能拒存", e)
+				}
+				if err := os.Rename(parked, target); err != nil {
+					t.Fatal(err)
+				}
+			case "file":
+				if err := os.WriteFile(target, []byte("外来文件"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			case "foreign":
+				if _, err := a.data.SaveSnapshot("results", name, 0, []byte(`{"unrelated":true}`)); err != nil {
+					t.Fatal(err)
+				}
+			case "empty", "revoke":
+				if err := os.Mkdir(target, 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := a.runModels(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if state != "moved" {
+				r, e := a.readModel(j.ID)
+				if e != nil {
+					t.Fatal(e)
+				}
+				out, e := model.Lookup(a.data, j.ID, j.Approval, r.Result)
+				if e != nil || out.State != "received" || !out.Staged {
+					t.Fatal("误把同名入口当成已保存的本批，丢失原回答", e)
+				}
+				if state == "revoke" {
+					f.change(t, j, "stage")
+					if err := a.runModels(ctx); err != nil {
+						t.Fatal(err)
+					}
+					checkCleared(t, f.data)
+					if current := jobsPanel(t, a); current.Jobs[0].State != "invalid" || current.Usage.Tasks[0].Reason != "stage" {
+						t.Fatal("同名入口阻断失权清理")
+					}
+				}
+				if err := os.Rename(target, parked); err != nil {
+					t.Fatal("不明入口被更改", err)
+				}
+				if state == "file" {
+					if raw, e := os.ReadFile(parked); e != nil || string(raw) != "外来文件" {
+						t.Fatal("同名原件被覆盖")
+					}
+				}
+				if state != "revoke" {
+					v = f.authorize(t, f.pending(t, j))
+				}
+			}
+			if state != "revoke" {
+				read, e := a.ModelCandidates(ctx, ModelReview{Job: j.ID, Against: f.base})
+				if e != nil || !read.Saved || read.Read != v.Read || len(read.Items) != 2 || a.ConfirmDelivery(ctx, read) != nil {
+					t.Fatal("恢复后无法按原许可重开正式建议", e)
+				}
+			}
+			f.replies.check(t, f.wire, 1)
+		})
+	}
+}
+
+// 保存决定已经落稳、原结果尚未发布时，另一份同名快照也不能使旧命令取得成功回执。
+func TestIsolatedWordStoreDecisionDoesNotProvePublication(t *testing.T) {
+	f := trialNoteCase(t, trialObject)
+	ctx, a := t.Context(), f.a
+	j, _ := f.receive(t)
+	v := f.pending(t, j)
+	r, err := a.readModel(j.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := IMEResultPermit{Decision: imeDecision(t, a), ID: v.ID, IMEInput: v.IMEInput}
+	raw, err := json.Marshal(c.IMEInput)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := c.command(policy.Store)
+	cmd.WordInput = checksum(raw)
+	cmd.Source, cmd.Collection, cmd.Records = "ime-result", c.Mode, []string{r.WordRecord}
+	if _, fresh, err := a.policy.Decide(ctx, cmd); err != nil || !fresh {
+		t.Fatal("无法落稳保存决定", err)
+	}
+	if _, err := a.data.SaveSnapshot("results", "word-"+v.ID, 0, []byte(`{"unrelated":true}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.runModels(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.SaveIMEResult(ctx, c); err == nil {
+		t.Error("错误将同名快照交付为原决定的成功回执")
+	}
+	if _, err := a.AllowIMEResult(ctx, IMEResultPermit{Decision: imeDecision(t, a), ID: v.ID, IMEInput: v.IMEInput}); err == nil {
+		t.Error("为无关快照颁发了读权")
+	}
+	out, e := model.Lookup(a.data, j.ID, j.Approval, r.Result)
+	if e != nil || !out.Staged {
+		t.Fatal("原回答提前被清理", e)
+	}
+	f.change(t, j, "stage")
+	if err := a.runModels(ctx); err != nil {
+		t.Fatal(err)
+	}
+	checkCleared(t, f.data)
 	f.replies.check(t, f.wire, 1)
 }

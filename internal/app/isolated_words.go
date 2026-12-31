@@ -127,17 +127,17 @@ func (a *App) releaseWords(r modelRecord) error {
 	return modelError(model.ClearResponse(a.data, r.Job.ID, r.Job.Approval, out))
 }
 
-// 只按结果编号查询是否已经发布，拒存和清理无需也不得以阅读为前提。
+// 核对保存决定和不可变结果摘要，拒存和清理都不解码词条。
 func (a *App) wordsSaved(r modelRecord) (bool, error) {
 	ref, err := distill.WordObjectRef(r.Result, r.WordRecord)
 	if err != nil {
 		return false, ErrStorage
 	}
-	saved, err := ref.Saved(a.data)
+	status, err := a.policy.Status()
 	if err != nil {
-		return false, ErrStorage
+		return false, permissionError(err)
 	}
-	return saved, nil
+	return ref.PublishedObject(a.data, status), nil
 }
 
 // 等待保存时继续检查原件。读取文件不持应用锁，回来时须重新查是否已有正式结果。

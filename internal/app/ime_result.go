@@ -123,7 +123,7 @@ func (a *App) commitResult(ctx context.Context, c IMEResultPermit, action policy
 		return policy.Receipt{}, permissionError(err)
 	}
 	_, known := current.ResultStore(c.Mode, batch.Record())
-	if saved && !known {
+	if saved && (!known || task.WordRecord != "" && !batch.PublishedObject(a.data, current)) {
 		return policy.Receipt{}, ErrStorage
 	}
 	if !saved && action == policy.Read {
@@ -177,7 +177,7 @@ func (a *App) resultFor(ctx context.Context, v *IMECandidates, batch distill.Wor
 		v.Interrupted = known
 		return nil
 	}
-	if !known {
+	if !known || a.trial != nil && v.Mode == "offline" && !batch.PublishedObject(a.data, status) {
 		return ErrStorage
 	}
 	v.Saved, v.Store, v.Read = true, store, read

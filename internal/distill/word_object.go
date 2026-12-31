@@ -52,6 +52,20 @@ func WordObjectRef(resultKey, record string) (WordBatch, error) {
 	return WordBatch{Key: k, record: record, result: wordResult{Key: k, Step: objectStep, Mode: "offline"}}, nil
 }
 
+// PublishedObject 仅供核实是否可以撤下同一批暂存。未曾批准保存、快照不全或
+// 摘要不符时一律保留现场，不能把同名入口当作发布回执，也不能据此回填正文。
+func (b WordBatch) PublishedObject(d *local.Data, status policy.Status) bool {
+	if _, known := status.ResultStore("offline", b.record); !known || b.result.Step != objectStep || b.Key != b.result.Key {
+		return false
+	}
+	saved, err := b.Saved(d)
+	if err != nil || !saved {
+		return false
+	}
+	snap, err := d.ReadSnapshot("results", "word-"+b.Key)
+	return err == nil && snap.Revision == 1 && hash("word-result\x00", snap.Body) == b.record
+}
+
 // OpenObject 在原结果读权下重开已经保存的整批建议。
 // 调用方固定原件并核对所有字段许可，此处再核对原尝试摘要、证据顺序及每项出处。
 func (b WordBatch) OpenObject(ctx context.Context, d *local.Data, p *policy.Policy, read string, fields []WordInput, answer string) (WordBatch, error) {

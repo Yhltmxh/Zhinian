@@ -1,6 +1,10 @@
 package app
 
-import "context"
+import (
+	"context"
+
+	"github.com/Yhltmxh/Zhinian/internal/model"
+)
 
 // ModelCancellation 限定一个离线签收号。任务只有一步，可明确取消整批或第一项。
 type ModelCancellation struct {
@@ -25,10 +29,6 @@ func (a *App) CancelModel(ctx context.Context, c ModelCancellation) (ModelJob, e
 	if a.stopped {
 		return ModelJob{}, ErrStopped
 	}
-	// 与同步接管使用同一把锁。若取消先提交，交接就能观察到上下文已取消。
-	lock := a.data.CommitLock()
-	lock.Lock()
-	defer lock.Unlock()
 	if err := ctx.Err(); err != nil {
 		return ModelJob{}, err
 	}
@@ -47,6 +47,14 @@ func (a *App) CancelModel(ctx context.Context, c ModelCancellation) (ModelJob, e
 		return ModelJob{}, ErrConflict
 	}
 	if decline {
+		// 保存和清理同样持有任务锁。目录暂时失联时不能把已清理的尝试当作待存。
+		out, e := model.Lookup(a.data, r.Job.ID, r.Job.Approval, r.Result)
+		if e != nil {
+			return ModelJob{}, modelError(e)
+		}
+		if out.State != "received" || !out.Staged {
+			return ModelJob{}, ErrConflict
+		}
 		saved, e := a.wordsSaved(r)
 		if e != nil {
 			return ModelJob{}, e
@@ -54,6 +62,13 @@ func (a *App) CancelModel(ctx context.Context, c ModelCancellation) (ModelJob, e
 		if saved {
 			return ModelJob{}, ErrConflict
 		}
+	}
+	// 与同步接管使用同一把锁。若取消先提交，交接就能观察到上下文已取消。
+	lock := a.data.CommitLock()
+	lock.Lock()
+	defer lock.Unlock()
+	if err := ctx.Err(); err != nil {
+		return ModelJob{}, err
 	}
 	state := r.Job.State
 	if state == "queued" {
