@@ -328,7 +328,7 @@ func (a *App) previewChat(ctx context.Context, q ChatQuery, ticket *policy.Previ
 	}
 	plan, e = req.Plan()
 	if e != nil {
-		err = permissionError(e)
+		err = chatError(e)
 		return
 	}
 	seal, e := a.policy.PreviewChat(ctx, s.Head, plan, ticket)

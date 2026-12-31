@@ -38,7 +38,7 @@ func (p OfflinePermit) Current() bool { return p.current != nil && p.current() }
 
 // ApproveOffline 只接受本批预览明确提交的离线派发决定。重交核账不续期。
 func (p *Policy) ApproveOffline(ctx context.Context, c LocalCommand, plan ModelPlan, scope string, ticket PreviewSeal) (Receipt, bool, error) {
-	if plan.isolated || c.Action != Offline || (plan.dialogue == nil && plan.step != wordStep) {
+	if plan.mode != "" || c.Action != Offline || (plan.dialogue == nil && plan.step != wordStep) {
 		return Receipt{}, false, ErrDenied
 	}
 	return p.approvePlan(ctx, c, plan, scope, ticket)
@@ -46,7 +46,7 @@ func (p *Policy) ApproveOffline(ctx context.Context, c LocalCommand, plan ModelP
 
 // ApproveIsolated 仅在分别同意单次本机派发与响应暂存后核准当前预览。
 func (p *Policy) ApproveIsolated(ctx context.Context, c LocalCommand, plan ModelPlan, scope string, ticket PreviewSeal, stage bool) (Receipt, bool, error) {
-	if !stage || !plan.isolated || c.Action != Offline || plan.dialogue == nil && plan.step != wordStep {
+	if !stage || plan.mode != "isolated" || c.Action != Offline || plan.dialogue == nil && plan.step != wordStep {
 		return Receipt{}, false, ErrDenied
 	}
 	return p.approvePlan(ctx, c, plan, scope, ticket)
@@ -84,7 +84,7 @@ func (p *Policy) offlinePermit(ctx context.Context, grant string, plan ModelPlan
 	}
 	status := p.status(d)
 	permit, ok := status.offline[grant]
-	if !ok || permit.Step != plan.step || permit.Scope != plan.Digest() || !plan.Valid(status) || plan.isolated && !status.CanStage(grant, plan.Digest()) {
+	if !ok || permit.Step != plan.step || permit.Scope != plan.Digest() || !plan.Valid(status) || plan.mode == "local" || plan.mode == "isolated" && !status.CanStage(grant, plan.Digest()) {
 		return OfflinePermit{}, ErrDenied
 	}
 	now := p.now()
@@ -94,28 +94,44 @@ func (p *Policy) offlinePermit(ctx context.Context, grant string, plan ModelPlan
 	return permit, ctx.Err()
 }
 
+type responseScope struct {
+	digest  string
+	expires int64
+}
+
 // CanStage 只供查询和清理时核对同次批准的范围与期限。实际使用仍须锁内核对原读权。
 func (s Status) CanStage(approval, scope string) bool {
-	return scope != "" && s.responses[approval] == scope
+	return scope != "" && s.responses[approval].digest == scope
 }
 
 // AcquireResponse 在隔离回执落盘前复核原来的会话保存和阅读或字段用途许可。
+// 成功后在释放提交锁前调用第一个函数检查时限和取消，再在完成提交后立即调用第二个函数释放锁。
 // 接管后只撤销派发不追溯已发请求。此时已释放笔记原件，业务续验时还须重新固定来源。
-func (p *Policy) AcquireResponse(ctx context.Context, approval string, plan ModelPlan) (func(), error) {
+func (p *Policy) AcquireResponse(ctx context.Context, approval string, plan ModelPlan) (func() bool, func(), error) {
 	p.mu.Lock()
 	if err := ctx.Err(); err != nil {
 		p.mu.Unlock()
-		return nil, err
+		return nil, nil, err
 	}
 	d, err := p.load()
 	if err != nil {
 		p.mu.Unlock()
-		return nil, err
+		return nil, nil, err
 	}
 	status := p.status(d)
-	if !plan.canUse(status) || plan.isolated && !status.CanStage(approval, plan.Digest()) {
+	if !plan.canUse(status) || plan.mode == "local" || plan.mode == "isolated" && !status.CanStage(approval, plan.Digest()) {
 		p.mu.Unlock()
-		return nil, ErrDenied
+		return nil, nil, ErrDenied
 	}
-	return p.mu.Unlock, nil
+	current := func() bool {
+		if ctx.Err() != nil {
+			return false
+		}
+		if plan.mode == "" {
+			return true
+		}
+		now := p.now()
+		return p.observeSimulation(now) && now.Unix() < status.responses[approval].expires
+	}
+	return current, p.mu.Unlock, nil
 }

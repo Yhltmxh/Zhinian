@@ -322,9 +322,10 @@ func receive(ctx context.Context, d *local.Data, p *policy.Policy, plan policy.M
 	u := usageOf([]byte(r.Usage))
 	// policy 与尝试记录共用本数据根的提交锁。已锁住保存许可时直接提交，不能再取一次锁。
 	var release func()
+	var current func() bool
 	if a.Intent.Loopback && r.Finish == "stop" {
 		var err error
-		release, err = p.AcquireResponse(ctx, a.Intent.Approval, plan)
+		current, release, err = p.AcquireResponse(ctx, a.Intent.Approval, plan)
 		if err != nil {
 			// 撤权后仍需核算已发生的传输，不保存正文。
 			r.Content, r.Finish = "", "malformed"
@@ -371,6 +372,10 @@ func receive(ctx context.Context, d *local.Data, p *policy.Policy, plan policy.M
 		a.State = invalid
 	default:
 		a.State = unknown
+	}
+	// 重读尝试或合并回执时也可能过期。保留可核实用量，禁止提交已失去暂存许可的正文。
+	if a.State == received && current != nil && !current() {
+		a.State, a.Answer, a.Response = invalid, "", ""
 	}
 	saved, err := writeAttempt(d, a)
 	if err != nil {

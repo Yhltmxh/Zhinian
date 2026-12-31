@@ -71,8 +71,26 @@ func deepRequests(t *testing.T, d *local.Data, trial *Trial) (*policy.Policy, []
 		t.Fatal(err)
 	}
 	p, note := offlineCase(t, d)
-	session := chatCase(t, d, p, "7", note.Recipient)
-	base := sessionBase(session)
+	base := &policy.Dialogue{Session: id("7"), Version: id("7")}
+	for i, kind := range []policy.Action{policy.Store, policy.Read} {
+		h, err := p.Head()
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := policy.LocalCommand{ExpectedIdentity: h.Identity, ExpectedRevision: h.Revision, RequestKey: strings.Repeat([]string{"a", "b"}[i], 32), Action: kind, Source: "chat", Collection: "offline", Records: []string{base.Session}}
+		if kind == policy.Store {
+			c.ChatMode = "isolated"
+		}
+		g, _, err := p.Decide(t.Context(), c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if kind == policy.Store {
+			base.Store = g.ID
+		} else {
+			base.Read = g.ID
+		}
+	}
 	ask, err := chat.Compose(t.Context(), d, p, *base, chat.Input{Question: "独立问句"}, nil, 8192)
 	if err != nil {
 		t.Fatal(err)
@@ -122,6 +140,28 @@ func (r *localTrial) counts(t *testing.T, n int64) {
 	}
 }
 
+// 单独列出三份载荷的全部成员和顺序，不复用请求编码或从被测的冻结结果推导。
+func expectedTrial(t *testing.T, i int, req Request) string {
+	t.Helper()
+	instructions := distill.WordObjectTemplate().Instruction
+	if i < 2 {
+		instructions = req.Dialogue.Messages[0].Content
+	}
+	input := []string{"独立问句", "独立意图", `[{"ref":"s1","field":"title","text":"重庆银行接口联调"},{"ref":"s2","field":"tag","text":"PostgreSQL"}]`}[i]
+	raw := func(s string) string {
+		b, err := json.Marshal(s)
+		if err != nil {
+			t.Fatal("合成数据无法编码")
+		}
+		return string(b)
+	}
+	body := `{"model":"deepseek-flash","messages":[{"role":"system","content":` + raw(instructions) + `},{"role":"user","content":` + raw(input) + `}],"max_tokens":2048,"stream":false,"thinking":{"type":"disabled"}`
+	if i != 0 {
+		body += `,"response_format":{"type":"json_object"}`
+	}
+	return body + "}"
+}
+
 func TestDeepSeekTrialExactBytes(t *testing.T) {
 	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:1")
 	root := t.TempDir()
@@ -150,7 +190,7 @@ func TestDeepSeekTrialExactBytes(t *testing.T) {
 			t.Fatal("重复等待改变结果")
 		}
 		tr.counts(t, int64(i+1))
-		if got := <-tr.bodies; got != body || strings.Contains(got, "NOT_") || strings.Contains(got, q.Job) {
+		if got := <-tr.bodies; got != expectedTrial(t, i, item) || got != body || strings.Contains(got, "NOT_") || strings.Contains(got, q.Job) {
 			t.Fatal("实际字节与批准清单不符")
 		}
 		if _, err := Call(t.Context(), d, p, q, tr.Trial); err == nil {
@@ -163,8 +203,14 @@ func TestDeepSeekTrialExactBytes(t *testing.T) {
 		if a.ResponseID != hashBytes([]byte("trial-resp_01")) || a.RequestID != hashBytes([]byte("trial-request-1")) {
 			t.Fatal("未区分平台响应号与请求标识")
 		}
+		if a.usage().counts() != (reading{120, 30, 150}) {
+			t.Fatal("接收端用量未逐次保存")
+		}
 		if err := supplement(d, a.Intent, []byte(`{"prompt_tokens":120,"completion_tokens":30,"total_tokens":150}`)); err != nil {
 			t.Fatal(err)
+		}
+		if after, e := readAttempt(d, a.ID); e != nil || after.revision != a.revision || after.usage().counts() != a.usage().counts() {
+			t.Fatal("重复回执改变了尝试或用量")
 		}
 		if err := releaseResponse(d, q.Job, q.Approval, out.Result, a.Response); err != nil {
 			t.Fatal(err)

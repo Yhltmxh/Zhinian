@@ -2,10 +2,14 @@ package model
 
 import (
 	"encoding/json/v2"
+	"errors"
 	"net/url"
 
 	"github.com/Yhltmxh/Zhinian/internal/policy"
 )
+
+// ErrLength 表示获准的完整请求超过上下文余量或本机编码上限。不能裁剪或拆分后代发。
+var ErrLength = errors.New("请减少输入或降低单次输出上限")
 
 type responseOption struct {
 	// Type 仅用于固定的关闭思考或 JSON 对象选项，不接受用户自填。
@@ -32,7 +36,7 @@ func (q Request) completionBody(step string, m []policy.Message) (string, error)
 	p := q.Recipient.Profile
 	// 不能只依赖工作台预检。最终容量取自本次已核实的模型，防止低容量设置越界。
 	if !policy.MessagesFit(m, p.ContextTokens-p.OutputTokens) {
-		return "", ErrInvalid
+		return "", ErrLength
 	}
 	packet := completion{Model: p.Name, Messages: m, MaxTokens: p.OutputTokens}
 	if q.Recipient.Mode != "" {
@@ -42,8 +46,11 @@ func (q Request) completionBody(step string, m []policy.Message) (string, error)
 		}
 	}
 	raw, err := json.Marshal(packet)
-	if err != nil || len(raw) > 256<<10 {
+	if err != nil {
 		return "", ErrInvalid
+	}
+	if len(raw) > 256<<10 {
+		return "", ErrLength
 	}
 	return string(raw), nil
 }
@@ -56,7 +63,7 @@ func (q Request) freezeMessages(plan policy.ModelPlan, messages []policy.Message
 	}
 	if q.Recipient.Mode != "" {
 		// 和预览使用同一编码规则，每次批准还要绑定最终字节。普通模式无法用演示批准获得传输。
-		plan = plan.Isolated(hashBytes([]byte(body)))
+		plan = plan.DeepSeek(q.Recipient.Mode, hashBytes([]byte(body)))
 	} else if q.loopback {
 		u, err := url.Parse(q.Recipient.Profile.Endpoint)
 		if err != nil || u.Hostname() != "127.0.0.1" || u.Port() == "" || u.Path != "/v1/chat/completions" {

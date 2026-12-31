@@ -154,7 +154,7 @@ func (p *Policy) WordReceipt(ctx context.Context, c LocalCommand, n NoteProof, s
 // ApproveWords 只按原预览和重新取得的依据保存模拟决定。先核对同键回执，
 // 新决定必须复核原签名、许可、原件和期限。重启只能查回已落盘的原决定。
 func (p *Policy) ApproveWords(ctx context.Context, c LocalCommand, plan ModelPlan, scope string, ticket PreviewSeal) (Receipt, bool, error) {
-	if plan.isolated || c.Action != Simulate || plan.dialogue != nil {
+	if plan.mode != "" || c.Action != Simulate || plan.dialogue != nil {
 		return Receipt{}, false, ErrDenied
 	}
 	return p.approvePlan(ctx, c, plan, scope, ticket)
@@ -169,7 +169,7 @@ func (p *Policy) approvePlan(ctx context.Context, c LocalCommand, plan ModelPlan
 		c.Source, c.Collection = "chat-model", plan.step
 	}
 	c.Records = plan.records()
-	c.Simulation = &simulationScope{Stage: plan.isolated, Template: plan.template, Recipient: plan.recipient, Expires: ticket.Expires, Ticket: sum([]byte(ticket.Seal))}
+	c.Simulation = &simulationScope{Stage: plan.mode == "isolated", Template: plan.template, Recipient: plan.recipient, Expires: ticket.Expires, Ticket: sum([]byte(ticket.Seal))}
 	return p.decide(ctx, c, &simulationDecision{scope: scope, plan: plan, ticket: ticket})
 }
 

@@ -97,8 +97,8 @@ func ProveNote(pin *local.PinnedMarkdown, dir Access, parts []NotePart) (NotePro
 
 // ModelPlan 是已对照本批数据的临时依据。核对范围不代表授权。
 type ModelPlan struct {
-	// isolated 只适用于独立核准了暂存和单次回环交接的请求，不能套用旧演示批准。
-	isolated  bool
+	// mode 从最终接收方确定。空值沿用演示，普通预览不能签发任何派发许可。
+	mode      string
 	dialogue  *dialogueProof
 	note      NoteProof
 	template  string
@@ -166,7 +166,7 @@ func (p ModelPlan) Valid(s Status) bool {
 
 func (p ModelPlan) canUse(s Status) bool {
 	if q := p.dialogue; q != nil {
-		return (p.step == Ask || p.step == Understand) && q.read != "" && q.store != "" && s.ReadGrant("chat", "offline", q.session) == q.read && s.ChatStore(q.session) == q.store
+		return s.ChatIn(q.session, p.mode) && (p.step == Ask || p.step == Understand) && q.read != "" && q.store != "" && s.ReadGrant("chat", "offline", q.session) == q.read && s.ChatStore(q.session) == q.store
 	}
 	check := func(a Access) bool { return a.Grant != "" && s.ReadGrant(a.Source, a.Collection, a.Record) == a.Grant }
 	if !check(p.note.directory) || len(p.note.parts) == 0 {
@@ -189,20 +189,20 @@ func (n NoteProof) Empty() bool {
 	return n.pin == nil && len(n.parts) == 0 && n.version == "" && n.directory == (Access{})
 }
 
-// Isolated 绑定第三阶段的协议版本和最终字节，暂存许可须独立核对。
-func (p ModelPlan) Isolated(request string) ModelPlan {
-	if p.Digest() == "" || !versionPattern.MatchString(request) || p.isolated {
+// DeepSeek 由 model 按接收方的实际模式绑定协议和最终字节。暂存许可须独立核对。
+func (p ModelPlan) DeepSeek(mode, request string) ModelPlan {
+	if p.Digest() == "" || !versionPattern.MatchString(request) || p.mode != "" || mode != "local" && mode != "isolated" {
 		return ModelPlan{}
 	}
-	p.template = sum([]byte("deepseek-isolated-v1\x00" + p.template + "\x00" + request))
-	p.isolated = true
+	p.template = sum([]byte("deepseek-" + mode + "-v1\x00" + p.template + "\x00" + request))
+	p.mode = mode
 	return p
 }
 
 // Loopback 将已核实的输入限定于本机协议试验的确切请求。即便字节相同，
 // 固定回答的批准也不能交给接收端。空清单不能凭摘要取得派发资格。
 func (p ModelPlan) Loopback(request string) ModelPlan {
-	if p.Digest() == "" || !versionPattern.MatchString(request) {
+	if p.Digest() == "" || !versionPattern.MatchString(request) || p.mode != "" {
 		return ModelPlan{}
 	}
 	p.template = sum([]byte("chat-completions-loopback-v1\x00" + p.template + "\x00" + request))

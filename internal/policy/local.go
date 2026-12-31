@@ -319,6 +319,7 @@ func (p *Policy) load() (decisions, error) {
 	}
 	active := make(map[string]Action, len(d.Entries))
 	intakes := make(map[string]LocalCommand)
+	chatModes := make(map[string]string)
 	wordResults := make(map[string]bool)
 	imeRecords := make(map[string]uint64)
 	imeReads := make(map[string]string)
@@ -330,6 +331,12 @@ func (p *Policy) load() (decisions, error) {
 		}
 		if c.Simulation != nil && !c.Simulation.validAt(e.Time) {
 			return decisions{}, ErrUnverified
+		}
+		if c.Source == "chat" && c.Action == Store {
+			if mode, exists := chatModes[c.Records[0]]; exists && mode != c.ChatMode {
+				return decisions{}, ErrUnverified
+			}
+			chatModes[c.Records[0]] = c.ChatMode
 		}
 		if c.Source == "ime-result" {
 			key := c.Collection + c.Records[0]
@@ -525,6 +532,12 @@ func (p *Policy) decide(ctx context.Context, c LocalCommand, simulation *simulat
 	}
 	if hash == "" || !c.valid() || (c.Action.ends() && !d.canRevoke(c.Grant, c.Action)) {
 		return Receipt{}, false, ErrDenied
+	}
+	if c.Source == "chat" && c.Action == Store {
+		// 重授保存不能把原会话及其已有读权转到另一种运行模式。
+		if mode, exists := p.status(d).chatModes[c.Records[0]]; exists && mode != c.ChatMode {
+			return Receipt{}, false, ErrConflict
+		}
 	}
 	if c.Source == "ime" && c.IMEVersion > 0 {
 		// 核对保存依据，撤销保存不会擦除旧版本或自动撤回单独授予的读权。

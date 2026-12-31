@@ -196,7 +196,7 @@ func (a *App) chatTurns(ctx context.Context, id string) (ChatView, error) {
 	if err != nil {
 		return ChatView{}, err
 	}
-	usage, err := a.chatUsage(ctx, model.Recipient{})
+	usage, err := a.sessionUsage(ctx, jobs)
 	if err != nil {
 		return ChatView{}, err
 	}
@@ -258,7 +258,7 @@ func chatError(err error) error {
 	switch {
 	case errors.Is(err, chat.ErrInput):
 		return ErrInvalid
-	case errors.Is(err, chat.ErrLength):
+	case errors.Is(err, chat.ErrLength), errors.Is(err, model.ErrLength):
 		return ErrChatLength
 	case errors.Is(err, model.ErrPending):
 		return ErrConflict
@@ -269,8 +269,8 @@ func chatError(err error) error {
 	}
 }
 
-// ErrChatLength 表示需要缩短本轮或减少上文。不能自动截断。
-var ErrChatLength = errors.New("请缩短问题或减少上文")
+// ErrChatLength 表示对话或笔记请求超限，须由用户缩小选材或调整输出上限。
+var ErrChatLength = errors.New("请减少输入或降低单次输出上限")
 
 // AllowChatInput 在当前进程内允许本机临时接收本会话的一条原句。
 // 预览领取一次，到期、重启或撤销后不能再提交。不会记录原句或派发。

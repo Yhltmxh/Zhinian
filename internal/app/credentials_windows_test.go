@@ -2,7 +2,9 @@ package app
 
 import (
 	"context"
+	"errors"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 	"unsafe"
@@ -24,6 +26,8 @@ func TestOrdinaryWindowsKeyDialog(t *testing.T) {
 	send := api.NewProc("SendMessageW")
 	post := api.NewProc("PostMessageW")
 	thread := windows.GetCurrentThreadId()
+	// 操作只在当前线程的遮蔽编辑框已收到合成值时发生。
+	var interrupt func() bool
 	confirmed := 0
 	tick := windows.NewCallback(func(_, _, id, _ uintptr) uintptr {
 		if windows.GetCurrentThreadId() != thread {
@@ -47,7 +51,9 @@ func TestOrdinaryWindowsKeyDialog(t *testing.T) {
 		runtime.KeepAlive(fake)
 		if ok != 0 {
 			confirmed++
-			post.Call(dialog, 0x0111, 1, 0)
+			if interrupt == nil || interrupt() {
+				post.Call(dialog, 0x0111, 1, 0)
+			}
 		}
 		return 0
 	})
@@ -70,11 +76,58 @@ func TestOrdinaryWindowsKeyDialog(t *testing.T) {
 		}
 		ensureOmitted(t, v, "ZHINIAN-OFFLINE-", "Bearer")
 	}
+	before, err := a.ModelAccess(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, cut := range []string{"cancel", "settings", "stop"} {
+		work, stop := context.WithCancel(ctx)
+		var updateErr error
+		want := ErrKeyInput
+		revision := uint64(1)
+		if cut == "settings" {
+			want = ErrConflict
+		}
+		if cut == "stop" {
+			want, revision = ErrStopped, 2
+		}
+		interrupt = func() bool {
+			switch cut {
+			case "cancel":
+				stop()
+			case "stop":
+				a.Stop()
+			case "settings":
+				change := deepChange()
+				change.RequestKey, change.ExpectedRevision = strings.Repeat("f", 32), 1
+				change.Profiles.Global.OutputTokens++
+				_, updateErr = a.SetModelSettings(ctx, change)
+				return true
+			}
+			// 不点击确定或关闭。必须由窗口自身的取消定时器结束等待。
+			return false
+		}
+		id, _, _ := timer.Call(0, 0, 50, tick)
+		if id == 0 {
+			stop()
+			t.Fatal("未安排中断")
+		}
+		_, e := a.ChangeModelKey(work, KeyChange{Slot: "global", Action: "protect", Revision: revision, Expected: before.Keys.Global.Version})
+		kill.Call(0, id)
+		stop()
+		if ctx.Err() != nil || confirmed != i+3 || updateErr != nil || !errors.Is(e, want) || a.prompt != nil {
+			t.Fatal("录入中断后错误提交或没有退出", cut, e, updateErr)
+		}
+		if state, e := model.KeyStatus(a.data); e != nil || state.Global != before.Keys.Global {
+			t.Fatal("中断改变了槽", cut, e)
+		}
+	}
+	interrupt = nil
 	closeApp(t, a)
 	a = openApp(t, root)
 	defer closeApp(t, a)
 	v, err := a.ModelAccess(ctx)
-	if err != nil || v.Keys.Dictionary.State != "missing" || v.Keys.Global.State != "protected" {
+	if err != nil || v.Keys.Dictionary.State != "missing" || v.Keys.Global.State != "protected" || v.Keys.Global != before.Keys.Global || v.Keys.Revision != 2 {
 		t.Fatal("两种保存期限被混淆", err)
 	}
 	if _, err := model.ResolveDeepSeek(a.data, true, ""); err == nil {
@@ -83,7 +136,7 @@ func TestOrdinaryWindowsKeyDialog(t *testing.T) {
 	if _, err := model.ResolveDeepSeek(a.data, false, ""); err != nil {
 		t.Fatal("无法核实全局引用", err)
 	}
-	removed, err := a.ChangeModelKey(ctx, KeyChange{Slot: "global", Action: "remove", Expected: v.Keys.Global.Version, Revision: 1})
+	removed, err := a.ChangeModelKey(ctx, KeyChange{Slot: "global", Action: "remove", Expected: v.Keys.Global.Version, Revision: 2})
 	if err != nil || removed.Keys.Global.State != "missing" {
 		t.Fatal("没有停用原凭据", err)
 	}

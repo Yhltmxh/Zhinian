@@ -89,6 +89,7 @@ func TestDeepSeekOnlyCompleteText(t *testing.T) {
 		{"只交付此答", "\\u0000", true},
 		{"stop", "aborted", true}, {"stop", "length", true}, {"stop", "content_filter", true}, {"stop", "insufficient_system_resource", true},
 		{`"logprobs":null`, `"logprobs":123`, true},
+		{`"fp-local"`, "7", true}, {`"fp-local"`, "{}", true},
 		{`"message":`, `"tool_calls":[],"message":`, true},
 		{`"role":"assistant"`, `"role":"assistant","refusal":"拒绝"`, true},
 		{`"role":"assistant"`, `"role":"assistant","tool_calls":[]`, true},

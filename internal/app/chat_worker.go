@@ -10,7 +10,32 @@ import (
 	"github.com/Yhltmxh/Zhinian/internal/policy"
 )
 
-// 问答与理解本句均不使用笔记证据。查询只核本用途，派发还须核同服务限流。
+// 打开会话只核对本会话的任务和原尝试。其他模式的中断不能阻止纯本机查询。
+func (a *App) sessionUsage(ctx context.Context, jobs []chatRecord) (model.Report, error) {
+	if len(jobs) == 0 {
+		return model.Report{Simulation: true}, ctx.Err()
+	}
+	report, err := model.UsageReport(ctx, a.data)
+	if err != nil {
+		return model.Report{}, modelError(err)
+	}
+	attempts := make(map[string]model.TaskUsage, len(report.Tasks))
+	for _, row := range report.Tasks {
+		if _, exists := attempts[row.Job]; exists {
+			return model.Report{}, ErrStorage
+		}
+		attempts[row.Job] = row
+	}
+	for _, r := range jobs {
+		row := attempts[r.Job.ID]
+		if row.Job != "" && !row.Belongs(r.Step, r.Job.Approval, r.Result, r.Recipient) || !a.chatMatches(r, row.State) {
+			return model.Report{}, ErrStorage
+		}
+	}
+	return report, nil
+}
+
+// 问答与理解本句均不使用笔记证据。预览和派发仍需核对所有模式的未决任务和同服务限流。
 func (a *App) chatUsage(ctx context.Context, recipient model.Recipient) (model.Report, error) {
 	words, err := a.modelRecords(ctx)
 	if err != nil {

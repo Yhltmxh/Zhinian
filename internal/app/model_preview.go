@@ -150,7 +150,7 @@ func (a *App) modelPlan(ctx context.Context, in modelInput) (ModelPreview, polic
 	v := ModelPreview{Head: in.status.Head, Simulation: recipient.Mode == "", Recipient: recipient, Template: request.Template, Fields: request.Fields, selection: in.selection}
 	plan, err := request.Plan()
 	if err != nil {
-		return ModelPreview{}, policy.ModelPlan{}, permissionError(err)
+		return ModelPreview{}, policy.ModelPlan{}, chatError(err)
 	}
 	if a.sampleFields(in.fields) {
 		if err := a.checkModelHistory(ctx, plan.Evidence(), recipient); err != nil {

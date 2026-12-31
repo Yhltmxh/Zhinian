@@ -23,7 +23,7 @@ type ChatActivity struct {
 type ChatJobs struct {
 	// Head 在交付时复核撤权和记录变化。
 	Head policy.Head `json:"head"`
-	// Simulation 仅隔离实例启用。
+	// Simulation 在固定演示和本机 HTTPS 隔离验证中均表示合成用量。
 	Simulation bool `json:"simulation"`
 	// Gap 表示有任务缺少原尝试，仍可查进度，但不能将空汇总理解为零次。
 	Gap bool `json:"gap"`
@@ -58,7 +58,7 @@ func (a *App) listChatJobs(ctx context.Context) (ChatJobs, error) {
 	if err != nil {
 		return ChatJobs{}, permissionError(err)
 	}
-	out := ChatJobs{Head: s.Head, Simulation: a.imeDemo}
+	out := ChatJobs{Head: s.Head, Simulation: a.mode() != "local"}
 	if a.mode() == "local" {
 		return out, nil
 	}

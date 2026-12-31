@@ -27,7 +27,7 @@ type completionEnvelope struct {
 	// Created 为服务可能返回的时间，不作为本机送达证据。
 	Created jsontext.Value `json:"created"`
 	// Fingerprint 是可选服务元数据，不作为服务身份或授权依据。
-	Fingerprint *string `json:"system_fingerprint"`
+	Fingerprint jsontext.Value `json:"system_fingerprint"`
 	// Unknown 收集顶层扩展。出现扩展就拒绝正文，保留同次可独立核实的用量。
 	Unknown jsontext.Value `json:",embed"`
 	// Choices 单独解码，畸形建议不能抹掉同次可核实的用量。
@@ -100,6 +100,10 @@ func completionReply(status int, media string, raw []byte, model string) Reply {
 	bad.responseID = hashBytes([]byte(value.ID))
 	if len(value.Usage) <= 8192 {
 		bad.Usage = string(value.Usage)
+	}
+	// 可选元数据不参与归属。结构不合法时仍保留同一回执中可信的三项用量。
+	if k := value.Fingerprint.Kind(); k != 0 && k != 'n' && k != '"' {
+		return bad
 	}
 	var created int64
 	if len(value.Unknown) != 0 || len(value.Created) != 0 && json.Unmarshal(value.Created, &created) != nil {

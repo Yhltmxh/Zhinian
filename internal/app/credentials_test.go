@@ -102,6 +102,32 @@ func hiddenChat(t *testing.T, a *App, id string) {
 	}
 }
 
+func TestDeepSeekSmallInputCapacity(t *testing.T) {
+	f := noteFixture(t)
+	a, ctx := f.a, t.Context()
+	q := f.choose(t)
+	c := deepChange()
+	c.Profiles.Dictionary = nil
+	c.Profiles.Global.ContextTokens, c.Profiles.Global.OutputTokens = 1024, 1023
+	if _, err := a.SetModelSettings(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := model.SetKey(ctx, a.data, model.KeyChange{Revision: 1, Slot: "global", Action: "memory"}, local.TrialKey()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.PreviewModel(ctx, q); !errors.Is(err, ErrChatLength) {
+		t.Error("笔记请求超出上下文没有提示缩减", err)
+	}
+	id := startSession(t, a, "local")
+	query := ChatQuery{Session: id, Intake: chatIntake(t, a, id), Input: chat.Input{Question: "字"}}
+	if _, err := a.PreviewChat(ctx, query); !errors.Is(err, ErrChatLength) {
+		t.Error("问答超出上下文没有提示缩减", err)
+	}
+	if report, err := model.UsageReport(ctx, a.data); err != nil || len(report.Tasks) != 0 {
+		t.Fatal("超限发生了接管")
+	}
+}
+
 func TestOrdinaryDeepSeekPreviewsOnly(t *testing.T) {
 	f := noteFixture(t)
 	a, ctx := f.a, t.Context()
@@ -166,6 +192,12 @@ func TestIsolatedKeysInvalidatePreviews(t *testing.T) {
 		t.Fatal("没有测试装配不能开启接收端")
 	}
 	a, wire := isolatedApp(t, normal.data, http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("设置或预览发出请求") }))
+	for _, instance := range []*App{normal, NewIMEDemo(normal.data), a} {
+		jobs, err := instance.ListChatJobs(ctx)
+		if err != nil || jobs.Simulation != (instance.mode() != "local") || jobs.Questions.Simulation != jobs.Simulation || jobs.Intent.Simulation != jobs.Simulation {
+			t.Error("空任务页与当前模式不符", instance.mode(), err)
+		}
+	}
 	if _, e := a.SetModelSettings(ctx, modelChange()); e == nil {
 		t.Fatal("隔离模式不能保存演示地址")
 	}
