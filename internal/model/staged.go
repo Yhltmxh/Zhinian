@@ -8,6 +8,19 @@ import (
 	"github.com/Yhltmxh/Zhinian/internal/policy"
 )
 
+// MayKeep 只供后台清理前按当前状态检查原暂存是否仍在期限内，不授予正文读取。
+func (o Outcome) MayKeep(status policy.Status, approval string) bool {
+	return o.Staged && status.CanStage(approval, o.scope)
+}
+
+// AnswerDigest 只供结果所有者在重开时核对原回执。不能替代阅读许可。
+func (o Outcome) AnswerDigest() string {
+	if o.State != received {
+		return ""
+	}
+	return o.answer
+}
+
 // ReadResponse 只供业务模块在原任务内续验隔离回答。重建时用原接收方、原许可和重新核过的业务输入。
 // 过期、撤权、清理中或正文已撤下时不返回任何内容。不能用重启后的设置或固定样本代替。
 func ReadResponse(ctx context.Context, d *local.Data, p *policy.Policy, q Request) (string, policy.Staged, error) {

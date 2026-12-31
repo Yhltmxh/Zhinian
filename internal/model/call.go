@@ -185,8 +185,8 @@ type Outcome struct {
 	// Result 是调用前确定的业务复用键。
 	Result string
 	// Staged 只说明该尝试尚有暂存。业务使用时仍须通过 ReadResponse。
-	Staged bool
-	answer string
+	Staged        bool
+	answer, scope string
 }
 
 // Matches 只核对完整回答的摘要。调用方须从固定样本或原尝试的授权暂存取得字节。
@@ -195,7 +195,7 @@ func (o Outcome) Matches(content string) bool {
 }
 
 func (a attempt) outcome() Outcome {
-	return Outcome{State: a.State, Result: a.Intent.Result, Staged: a.Response != "", answer: a.Answer}
+	return Outcome{State: a.State, Result: a.Intent.Result, Staged: a.Response != "", answer: a.Answer, scope: a.Intent.Scope}
 }
 
 // Call 只同步移交已批准的一次离线请求。返回前登记尝试并落稳发送意图。

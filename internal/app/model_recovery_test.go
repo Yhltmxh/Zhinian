@@ -297,7 +297,7 @@ func TestOfflineMissingReceiptReconcile(t *testing.T) {
 	if err = os.Rename(file, temp); err != nil {
 		t.Fatal(err)
 	}
-	if state, err := a.settleModel(ctx, r, false, nil); err != nil || state != "unverified" {
+	if state, err := a.settleModel(ctx, &r, false, nil); err != nil || state != "unverified" {
 		t.Fatal("已接管而缺记录时误判未发", state, err)
 	}
 	if err = a.runModels(ctx); err != nil {

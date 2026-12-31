@@ -152,7 +152,7 @@ func (a *App) modelPlan(ctx context.Context, in modelInput) (ModelPreview, polic
 	if err != nil {
 		return ModelPreview{}, policy.ModelPlan{}, chatError(err)
 	}
-	if a.sampleFields(in.fields) {
+	if a.trial != nil || a.sampleFields(in.fields) {
 		if err := a.checkModelHistory(ctx, plan.Evidence(), recipient); err != nil {
 			return ModelPreview{}, policy.ModelPlan{}, err
 		}

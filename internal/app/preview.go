@@ -176,6 +176,9 @@ func (a *App) Revoke(ctx context.Context, cmd RevokeCommand) (policy.Receipt, er
 	r, _, err := a.policy.Decide(ctx, c)
 	if err == nil {
 		a.dropPreview(cmd.Grant)
+		if a.trial != nil {
+			a.notifyWorker()
+		}
 	}
 	return r, permissionError(err)
 }

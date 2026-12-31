@@ -41,7 +41,7 @@ func (a *App) offlineAnswer() string {
 
 // 唯一后台按签收顺序办理。遇到已在运行的任务只查证据，绝不重新进入派发。
 func (a *App) runModels(ctx context.Context) error {
-	if !a.imeDemo {
+	if a.mode() == "local" {
 		return nil
 	}
 	a.mu.Lock()
@@ -60,6 +60,13 @@ func (a *App) runModels(ctx context.Context) error {
 		}
 		switch r.Job.State {
 		case "queued", "running", "unverified":
+		case "waiting_review":
+			if a.trial != nil {
+				if err := a.revisitWords(ctx, r); err != nil {
+					return err
+				}
+			}
+			continue
 		case "restricted":
 			// 重选后作废原回执与更新进度之间中断，仅补记已判定的失败。
 			o, err := model.Lookup(a.data, r.Job.ID, r.Job.Approval, r.Result)
@@ -107,7 +114,7 @@ func (a *App) processModel(ctx context.Context, r modelRecord) error {
 	a.inFlight = modelFlight{recipient: r.Recipient, approval: r.Job.Approval, selection: r.Selection, cancel: cancel}
 	a.mu.Unlock()
 
-	state, err := a.modelStep(ctx, work, r, fresh)
+	state, err := a.modelStep(ctx, work, &r, fresh)
 	cancel()
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -123,6 +130,16 @@ func (a *App) processModel(ctx context.Context, r modelRecord) error {
 	if current.Job.State != r.Job.State {
 		return ErrConflict
 	}
+	if r.Recipient.Mode == "isolated" && state == "waiting_review" {
+		if current.Job.Cancelled {
+			if err = model.DiscardWords(a.data, current.Job.ID, current.Job.Approval, current.Result, "declined"); err != nil {
+				return modelError(err)
+			}
+			state = "invalid"
+		} else {
+			current.WordRecord = r.WordRecord
+		}
+	}
 	if current.Job.State == state {
 		return nil
 	}
@@ -135,7 +152,7 @@ func (a *App) processModel(ctx context.Context, r modelRecord) error {
 func (a *App) handoffModel(ctx context.Context, r modelRecord) (model.Wait, error) {
 	var wait model.Wait
 	err := a.withModelInput(ctx, r.Selection, func(in modelInput) error {
-		if !a.sampleFields(in.fields) {
+		if a.trial == nil && !a.sampleFields(in.fields) {
 			return ErrDenied
 		}
 		if err := a.checkModelHistory(ctx, r.Evidence, r.Recipient); err != nil {
@@ -147,8 +164,12 @@ func (a *App) handoffModel(ctx context.Context, r modelRecord) (model.Wait, erro
 			return ErrConflict
 		}
 		q.Job, q.Approval = r.Job.ID, r.Job.Approval
-		transfer := a.transfer
-		if transfer == nil {
+		var transfer model.Transport
+		if a.trial != nil {
+			transfer = a.trial
+		} else if a.transfer != nil {
+			transfer = a.transfer
+		} else {
 			transfer = model.Fixed(a.offlineAnswer())
 		}
 		a.mu.Unlock()
@@ -159,11 +180,11 @@ func (a *App) handoffModel(ctx context.Context, r modelRecord) (model.Wait, erro
 	return wait, err
 }
 
-func (a *App) modelStep(ctx, work context.Context, r modelRecord, fresh bool) (string, error) {
+func (a *App) modelStep(ctx, work context.Context, r *modelRecord, fresh bool) (string, error) {
 	var dispatchErr error
 	before := false
 	if fresh {
-		wait, err := a.handoffModel(work, r)
+		wait, err := a.handoffModel(work, *r)
 		before = err != nil
 		if err == nil {
 			// 即便已经撤销，仍由同一次接管收尾。等待实现可以尽力取消，不得自动重试。
@@ -175,7 +196,7 @@ func (a *App) modelStep(ctx, work context.Context, r modelRecord, fresh bool) (s
 }
 
 // 只把本次调用明确报告的接管前失败当作未发证据。等待完成后即使回执缺失也不能推断未发。
-func (a *App) settleModel(ctx context.Context, r modelRecord, before bool, dispatchErr error) (string, error) {
+func (a *App) settleModel(ctx context.Context, r *modelRecord, before bool, dispatchErr error) (string, error) {
 	outcome, err := model.Recover(a.data, r.Job.ID, r.Job.Approval, r.Result)
 	if err != nil {
 		return "", modelError(err)
@@ -191,9 +212,12 @@ func (a *App) settleModel(ctx context.Context, r modelRecord, before bool, dispa
 		}
 		return "not_sent", nil
 	case "received":
+		if r.Recipient.Mode == "isolated" {
+			return a.settleWords(ctx, r, outcome)
+		}
 		// 用后台上下文重新核对本地阅读。只撤销派发不影响仍可核实的完整结果。
 		err = a.withModelInput(ctx, r.Selection, func(in modelInput) error {
-			_, err := a.offlineWords(in, r)
+			_, err := a.offlineWords(ctx, in, *r)
 			return err
 		})
 		switch {

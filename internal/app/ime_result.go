@@ -105,6 +105,14 @@ func (a *App) commitResult(ctx context.Context, c IMEResultPermit, action policy
 		return policy.Receipt{}, ErrBackingUp
 	}
 	batch := picked.batch
+	var task modelRecord
+	if c.Mode == "offline" && a.trial != nil {
+		r, e := a.readModel(c.Task)
+		if e != nil || r.Recipient.Mode != a.mode() || r.Job.State != "waiting_review" || r.Job.Cancelled || r.WordRecord != batch.Record() {
+			return policy.Receipt{}, ErrDenied
+		}
+		task = r
+	}
 	saved, err := batch.Saved(a.data)
 	if err != nil {
 		return policy.Receipt{}, ErrStorage
@@ -146,6 +154,11 @@ func (a *App) commitResult(ctx context.Context, c IMEResultPermit, action policy
 		}
 		if err = batch.Save(ctx, a.data, a.policy, cmd, receipt.ID, picked.source); err != nil {
 			return policy.Receipt{}, permissionError(err)
+		}
+	}
+	if task.WordRecord != "" {
+		if err = a.releaseWords(task); err != nil {
+			return policy.Receipt{}, err
 		}
 	}
 	return receipt, nil

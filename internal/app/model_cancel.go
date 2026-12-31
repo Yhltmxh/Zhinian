@@ -11,9 +11,10 @@ type ModelCancellation struct {
 }
 
 // CancelModel 先落稳用户停止决定，再中断当前等待。已接管的请求仍继续核账。
+// 隔离建议已校验且尚未保存时，此命令明确拒存，后台只做清理。不能撤下已保存的建议。
 // 同键重交只返回现状。此操作不撤销来源、其他任务或本地阅读。
 func (a *App) CancelModel(ctx context.Context, c ModelCancellation) (ModelJob, error) {
-	if !a.imeDemo {
+	if a.mode() == "local" {
 		return ModelJob{}, ErrDenied
 	}
 	if !c.valid() || c.Item > 1 {
@@ -41,8 +42,18 @@ func (a *App) CancelModel(ctx context.Context, c ModelCancellation) (ModelJob, e
 	if r.Cancel != nil && *r.Cancel == c.CancelCommand {
 		return r.Job.forView(), nil
 	}
-	if r.Cancel != nil || r.Job.Revision != c.ExpectedRevision || r.Job.State != "queued" && r.Job.State != "running" {
+	decline := a.trial != nil && r.Job.State == "waiting_review"
+	if r.Cancel != nil || r.Job.Revision != c.ExpectedRevision || !decline && r.Job.State != "queued" && r.Job.State != "running" {
 		return ModelJob{}, ErrConflict
+	}
+	if decline {
+		saved, e := a.wordsSaved(r)
+		if e != nil {
+			return ModelJob{}, e
+		}
+		if saved {
+			return ModelJob{}, ErrConflict
+		}
 	}
 	state := r.Job.State
 	if state == "queued" {
@@ -54,6 +65,9 @@ func (a *App) CancelModel(ctx context.Context, c ModelCancellation) (ModelJob, e
 	// 落盘结果不明时也应停止在途工作。重查原记录才能确认用户决定是否生效。
 	if a.inFlight.approval == r.Job.Approval && a.inFlight.cancel != nil {
 		a.inFlight.cancel()
+	}
+	if decline {
+		a.notifyWorker()
 	}
 	return saved.Job.forView(), err
 }

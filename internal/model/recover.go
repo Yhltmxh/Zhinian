@@ -21,6 +21,16 @@ func Reject(d *local.Data, job, approval, result string) error {
 	return err
 }
 
+// DiscardWords 在用户拒存、暂存许可失效或选材已变化时废弃未保存的词条回答。
+// 送达和用量继续可查，新预览必须提示重复请求风险。正式结果不能走此入口。
+func DiscardWords(d *local.Data, job, approval, result, reason string) error {
+	if reason != "declined" && reason != "stage" && reason != "source" {
+		return ErrInvalid
+	}
+	_, err := checkOutcome(d, job, approval, result, "reject", reason)
+	return err
+}
+
 // ClearResponse 在结果已落稳或本地处理权利失效后，清除原尝试两代暂存。
 // 仅按原回执摘要核对，撤销读权后无需再取正文，不改变送达和用量。
 func ClearResponse(d *local.Data, job, approval string, out Outcome) error {
@@ -31,7 +41,7 @@ func ClearResponse(d *local.Data, job, approval string, out Outcome) error {
 	return err
 }
 
-func checkOutcome(d *local.Data, job, approval, result, action, answer string) (Outcome, error) {
+func checkOutcome(d *local.Data, job, approval, result, action, detail string) (Outcome, error) {
 	if !digestPattern.MatchString(job) || !digestPattern.MatchString(result) {
 		return Outcome{}, ErrInvalid
 	}
@@ -66,12 +76,18 @@ func checkOutcome(d *local.Data, job, approval, result, action, answer string) (
 			a.State = unknown
 		}
 	case "release":
-		if !a.Intent.Loopback || a.State != received || a.Answer != answer {
+		if !a.Intent.Loopback || a.State != received || a.Answer != detail {
 			return Outcome{}, ErrConflict
 		}
 	case "reject":
 		if old != received && old != invalid || old == received && a.Removal != "" {
 			return Outcome{}, ErrConflict
+		}
+		if detail != "" {
+			if a.Intent.Mode != "isolated" || a.Intent.Step != "dictionary.suggest" || old == invalid && a.Reason != detail {
+				return Outcome{}, ErrConflict
+			}
+			a.Reason = detail
 		}
 		a.State, a.Answer = invalid, ""
 	}

@@ -89,3 +89,12 @@ func (p *Policy) CheckWordAnswerLocked(ctx context.Context, r Staged, result, an
 	}
 	return r.checkLocked(ctx, p)
 }
+
+// ResponseDeadline 只向原任务说明当前暂存许可的截止秒数，零表示没有对应许可。
+// 判断正文可用性仍须 AcquireResponse，并核实原尝试没有进入清理。
+func (s Status) ResponseDeadline(approval, job string) int64 {
+	if r, ok := s.responses[approval]; ok && r.job == job {
+		return r.expires
+	}
+	return 0
+}

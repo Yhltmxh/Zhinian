@@ -160,6 +160,10 @@ func (a attempt) valid() bool {
 		return false
 	}
 	switch a.Reason {
+	case "declined", "stage", "source":
+		if a.State != invalid || a.Intent.Step != "dictionary.suggest" || a.Removal == "" {
+			return false
+		}
 	case "auth", "balance":
 		if a.State != rejected {
 			return false
