@@ -342,7 +342,7 @@ func dictionaryIntake(t *testing.T, a *App, id string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	key, err := a.AllowDictionaryInput(t.Context(), h, id)
+	key, err := a.AllowDictionaryInput(t.Context(), DictionaryAccess{Head: h, Session: id})
 	if err != nil {
 		t.Fatal(err)
 	}

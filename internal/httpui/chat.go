@@ -5,7 +5,6 @@ import (
 	"net/http"
 
 	"github.com/Yhltmxh/Zhinian/internal/app"
-	"github.com/Yhltmxh/Zhinian/internal/policy"
 )
 
 // 会话号与词典查询条件只走请求体。返回正文前重新核对配对和业务读权。
@@ -65,16 +64,11 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 		v, err := s.App.ChatTurns(ctx, q.Session)
 		s.sendReading(w, r, v, err)
 	case "/api/chat/local":
-		var c struct {
-			// Session 绑定只在本机核对的会话。
-			Session string `json:"session"`
-			// Head 限定允许接收查询时看到的权限。
-			Head policy.Head `json:"head"`
-		}
+		var c app.DictionaryAccess
 		if !s.command(w, r, &c) {
 			return
 		}
-		id, err := s.App.AllowDictionaryInput(ctx, c.Head, c.Session)
+		id, err := s.App.AllowDictionaryInput(ctx, c)
 		businessReply(w, 200, id, err)
 	case "/api/chat/dictionary":
 		session, grant, ok := chatBody(r)

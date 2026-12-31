@@ -122,14 +122,22 @@ type dictionaryPlan struct {
 	op                                 chat.Operation
 }
 
+// DictionaryAccess 在传入查询前限定本次接收的主体和范围。
+type DictionaryAccess struct {
+	// Session 绑定只在本机核对的会话。
+	Session string `json:"session"`
+	// Head 限定允许接收查询时看到的权限。
+	Head policy.Head `json:"head"`
+}
+
 // AllowDictionaryInput 只在本进程接收一条查询。不得替代问答、待办或词表保存授权。
-func (a *App) AllowDictionaryInput(ctx context.Context, head policy.Head, session string) (string, error) {
+func (a *App) AllowDictionaryInput(ctx context.Context, c DictionaryAccess) (string, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if err := a.canChat(); err != nil {
 		return "", err
 	}
-	id, err := a.policy.AllowLookup(ctx, head, session)
+	id, err := a.policy.AllowLookup(ctx, c.Head, c.Session)
 	return id, permissionError(err)
 }
 
