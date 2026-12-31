@@ -3,6 +3,8 @@ package chat
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json/v2"
 	"errors"
 	"os"
@@ -23,9 +25,26 @@ type Record struct {
 	Turn
 }
 
-// Save 按本次保存许可写入原问题或补齐回答。调用者串行化同一会话及其阅读许可。
+// Save 按本次保存许可写入原问题或补齐旧演示回答。调用者串行化同一会话及其阅读许可。
 // 重交完全相同的记录只核对，不能替换问题或覆盖回复。
 func (r Record) Save(ctx context.Context, d *local.Data, p *policy.Policy, store string) error {
+	return r.save(ctx, d, p, store, policy.Staged{})
+}
+
+// SaveStaged 在同会话首代输入后保存已校验的原回答。原尝试、回答字节与本地权利须在提交时仍相符。
+func (r Record) SaveStaged(ctx context.Context, d *local.Data, p *policy.Policy, store string, stage policy.Staged) error {
+	if r.Answer == "" {
+		return ErrInput
+	}
+	return r.save(ctx, d, p, store, stage)
+}
+
+func textDigest(value string) string {
+	d := sha256.Sum256([]byte(value))
+	return hex.EncodeToString(d[:])
+}
+
+func (r Record) save(ctx context.Context, d *local.Data, p *policy.Policy, store string, stage policy.Staged) error {
 	if !p.BoundTo(d) || !digest.MatchString(r.Session) || !digest.MatchString(r.Job) || !textOK(r.Question) || r.Answer != "" && !textOK(r.Answer) {
 		return ErrInput
 	}
@@ -48,10 +67,14 @@ func (r Record) Save(ctx context.Context, d *local.Data, p *policy.Policy, store
 			return policy.ErrConflict
 		}
 	} else {
+		answer := textDigest(r.Answer)
 		r.Answer = ""
 		first, encode := json.Marshal(r)
 		if err != nil || encode != nil || old.Revision != 1 || !bytes.Equal(first, old.Body) {
 			return policy.ErrConflict
+		}
+		if err := p.CheckChatAnswerLocked(ctx, stage, r.Session, store, r.Job, textDigest(r.Question), answer); err != nil {
+			return err
 		}
 		rev = 1
 	}

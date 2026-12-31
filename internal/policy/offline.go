@@ -95,6 +95,7 @@ func (p *Policy) offlinePermit(ctx context.Context, grant string, plan ModelPlan
 }
 
 type responseScope struct {
+	job     string
 	digest  string
 	expires int64
 }

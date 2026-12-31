@@ -212,7 +212,7 @@ func TestDeepSeekTrialExactBytes(t *testing.T) {
 		if after, e := readAttempt(d, a.ID); e != nil || after.revision != a.revision || after.usage().counts() != a.usage().counts() {
 			t.Fatal("重复回执改变了尝试或用量")
 		}
-		if err := releaseResponse(d, q.Job, q.Approval, out.Result, a.Response); err != nil {
+		if err := ClearResponse(d, q.Job, q.Approval, out); err != nil {
 			t.Fatal(err)
 		}
 	}

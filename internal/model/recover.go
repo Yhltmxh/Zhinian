@@ -21,9 +21,13 @@ func Reject(d *local.Data, job, approval, result string) error {
 	return err
 }
 
-// 调用方已保存并按权重读业务结果。按原任务、批准与回答指纹清理，不影响用量或复用。
-func releaseResponse(d *local.Data, job, approval, result, answer string) error {
-	_, err := checkOutcome(d, job, approval, result, "release", hashBytes([]byte(answer)))
+// ClearResponse 在结果已落稳或本地处理权利失效后，清除原尝试两代暂存。
+// 仅按原回执摘要核对，撤销读权后无需再取正文，不改变送达和用量。
+func ClearResponse(d *local.Data, job, approval string, out Outcome) error {
+	if out.State != received || out.answer == "" {
+		return ErrConflict
+	}
+	_, err := checkOutcome(d, job, approval, out.Result, "release", out.answer)
 	return err
 }
 

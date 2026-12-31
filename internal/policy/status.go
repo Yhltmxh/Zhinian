@@ -164,7 +164,7 @@ func (p *Policy) status(d decisions) Status {
 				if c.Source == "chat-model" {
 					step = c.Collection
 				}
-				result.responses[id] = responseScope{key, c.Simulation.Expires}
+				result.responses[id] = responseScope{job: OfflineJob(c.ExpectedIdentity, c.RequestKey), digest: key, expires: c.Simulation.Expires}
 				result.Grants = append(result.Grants, Grant{ID: ResponseGrant(id), Action: Store, Source: "model-response", Collection: step, Count: 1, Time: e.Time, Expires: c.Simulation.Expires})
 			}
 			if revoked[id] {
