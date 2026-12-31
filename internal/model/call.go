@@ -209,7 +209,20 @@ func abortBeforeTransfer(d *local.Data, a attempt) error {
 }
 
 func receive(d *local.Data, a attempt, r Reply) (Outcome, error) {
+	// 替身可能先交付用量，等待期间不持锁。以最新读数合并，不能让先到回执冲掉主响应。
 	u := usageOf([]byte(r.Usage))
+	lock := d.CommitLock()
+	lock.Lock()
+	defer lock.Unlock()
+	stored, err := readAttempt(d, a.ID)
+	if err != nil {
+		return Outcome{}, err
+	}
+	if !stored.Intent.same(a.Intent) || stored.State != sending {
+		return Outcome{}, ErrConflict
+	}
+	a = stored
+	u = a.usage().merge(u)
 	a.Tokens = &u
 	switch r.Finish {
 	case "stop":
@@ -227,7 +240,7 @@ func receive(d *local.Data, a attempt, r Reply) (Outcome, error) {
 	default:
 		a.State = unknown
 	}
-	saved, err := updateAttempt(d, a)
+	saved, err := writeAttempt(d, a)
 	if err != nil {
 		return Outcome{}, err
 	}

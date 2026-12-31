@@ -199,3 +199,32 @@ func TestCallRevocationBeforeHandoff(t *testing.T) {
 		}
 	}
 }
+
+func TestOfflineUsageBeforePrimaryResponse(t *testing.T) {
+	for _, finish := range []string{"timeout", "stop"} {
+		d := open(t, t.TempDir())
+		p, q := offlineCase(t, d)
+		wait, err := Call(t.Context(), d, p, q, func(_ Recipient, _ string, usage func(string) error) func(context.Context) Reply {
+			return func(context.Context) Reply {
+				if err := usage(`{"total_tokens":40}`); err != nil {
+					t.Error("主回执落盘前漏计", err)
+				}
+				v, err := UsageReport(t.Context(), d)
+				if err != nil || v.All.Total.Known != "40" || v.All.Uncertain != 1 {
+					t.Error("用量先到不能推断送达", err)
+				}
+				return Reply{Finish: finish, Content: "fixed", Usage: `{"prompt_tokens":30}`}
+			}
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := wait(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		r, err := UsageReport(t.Context(), d)
+		if err != nil || r.All.Count != 1 || r.All.Total.Known != "40" || r.All.Input.Known != "30" || r.All.Output.Missing != 1 {
+			t.Error("主回执覆盖先到的用量", err)
+		}
+	}
+}

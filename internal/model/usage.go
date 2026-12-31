@@ -114,7 +114,7 @@ func supplement(d *local.Data, c intent, usage []byte) error {
 	if err != nil {
 		return err
 	}
-	if !a.Intent.same(c) || a.State == prepared || a.State == sending || a.State == notSent {
+	if !a.Intent.same(c) || a.State == prepared || a.State == notSent {
 		return ErrConflict
 	}
 	v := a.usage().merge(usageOf(usage))

@@ -127,9 +127,9 @@ func (a attempt) valid() bool {
 		return false
 	}
 	switch a.State {
-	case prepared, sending, notSent:
+	case prepared, notSent:
 		return a.Tokens == nil && a.Answer == ""
-	case unknown, limited, rejected, invalid:
+	case sending, unknown, limited, rejected, invalid:
 		return a.Answer == ""
 	case received:
 		return digestPattern.MatchString(a.Answer)
