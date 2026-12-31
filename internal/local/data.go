@@ -20,6 +20,8 @@ const leaseName = ".zhinian.lock"
 type Data struct {
 	mu     sync.RWMutex
 	commit sync.Mutex
+	// observe 仅供测试进程确认真实快照已发布，不传递名称或正文。由 mu 保护。
+	observe func(string, uint64)
 	// keys 只由持有 commit 的执行者使用。关闭实例或切换凭据后丢弃。
 	keys      map[string]*memoryKey
 	selected  string

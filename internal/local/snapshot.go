@@ -11,6 +11,7 @@ import (
 	"math"
 	"os"
 	"strings"
+	"testing"
 	"time"
 )
 
@@ -198,6 +199,13 @@ func (d *Data) SaveSnapshot(area, id string, expected uint64, body []byte) (s Sn
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if d.observe != nil {
+		defer func() {
+			if err == nil {
+				d.observe(area, s.Revision)
+			}
+		}()
+	}
 	parent, err := d.area(area, true)
 	if err != nil {
 		return s, err
@@ -267,4 +275,15 @@ func publish(dir *os.Root, key string, rev uint64, previous string, body []byte)
 		return Snapshot{}, "", err
 	}
 	return Snapshot{Revision: rev, Updated: g.Updated, Body: body}, sum, nil
+}
+
+// ObserveTestCommits 仅在 Go 测试进程内设置当前实例的强停观测点。
+// 回调在发布完成后、写锁释放前收到区域和代次，不能重入数据目录或阻塞。
+func (d *Data) ObserveTestCommits(visit func(string, uint64)) {
+	if !testing.Testing() {
+		return
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.observe = visit
 }

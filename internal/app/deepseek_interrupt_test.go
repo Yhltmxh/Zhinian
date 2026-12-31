@@ -1,0 +1,308 @@
+package app
+
+import (
+	"bytes"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/Yhltmxh/Zhinian/internal/model"
+	"github.com/Yhltmxh/Zhinian/internal/policy"
+)
+
+const trialWordStep = "dictionary.suggest"
+
+func stopSample(step string) (string, string) {
+	switch step {
+	case policy.Ask:
+		return "本机中断问题", "RAW_TRIAL_跨进程原答"
+	case policy.Understand:
+		return "请查找 RAW_TRIAL", `{"action":"find","value":"RAW_TRIAL"}`
+	default:
+		return "", trialObject
+	}
+}
+
+// 在真实的两代快照发布点直接结束子进程。既不调用 Stop、Close，也不手工拼造任务状态。
+func stopIsolatedChild(t *testing.T, step, cut string) {
+	t.Helper()
+	root, e := os.Getwd()
+	if e != nil || !strings.HasPrefix(filepath.Base(root), "isolated-stop-") {
+		t.Fatal("未在父测试的专用目录内")
+	}
+	data, target := filepath.Join(root, "data"), filepath.Join(root, "output")
+	question, reply := stopSample(step)
+	s := &trialReplies{answers: []string{reply}}
+	a, tr := isolatedApp(t, openExportApp(t, data, target).data, s)
+	ctx := t.Context()
+	if _, e = a.SetModelSettings(ctx, deepChange()); e != nil {
+		t.Fatal(e)
+	}
+	enableTestKeys(t, a)
+	area, revision := "attempts", map[string]uint64{"sending": 2, "received": 3, "clearing": 4}[cut]
+	if cut == "saved" {
+		area, revision = "chat", 2
+		if step == trialWordStep {
+			area, revision = "results", 1
+		}
+	}
+	a.data.ObserveTestCommits(func(kind string, rev uint64) {
+		if kind == area && rev == revision {
+			count := 1
+			if cut == "sending" {
+				count = 0
+			}
+			s.check(t, tr, count)
+			os.Exit(73)
+		}
+	})
+	if step == trialWordStep {
+		f := attachDictionaryNote(t, a, data, target, filepath.Join(root, "vault"), dictionaryNote)
+		trial := noteTrial{f, s, tr, f.choose(t)}
+		j, _ := trial.receive(t)
+		v := trial.pending(t, j)
+		if _, e = a.SaveIMEResult(ctx, IMEResultPermit{Decision: imeDecision(t, a), IMEInput: v.IMEInput, ID: v.ID}); e != nil {
+			t.Fatal(e)
+		}
+	} else {
+		session := startSession(t, a, "isolated")
+		c, _ := isolatedChatPreview(t, a, session, step, question)
+		submitIsolatedChat(t, a, c)
+		if e = a.runChats(ctx); e != nil {
+			t.Fatal(e)
+		}
+	}
+	t.Fatal("未在指定提交处强停")
+}
+
+func TestIsolatedHardStop(t *testing.T) {
+	if step := os.Getenv("ZHINIAN_TRIAL_STEP"); step != "" {
+		stopIsolatedChild(t, step, os.Getenv("ZHINIAN_TRIAL_CUT"))
+		return
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []string{policy.Ask, policy.Understand, trialWordStep} {
+		for _, cut := range []string{"sending", "received", "saved", "clearing"} {
+			t.Run(step+"/"+cut, func(t *testing.T) {
+				root, e := os.MkdirTemp(t.TempDir(), "isolated-stop-")
+				if e != nil {
+					t.Fatal("无法分配独立临时目录")
+				}
+				for _, dir := range []string{"vault", "output", "profile"} {
+					if os.Mkdir(filepath.Join(root, dir), 0700) != nil {
+						t.Fatal("专用测试目录创建失败")
+					}
+				}
+				cmd := exec.CommandContext(t.Context(), exe, "-test.run=^TestIsolatedHardStop$")
+				cmd.Dir = root
+				cmd.Env = []string{"ZHINIAN_TRIAL_STEP=" + step, "ZHINIAN_TRIAL_CUT=" + cut}
+				for _, key := range []string{"HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "TMPDIR"} {
+					cmd.Env = append(cmd.Env, key+"="+filepath.Join(root, "profile"))
+				}
+				var exit *exec.ExitError
+				output, e := cmd.CombinedOutput()
+				if !errors.As(e, &exit) || exit.ExitCode() != 73 {
+					t.Fatal("子进程未到达真实提交点", e)
+				}
+				if len(output) != 0 {
+					t.Fatal("强停子进程留下了输出")
+				}
+				t.Setenv("LOCALAPPDATA", filepath.Join(root, "profile"))
+				for i := range 2 {
+					resumeIsolatedChild(t, root, step, cut, i)
+				}
+			})
+		}
+	}
+}
+
+func resumeIsolatedChild(t *testing.T, root, step, cut string, pass int) {
+	t.Helper()
+	ctx, data, target := t.Context(), filepath.Join(root, "data"), filepath.Join(root, "output")
+	s := &trialReplies{}
+	a, tr := isolatedApp(t, openExportApp(t, data, target).data, s)
+	defer closeApp(t, a)
+	defer a.Stop()
+	if step == trialWordStep {
+		if _, e := a.data.OpenVault(filepath.Join(root, "vault")); e != nil {
+			t.Fatal("合成原件重开失败")
+		}
+	}
+	// 清理第一代已提交，旧槽虽仍带有文字，原回答必须在恢复循环之前就不可读取。
+	ids, e := a.data.SnapshotIDs("attempts")
+	if e != nil || len(ids) != 1 {
+		t.Fatal("尝试数不正确")
+	}
+	before, e := a.data.ReadSnapshot("attempts", ids[0])
+	if e != nil {
+		t.Fatal(e)
+	}
+	if pass == 0 {
+		if before.Revision != map[string]uint64{"sending": 2, "received": 3, "saved": 3, "clearing": 4}[cut] {
+			t.Fatal("强停前的尝试代次不符")
+		}
+		if cut == "clearing" {
+			old, e := os.ReadFile(filepath.Join(data, "private", "attempts", ids[0], "1.json"))
+			if e != nil || !bytes.Contains(old, []byte(`"response":`)) || bytes.Contains(before.Body, []byte(`"response":`)) || !bytes.Contains(before.Body, []byte(`"removal":"clearing"`)) {
+				t.Fatal("没有到达旧代尚在的新旧交界")
+			}
+			checkClearingUnreadable(t, a, step)
+		}
+	}
+	if err := a.runChats(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.runModels(ctx); err != nil {
+		t.Fatal(err)
+	}
+	counts, err := a.ListChatJobs(ctx)
+	if err != nil || counts.Gap || counts.Overall.Count != 1 || a.ConfirmDelivery(ctx, counts) != nil {
+		t.Fatal("无法核实唯一尝试", err)
+	}
+	if cut == "sending" {
+		if counts.Overall.Uncertain != 1 || counts.Overall.Total.Missing != 1 {
+			t.Fatal("中断的发送未算送达不明")
+		}
+		enableTestKeys(t, a)
+	} else if counts.Overall.Total.Known != "150" || counts.Overall.Uncertain != 0 {
+		t.Fatal("已有回执的读数丢失")
+	}
+	if step == trialWordStep {
+		checkResumedWords(t, a, data, cut, pass)
+	} else {
+		checkResumedChat(t, a, step, cut, counts)
+	}
+	checkCleared(t, data)
+	after, e := a.data.ReadSnapshot("attempts", ids[0])
+	if e != nil || pass == 1 && before.Revision != after.Revision {
+		t.Fatal("重启再次写入相同回执")
+	}
+	expectEmptyIME(t, target)
+	s.check(t, tr, 0)
+}
+
+func checkClearingUnreadable(t *testing.T, a *App, step string) {
+	t.Helper()
+	ctx := t.Context()
+	check := func(req model.Request) {
+		if raw, _, e := model.ReadResponse(ctx, a.data, a.policy, req); e == nil || raw != "" {
+			t.Fatal("重新暴露旧槽正文")
+		}
+	}
+	if step == trialWordStep {
+		list, e := a.modelRecords(ctx)
+		if e != nil || len(list) != 1 {
+			t.Fatal("缺原笔记签收")
+		}
+		r := list[0]
+		e = a.withModelInput(ctx, r.Selection, func(in modelInput) error {
+			req := in.request(r.Recipient)
+			req.Job, req.Approval = r.Job.ID, r.Job.Approval
+			check(req)
+			return nil
+		})
+		if e != nil {
+			t.Fatal(e)
+		}
+		return
+	}
+	records, e := a.chatRecords(ctx, "")
+	if e != nil || len(records) != 1 {
+		t.Fatal("缺原会话签收")
+	}
+	req, _, e := a.restoreChat(ctx, records[0])
+	if e != nil {
+		t.Fatal(e)
+	}
+	check(req)
+}
+
+func checkResumedChat(t *testing.T, a *App, step, cut string, jobs ChatJobs) {
+	t.Helper()
+	if len(jobs.Jobs) != 1 || jobs.Jobs[0].Step != step {
+		t.Fatal("会话任务数错误")
+	}
+	id := jobs.Jobs[0].Session
+	view := trialTurns(t, a, id, 1)
+	item := view.Turns[0]
+	question, answer := stopSample(step)
+	if cut == "sending" {
+		if item.Task.State != "unknown" || item.Answer != "" || item.Hint != nil {
+			t.Fatal("送达不明却出现回答")
+		}
+		cmd, v := isolatedChatPreview(t, a, id, step, question)
+		if !v.Pending {
+			t.Fatal("换接收端可绕过送达不明")
+		}
+		if _, e := a.SubmitChat(t.Context(), cmd); e == nil {
+			t.Fatal("重新派发送达不明的轮次")
+		}
+		return
+	}
+	if item.Task.State != "completed" || step == policy.Ask && item.Answer != answer || step == policy.Understand && (item.Hint == nil || item.Hint.Value != "RAW_TRIAL") {
+		t.Fatal("未按原回答续验")
+	}
+	snap, e := a.data.ReadSnapshot("chat", item.Job)
+	if e != nil || snap.Revision != 2 {
+		t.Fatal("正式消息保存次数错误")
+	}
+}
+
+func checkResumedWords(t *testing.T, a *App, root, cut string, pass int) {
+	t.Helper()
+	ctx := t.Context()
+	list, e := a.modelRecords(ctx)
+	if e != nil || len(list) != 1 {
+		t.Fatal("缺少原笔记任务")
+	}
+	r := list[0]
+	if cut == "sending" {
+		v, e := a.PreviewModel(ctx, r.Selection)
+		if e != nil || !v.Pending || r.Job.State != "unknown" {
+			t.Fatal("送达不明却没有阻止重发", e)
+		}
+		cmd := modelDecision(t, a, r.Selection, v)
+		cmd.Simulation = false
+		if _, e := a.SubmitModel(ctx, ModelSubmission{ModelApproval: cmd, Stage: true, Dispatch: true}); e == nil {
+			t.Fatal("重启自动放行相同字段")
+		}
+		return
+	}
+	base, err := a.ListIME(ctx)
+	if err != nil || base.Revision != 1 {
+		t.Fatal("意外修改了词表")
+	}
+	q := ModelReview{Job: r.Job.ID, Against: IMERef{Version: 1}}
+	v, err := a.ModelCandidates(ctx, q)
+	if err != nil {
+		t.Fatal("原批无法接手", err)
+	}
+	if pass == 0 {
+		if v.Saved != (cut != "received") || len(v.Items) > 0 || v.Read != "" {
+			t.Fatal("错误推断正式许可")
+		}
+		if cut == "received" {
+			if _, err = a.SaveIMEResult(ctx, IMEResultPermit{Decision: imeDecision(t, a), IMEInput: v.IMEInput, ID: v.ID}); err != nil {
+				t.Fatal("原件重核后保存失败", err)
+			}
+		}
+		if _, err = a.AllowIMEResult(ctx, IMEResultPermit{Decision: imeDecision(t, a), IMEInput: v.IMEInput, ID: v.ID}); err != nil {
+			t.Fatal(err)
+		}
+		v, err = a.ModelCandidates(ctx, q)
+	}
+	if err != nil || !v.Saved || len(v.Items) != 2 || v.Items[0].Code != "zhong qing yin xing" || a.ConfirmDelivery(ctx, v) != nil {
+		t.Fatal("重开没有找到唯一原结果", err)
+	}
+	snap, e := a.data.ReadSnapshot("results", "word-"+v.ID)
+	if e != nil || snap.Revision != 1 {
+		t.Fatal("本批正式结果重复保存")
+	}
+	checkCleared(t, root)
+}
