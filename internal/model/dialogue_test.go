@@ -89,3 +89,22 @@ func TestCallChatDoesNotBorrowWordApprovalOrHistory(t *testing.T) {
 		t.Fatal("按用途分列后合计不得重复", err)
 	}
 }
+
+func TestCallRefusesWrongProfileAndCapacityBeforeAttempt(t *testing.T) {
+	for _, override := range []bool{true, false} {
+		d := open(t, t.TempDir())
+		p := policy.New(d)
+		r := Recipient{Profile: sampleProfile(), Revision: 1, Override: override}
+		if !override {
+			r.Profile.ContextTokens, r.Profile.OutputTokens = 2, 1
+		}
+		q := chatCase(t, d, p, "7", r)
+		if _, err := Call(t.Context(), d, p, q, Fixed("收到")); err == nil {
+			t.Error("问答只能在全局接收方的容量内派发")
+		}
+		report, err := UsageReport(t.Context(), d)
+		if err != nil || len(report.Tasks) != 0 {
+			t.Error("不合格的接收方不得登记尝试")
+		}
+	}
+}

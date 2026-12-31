@@ -103,3 +103,14 @@ func (p ModelPlan) current() bool {
 
 // Step 取核过的步骤名，不能由调用方另传。
 func (p ModelPlan) Step() string { return p.step }
+
+// MessagesFit 保守按 UTF-8 字节与每条角色开销核对输入容量。不能当成真实用量。
+func MessagesFit(messages []Message, available int) bool {
+	for _, m := range messages {
+		if available < 16 || len(m.Content) > available-16 {
+			return false
+		}
+		available -= len(m.Content) + 16
+	}
+	return true
+}

@@ -46,6 +46,9 @@ func (q Request) freeze() (policy.ModelPlan, string, error) {
 			return policy.ModelPlan{}, "", ErrInvalid
 		}
 		x := *q.Dialogue
+		if x.Step == policy.Ask && q.Recipient.Override {
+			return policy.ModelPlan{}, "", ErrInvalid
+		}
 		x.Messages = slices.Clone(x.Messages)
 		x.History = slices.Clone(x.History)
 		plan, err := x.Bind(q.Recipient.Fingerprint())

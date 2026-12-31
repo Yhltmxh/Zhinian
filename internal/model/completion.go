@@ -19,6 +19,10 @@ type completion struct {
 }
 
 func completionBody(p Profile, m []policy.Message) (string, error) {
+	// 不能只依赖工作台预检。最终容量取自本次已核实的模型，防止低容量设置越界。
+	if !policy.MessagesFit(m, p.ContextTokens-p.OutputTokens) {
+		return "", ErrInvalid
+	}
 	raw, err := json.Marshal(completion{Model: p.Name, Messages: m, MaxTokens: p.OutputTokens})
 	if err != nil || len(raw) > 256<<10 {
 		return "", ErrInvalid

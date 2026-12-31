@@ -56,10 +56,7 @@ func Prepare(in Input, turns []Turn, available int) ([]policy.Message, error) {
 		i++
 	}
 	messages = append(messages, policy.Message{Role: "user", Content: in.Question})
-	for _, m := range messages {
-		available -= len(m.Content) + 16
-	}
-	if available < 0 {
+	if !policy.MessagesFit(messages, available) {
 		return nil, ErrLength
 	}
 	return messages, nil

@@ -53,7 +53,7 @@ type intent struct {
 	Model string `json:"model"`
 	// Request 由调用入口从最终不可变载荷计算，不存请求正文。
 	Request string `json:"request"`
-	// Result 是业务内容与模型策略的复用键，不含易变许可和命令键。
+	// Result 用于匹配已有回答。笔记建议按内容和模型策略复用，问答还绑定会话、轮次与读写许可。
 	Result string `json:"result"`
 	// Retry 绑定本次已获批准的所有重叠失败记录。没有核对风险不能重发。
 	Retry string `json:"retry,omitzero"`
