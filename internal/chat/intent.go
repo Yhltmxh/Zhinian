@@ -68,8 +68,8 @@ func explicitIntent(question string) Intent {
 	return Intent{Action: "clarify"}
 }
 
-// VerifyIntent 不信任模拟端或协议端返回的操作。字段、取值和整句要求须一致，不能按子串认定目标。
-func VerifyIntent(question, raw string) (Intent, error) {
+// 模板只接收一个严格的对象。空字符串、显式 null、重复键和额外成员不能代替缺省字段。
+func decodeIntent(question, raw string) (Intent, error) {
 	var v Intent
 	if len(raw) > 1024 || !textOK(question) || json.Unmarshal([]byte(raw), &v, json.RejectUnknownMembers(true)) != nil {
 		return Intent{}, ErrInput
@@ -77,6 +77,27 @@ func VerifyIntent(question, raw string) (Intent, error) {
 	var fields map[string]any
 	if json.Unmarshal([]byte(raw), &fields) != nil || len(fields) != 1 && len(fields) != 2 || (v.Value == "") != (len(fields) == 1) {
 		return Intent{}, ErrInput
+	}
+	switch v.Action {
+	case "summary", "clarify":
+		if v.Value != "" {
+			return Intent{}, ErrInput
+		}
+	case "code", "find":
+		if v.Value == "" {
+			return Intent{}, ErrInput
+		}
+	default:
+		return Intent{}, ErrInput
+	}
+	return v, nil
+}
+
+// VerifyIntent 保留旧演示的整句核对。新版对象使用独立的 VerifyObjectIntent。
+func VerifyIntent(question, raw string) (Intent, error) {
+	v, err := decodeIntent(question, raw)
+	if err != nil {
+		return Intent{}, err
 	}
 	if v.Action == "clarify" && v.Value == "" {
 		return v, nil

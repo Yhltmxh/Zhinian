@@ -216,7 +216,7 @@ func (a *App) chatTurns(ctx context.Context, id string) (ChatView, error) {
 		}
 		entry := ChatEntry{Turn: turn, Task: r.Job.forView(), Step: r.Step, Recipient: r.Recipient.ForHistory()}
 		if r.Step == policy.Understand && r.Job.State == "completed" {
-			proposal, e := chat.VerifyIntent(turn.Question, turn.Answer)
+			proposal, e := r.intent(turn)
 			if e != nil {
 				return ChatView{}, ErrStorage
 			}
@@ -227,6 +227,17 @@ func (a *App) chatTurns(ctx context.Context, id string) (ChatView, error) {
 	}
 	out.Usage = usage.ForJobs(selected)
 	return out, ctx.Err()
+}
+
+// 按原签收的模板复核，不能根据当前设置或返回内容猜测所用协议。
+func (r chatRecord) intent(t chat.Turn) (chat.Intent, error) {
+	if r.Step != policy.Understand || t.Job != r.Job.ID {
+		return chat.Intent{}, ErrInvalid
+	}
+	if r.Recipient.Mode == "isolated" {
+		return chat.VerifyObjectIntent(t.Question, t.Answer)
+	}
+	return chat.VerifyIntent(t.Question, t.Answer)
 }
 
 func (a *App) openTurn(ctx context.Context, r chatRecord, read string) (chat.Turn, error) {

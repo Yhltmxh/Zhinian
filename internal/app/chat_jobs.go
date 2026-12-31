@@ -50,7 +50,7 @@ type ChatPreview struct {
 	query   ChatQuery
 }
 
-// ChatSubmission 只批准一次核对过的模拟发送。签收后重交只取原任务。
+// ChatSubmission 只批准一次核对过的离线发送。签收后重交只取原任务。
 type ChatSubmission struct {
 	// Decision 约束原键、主体和批准修订。
 	Decision
@@ -64,6 +64,8 @@ type ChatSubmission struct {
 	Retry string `json:"retry,omitzero"`
 	// Dispatch 必须由明确的用户操作置为真。
 	Dispatch bool `json:"dispatch"`
+	// Stage 独立同意在原预览期限内为该轮在本机暂存回答，固定演示不使用。
+	Stage bool `json:"stage,omitzero"`
 }
 
 // 只保存任务与冻结引用。原问题和回答由 chat 持有，送达和用量只查 model。
@@ -362,7 +364,7 @@ func (a *App) SubmitChat(ctx context.Context, c ChatSubmission) (ModelJob, error
 	if err := a.canChat(); err != nil {
 		return ModelJob{}, err
 	}
-	if !a.imeDemo {
+	if a.mode() == "local" || (a.trial != nil) != c.Stage {
 		return ModelJob{}, ErrDenied
 	}
 	id := policy.OfflineJob(c.ExpectedIdentity, c.RequestKey)
@@ -395,7 +397,13 @@ func (a *App) SubmitChat(ctx context.Context, c ChatSubmission) (ModelJob, error
 	}
 	cause := c.command(policy.Offline)
 	cause.Retry = c.Retry
-	grant, fresh, err := a.policy.ApproveOffline(ctx, cause, plan, v.Scope, c.Ticket)
+	var grant policy.Receipt
+	var fresh bool
+	if a.trial != nil {
+		grant, fresh, err = a.policy.ApproveIsolated(ctx, cause, plan, v.Scope, c.Ticket, c.Stage)
+	} else {
+		grant, fresh, err = a.policy.ApproveOffline(ctx, cause, plan, v.Scope, c.Ticket)
+	}
 	if err != nil {
 		return ModelJob{}, permissionError(err)
 	}

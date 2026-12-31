@@ -221,14 +221,14 @@ func (a *App) checkedHint(ctx context.Context, p dictionaryPlan, job string) (ch
 		return chat.Operation{}, ErrInvalid
 	}
 	r, err := a.readChatJob(job)
-	if err != nil || r.Session != p.session || r.Step != policy.Understand || r.Job.State != "completed" {
+	if err != nil || r.Recipient.Mode != a.mode() || r.Session != p.session || r.Step != policy.Understand || r.Job.State != "completed" {
 		return chat.Operation{}, ErrDenied
 	}
 	t, err := a.openTurn(ctx, r, p.read)
 	if err != nil {
 		return chat.Operation{}, err
 	}
-	h, err := chat.VerifyIntent(t.Question, t.Answer)
+	h, err := r.intent(t)
 	if err != nil {
 		return chat.Operation{}, ErrInvalid
 	}

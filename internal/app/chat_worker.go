@@ -70,7 +70,7 @@ func (a *App) CancelChat(ctx context.Context, c ModelCancellation) (ModelJob, er
 	if !c.valid() || !digestID.MatchString(c.Job) || c.Item > 1 {
 		return ModelJob{}, ErrInvalid
 	}
-	if !a.imeDemo || a.stopped {
+	if a.mode() == "local" || a.stopped {
 		return ModelJob{}, ErrDenied
 	}
 	s, err := a.policy.Status()
@@ -111,7 +111,7 @@ func (a *App) CancelChat(ctx context.Context, c ModelCancellation) (ModelJob, er
 
 // 使用已有的单一后台循环。一轮在途时不领取下一轮，网络等待不持有任务锁。
 func (a *App) runChats(ctx context.Context) error {
-	if !a.imeDemo {
+	if a.mode() == "local" {
 		return nil
 	}
 	a.mu.Lock()
@@ -161,6 +161,10 @@ func (a *App) restoreChat(ctx context.Context, r chatRecord) (model.Request, cha
 	if err != nil || result != r.Result {
 		return model.Request{}, chat.Turn{}, ErrConflict
 	}
+	plan, err := req.Plan()
+	if err != nil || plan.Digest() != r.Scope || len(plan.Evidence()) != 1 || plan.Evidence()[0] != r.Evidence {
+		return model.Request{}, chat.Turn{}, ErrConflict
+	}
 	req.Job, req.Approval = r.Job.ID, r.Job.Approval
 	return req, t, nil
 }
@@ -200,11 +204,20 @@ func (a *App) processChat(ctx context.Context, want chatRecord) error {
 		if err != nil {
 			return err
 		}
-		send := a.transfer
-		if send == nil {
-			send = model.Fixed(chat.Simulate(*req.Dialogue))
+		var send model.Transport
+		var work context.Context
+		var cancel context.CancelFunc
+		if a.trial != nil {
+			send = a.trial
+			work, cancel = context.WithCancel(ctx)
+		} else {
+			transfer := a.transfer
+			if transfer == nil {
+				transfer = model.Fixed(chat.Simulate(*req.Dialogue))
+			}
+			send = transfer
+			work, cancel = context.WithTimeout(ctx, 30*time.Second)
 		}
-		work, cancel := context.WithTimeout(ctx, 30*time.Second)
 		a.inFlight = modelFlight{recipient: r.Recipient, approval: r.Job.Approval, chatRead: r.Read, chatStore: r.Store, cancel: cancel}
 		a.mu.Unlock()
 		wait, e := model.Call(work, a.data, a.policy, req, send)
@@ -239,6 +252,9 @@ func (a *App) processChat(ctx context.Context, want chatRecord) error {
 			state = "not_sent"
 		}
 	case "received":
+		if r.Recipient.Mode == "isolated" {
+			return a.finishIsolatedChat(ctx, r, out)
+		}
 		state = "restricted"
 		if !r.Job.Cancelled {
 			// 回答已保存而任务进度未更新时，按当前读权核对即可。撤销保存不能使已有回答消失。
@@ -289,4 +305,84 @@ func (a *App) processChat(ctx context.Context, want chatRecord) error {
 	}
 	_, err = a.saveChatJob(r, state)
 	return err
+}
+
+// 持应用锁先核对已落稳的原消息，再续验暂存。清理两代之后才更新任务，
+// 中断后只核对已有正式回答，不能从已撤下的暂存或演示样本补造内容。
+func (a *App) finishIsolatedChat(ctx context.Context, r chatRecord, out model.Outcome) error {
+	state, err := a.verifyChatResponse(ctx, r, out)
+	switch {
+	case ctx.Err() != nil:
+		return ctx.Err()
+	case errors.Is(err, ErrDenied), errors.Is(err, policy.ErrDenied):
+		state = "restricted"
+	case err != nil:
+		return err
+	}
+	if state == "invalid" {
+		err = model.Reject(a.data, r.Job.ID, r.Job.Approval, r.Result)
+	} else if out.Staged {
+		err = model.ClearResponse(a.data, r.Job.ID, r.Job.Approval, out)
+	}
+	if err != nil {
+		return modelError(err)
+	}
+	if r.Job.State != state {
+		_, err = a.saveChatJob(r, state)
+	}
+	return err
+}
+
+func (a *App) verifyChatResponse(ctx context.Context, r chatRecord, out model.Outcome) (string, error) {
+	s, err := a.policy.Status()
+	if err != nil {
+		return "", permissionError(err)
+	}
+	session := a.chatSession(s, r.Session)
+	if session.Read == "" {
+		return "restricted", nil
+	}
+	stored, err := a.openTurn(ctx, r, session.Read)
+	if err != nil {
+		return "", err
+	}
+	if stored.Answer != "" {
+		if !out.Matches(stored.Answer) {
+			return "", ErrStorage
+		}
+		if r.Step == policy.Understand {
+			if _, err := r.intent(stored); err != nil {
+				return "", ErrStorage
+			}
+		}
+		return "completed", nil
+	}
+	if r.Job.Cancelled || !out.Staged || !s.CanStage(r.Job.Approval, r.Scope) {
+		return "restricted", nil
+	}
+	req, t, err := a.restoreChat(ctx, r)
+	if err != nil {
+		return "", err
+	}
+	answer, stage, err := model.ReadResponse(ctx, a.data, a.policy, req)
+	if err != nil {
+		return "", modelError(err)
+	}
+	if !out.Matches(answer) {
+		return "", ErrStorage
+	}
+	t.Answer = answer
+	if r.Step == policy.Understand {
+		if _, err = r.intent(t); err != nil {
+			return "invalid", nil
+		}
+	}
+	msg := chat.Record{Session: r.Session, Turn: t}
+	if err = msg.SaveStaged(ctx, a.data, a.policy, r.Store, stage); err != nil {
+		if errors.Is(err, chat.ErrInput) {
+			return "invalid", nil
+		}
+		return "", chatError(err)
+	}
+	return "completed", nil
 }
