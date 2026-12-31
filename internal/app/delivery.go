@@ -44,6 +44,24 @@ func (a *App) ConfirmDelivery(ctx context.Context, result any) error {
 			return ErrConflict
 		}
 		before = v.Head
+	case DictionaryView:
+		proof := newIMEProof()
+		defer proof.close()
+		current, err := a.dictionaryWithProof(ctx, v.plan, proof)
+		if err != nil {
+			return err
+		}
+		if !reflect.DeepEqual(v, current) {
+			return ErrConflict
+		}
+		// 慢读取或重算期间临时接收可能到期，直到核对完整视图后才交接并释放原件。
+		if err = a.policy.CheckLookup(v.Session, v.Intake, false); err != nil {
+			return permissionError(err)
+		}
+		if !proof.valid() {
+			return ErrConflict
+		}
+		before = v.Head
 	case ChatJobs:
 		current, err := a.listChatJobs(ctx)
 		if err != nil {

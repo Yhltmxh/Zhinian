@@ -55,6 +55,8 @@ type Status struct {
 	imeStores map[string]string
 	// 最近的结果存储决定。已撤销的键对应空值，曾保存过不等于允许继续写。
 	resultStores map[string]string
+	// resultRefs 按每批最近保存决定定位选材。不可直接向页面交付。
+	resultRefs []ResultRef
 	// 包含已撤销的阅读决定，只校验曾获准的版本不能从清单消失。
 	imeLatestRead uint64
 	// 模拟记录只供重新固定原件并核对当前选项后辨认。不会授予传输能力。
@@ -106,6 +108,7 @@ func (p *Policy) Status() (Status, error) {
 // 当前修订内重建有效决定。单次备份由签收任务展示和撤销，不列作可继续使用的权限。
 func (p *Policy) status(d decisions) Status {
 	result := Status{chatCreated: make(map[string]time.Time), chatStores: make(map[string]string), Head: p.head(d), simulated: make(map[string]Grant), offline: make(map[string]OfflinePermit), reads: make(map[string]string), categories: make(map[string]string), imeStores: make(map[string]string), resultStores: make(map[string]string)}
+	resultOffset := map[string]int{}
 	revoked := map[string]bool{}
 	seen := map[string]bool{}
 	now := p.now()
@@ -194,12 +197,16 @@ func (p *Policy) status(d decisions) Status {
 		if c.Source == "ime-result" && c.Action == Store {
 			key := c.Collection + c.Records[0]
 			if _, seen := result.resultStores[key]; !seen {
+				resultOffset[key] = len(result.resultRefs)
+				result.resultRefs = append(result.resultRefs, ResultRef{Mode: c.Collection, Record: c.Records[0], Input: c.WordInput, Revision: c.ExpectedRevision + 1})
 				if revoked[id] {
 					result.resultStores[key] = ""
 				} else {
 					result.resultStores[key] = id
 				}
 			} else {
+				// 逆序扫描。沿用最新许可中的输入，时间回到首次保存批准，不能用重授时间推断历史比较版。
+				result.resultRefs[resultOffset[key]].Revision = c.ExpectedRevision + 1
 				continue
 			}
 		}
@@ -355,3 +362,18 @@ func (d decisions) signedStore(grant string, c LocalCommand) bool {
 	}
 	return d.Entries[c.ExpectedRevision].Hash == c.hash()
 }
+
+// ResultRef 只用于定位原有结果和选材依据。打开时仍须核对原件、用途及读权。
+type ResultRef struct {
+	// Mode 对应本地、样本或离线任务。
+	Mode string
+	// Record 绑定已保存的原结果。
+	Record string
+	// Input 绑定选材引用，不含正文。
+	Input string
+	// Revision 标记首次保存批准时刻，便于核对当时已有哪些版本。
+	Revision uint64
+}
+
+// ResultRefs 返回每批一次的定位依据。无权读取的项只能用于提示范围不完整。
+func (s Status) ResultRefs() []ResultRef { return slices.Clone(s.resultRefs) }

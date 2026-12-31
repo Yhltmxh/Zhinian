@@ -3,6 +3,7 @@ package httpui
 import (
 	"encoding/json/v2"
 	"io"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -120,4 +121,38 @@ func TestChatIntakeBeforeBody(t *testing.T) {
 	}
 	check("preview", grant.ID)
 	check("send", grant.ID)
+}
+
+func TestChatDictionaryLocalOnly(t *testing.T) {
+	s, token := chatServer(t)
+	var id string
+	archiveAPI(t, s, token, "chat/new", basis(t, s, token, "1"), 200, &id)
+	archiveAPI(t, s, token, "chat/read", app.ChatRead{Decision: basis(t, s, token, "2"), Session: id}, 200, nil)
+	var permit string
+	start := basis(t, s, token, "3")
+	archiveAPI(t, s, token, "chat/local", map[string]any{"session": id, "head": map[string]any{"identity": start.ExpectedIdentity, "revision": start.ExpectedRevision}}, 200, &permit)
+	raw, _ := json.Marshal(app.DictionaryQuestion{Session: id, Intake: permit, Text: "查看词典"})
+	lookup := func() *http.Request {
+		r := request("POST", "/api/chat/dictionary", string(raw), token)
+		r.Header.Set("X-Zhinian-Chat", id)
+		r.Header.Set("X-Zhinian-Upload", permit)
+		return r
+	}
+	w := serve(s, lookup())
+	var v app.DictionaryView
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &v) != nil || v.Status != "absent" || v.Check == "" {
+		t.Fatal("空白会话应能在本机查词典", w.Code)
+	}
+	if serve(s, lookup()).Code != 403 {
+		t.Fatal("不能重复接收")
+	}
+	check := map[string]string{"session": id, "check": v.Check}
+	archiveAPI(t, s, token, "chat/recheck", check, 200, nil)
+	check["text"] = "夹带本句"
+	archiveAPI(t, s, token, "chat/recheck", check, 400, nil)
+	var jobs app.ChatJobs
+	archiveAPI(t, s, token, "chat/jobs", nil, 200, &jobs)
+	if jobs.Gap || len(jobs.Jobs) != 0 || jobs.Overall.Count != 0 {
+		t.Fatal("查词不得请求模型")
+	}
 }

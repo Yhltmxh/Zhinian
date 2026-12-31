@@ -32,6 +32,8 @@ type Policy struct {
 	mu      *sync.Mutex
 	now     func() time.Time
 	collect map[string]intake
+	// 只作本机查询的接收窗口，不能转成保存或派发许可。
+	lookups map[string]lookupWindow
 	initial string
 	// 只签本进程展示过的模拟预览，重启失效。不得和策略身份或服务凭据混用。
 	simulationKey string
