@@ -887,7 +887,7 @@ export async function checkDeepSeek(browser, part = "all") {
       );
     if (part === "all")
       console.log(
-        "空列表、拒存、另一说法、双向接手、丢回执、停止与双页旧修订通过",
+        "撤权重授、待审候选、空列表、拒存、另一说法、双向接手、丢回执、停止与双页旧修订通过",
       );
   });
 }
