@@ -63,13 +63,66 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 		}
 		v, err := s.App.ChatTurns(ctx, q.Session)
 		s.sendReading(w, r, v, err)
-	case "/api/chat/local":
+	case "/api/chat/local", "/api/chat/edit-input":
 		var c app.DictionaryAccess
 		if !s.command(w, r, &c) {
 			return
 		}
-		id, err := s.App.AllowDictionaryInput(ctx, c)
+		allow := s.App.AllowDictionaryInput
+		if r.URL.Path == "/api/chat/edit-input" {
+			allow = s.App.AllowEditInput
+		}
+		id, err := allow(ctx, c)
 		businessReply(w, 200, id, err)
+	case "/api/chat/review":
+		var c app.DictionaryReview
+		if !s.command(w, r, &c) {
+			return
+		}
+		v, err := s.App.ReviewDictionary(ctx, c)
+		businessReply(w, 200, v, err)
+	case "/api/chat/change":
+		session, grant, ok := chatBody(r)
+		if !ok {
+			fail(w, 400, "invalid")
+			return
+		}
+		parsed := true
+		v, err := s.App.ReceiveDictionaryEdit(ctx, session, grant, func() (app.EditCommand, error) {
+			var c app.EditCommand
+			parsed = s.command(w, r, &c)
+			if !parsed {
+				return c, app.ErrInvalid
+			}
+			return c, nil
+		})
+		if parsed {
+			businessReply(w, 200, v, err)
+		}
+	case "/api/chat/edits":
+		var q struct {
+			// Session 只列出用户指明的会话。
+			Session string `json:"session"`
+		}
+		if !s.command(w, r, &q) {
+			return
+		}
+		v, err := s.App.ListDictionaryEdits(ctx, q.Session)
+		s.sendReading(w, r, v, err)
+	case "/api/chat/edit":
+		var q app.EditRef
+		if !s.command(w, r, &q) {
+			return
+		}
+		v, err := s.App.OpenDictionaryEdit(ctx, q)
+		s.sendReading(w, r, v, err)
+	case "/api/chat/prepare":
+		var c app.EditPrepare
+		if !s.command(w, r, &c) {
+			return
+		}
+		v, err := s.App.PrepareDictionaryEdit(ctx, c)
+		businessReply(w, 200, v, err)
 	case "/api/chat/dictionary":
 		session, grant, ok := chatBody(r)
 		if !ok {

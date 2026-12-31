@@ -156,3 +156,71 @@ func TestChatDictionaryLocalOnly(t *testing.T) {
 		t.Fatal("查词不得请求模型")
 	}
 }
+
+func TestChatDictionaryWorkUsesSeparateDecisionAndSameVersion(t *testing.T) {
+	s, token := chatServer(t)
+	var id string
+	archiveAPI(t, s, token, "chat/new", basis(t, s, token, "1"), 200, &id)
+	archiveAPI(t, s, token, "chat/read", app.ChatRead{Decision: basis(t, s, token, "2"), Session: id}, 200, nil)
+	start := basis(t, s, token, "3")
+	q := map[string]any{"session": id, "head": map[string]any{"identity": start.ExpectedIdentity, "revision": start.ExpectedRevision}}
+	post := func(path, grant string, data any, status int, output any) {
+		t.Helper()
+		raw, _ := json.Marshal(data)
+		r := request("POST", "/api/chat/"+path, string(raw), token)
+		r.Header.Set("X-Zhinian-Chat", id)
+		r.Header.Set("X-Zhinian-Upload", grant)
+		w := serve(s, r)
+		if w.Code != status {
+			t.Fatal(path, w.Code, status)
+		}
+		if status != 200 && strings.Contains(w.Body.String(), "知年短语") {
+			t.Fatal("失败响应含词条")
+		}
+		if output != nil && json.Unmarshal(w.Body.Bytes(), output) != nil {
+			t.Fatal("无法读取响应")
+		}
+	}
+	var read string
+	archiveAPI(t, s, token, "chat/local", q, 200, &read)
+	var v app.DictionaryView
+	post("dictionary", read, app.DictionaryQuestion{Session: id, Intake: read, Text: "新增快捷短语 知年短语 短码 zn"}, 200, &v)
+	var intake string
+	cmd := app.EditCommand{Decision: start, EditRef: app.EditRef{Session: id}, Check: v.Check, Change: v.Change}
+	archiveAPI(t, s, token, "chat/local", q, 200, &read)
+	post("change", read, cmd, 403, nil)
+	archiveAPI(t, s, token, "chat/edit-input", q, 200, &intake)
+	post("dictionary", intake, app.DictionaryQuestion{Session: id, Intake: intake, Text: "查词"}, 403, nil)
+	var work app.EditRef
+	post("change", intake, cmd, 200, &work)
+	post("change", intake, cmd, 403, nil)
+	archiveAPI(t, s, token, "chat/edit-input", q, 200, &intake)
+	raw, _ := json.Marshal(cmd)
+	var bad map[string]any
+	json.Unmarshal(raw, &bad)
+	bad["origin"] = "伪造"
+	post("change", intake, bad, 400, nil)
+	var list app.DictionaryEdits
+	archiveAPI(t, s, token, "chat/edits", map[string]any{"session": id}, 200, &list)
+	if len(list.Items) != 1 || list.Items[0].EditRef != work {
+		t.Fatal("未查到同一待办")
+	}
+	var p app.DictionaryEdit
+	archiveAPI(t, s, token, "chat/edit", work, 200, &p)
+	if p.After == nil || p.After.Text != "知年短语" || p.Blocked {
+		t.Fatal("未交付本机差异")
+	}
+	var offer app.EditPermit
+	archiveAPI(t, s, token, "chat/prepare", app.EditPrepare{EditRef: work, Decision: basis(t, s, token, "4"), Check: p.Check}, 200, &offer)
+	save := app.IMESave{Decision: basis(t, s, token, "5"), Grant: offer.Grant, Edit: work, Check: p.Check}
+	var done app.IMESaved
+	archiveAPI(t, s, token, "ime/save", save, 200, &done)
+	if done.Version != 1 {
+		t.Fatal("未用原词表保存路径")
+	}
+	result := archiveAPI(t, s, token, "chat/edit", work, 200, nil)
+	if strings.Contains(result, "知年短语") || !strings.Contains(result, "receipt") {
+		t.Fatal("未经新版许可泄露正文或缺回执")
+	}
+	archiveAPI(t, s, token, "chat/review", map[string]any{"choice": "resume", "requestKey": save.RequestKey, "session": id, "review": "非法"}, 400, nil)
+}
