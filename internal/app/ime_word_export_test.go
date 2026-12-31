@@ -39,10 +39,19 @@ func chosenTrial(t *testing.T, f noteCase, mode string) (IMECandidates, []draftR
 	if mode == "hand" {
 		return IMECandidates{}, append(rows, draftRow{Row: ime.Row{ID: strings.Repeat("b", 32), Kind: "word", Text: "重庆银行", Code: "chong qing yin hang", Selected: true}})
 	}
-	a.imeDemo = mode == "sample"
+	a.imeDemo = mode == "sample" || mode == "offline"
 	selection := f.choose(t)
 	q := sampleChoice(selection, f.base)
-	if !a.imeDemo {
+	if mode == "offline" {
+		if _, err := a.SetModelSettings(ctx, modelChange()); err != nil {
+			t.Fatal(err)
+		}
+		j := submitted(t, a, offlineDecision(t, a, selection))
+		if err := a.runModels(ctx); err != nil {
+			t.Fatal(err)
+		}
+		q.Mode, q.Task = "offline", j.ID
+	} else if !a.imeDemo {
 		q = localChoice(selection, f.base)
 	}
 	v := preparedReview(t, a, q)
@@ -63,7 +72,7 @@ func chosenTrial(t *testing.T, f noteCase, mode string) (IMECandidates, []draftR
 
 func TestIMEWordTrialBytes(t *testing.T) {
 	var saved, old [2]string
-	for _, mode := range []string{"hand", "local", "sample"} {
+	for _, mode := range []string{"hand", "local", "sample", "offline"} {
 		t.Run(mode, func(t *testing.T) {
 			a, data, root := exportFixture(t)
 			f := attachDictionaryNote(t, a, data, root, t.TempDir(), trialNote)
@@ -105,12 +114,21 @@ func TestIMEWordTrialBytes(t *testing.T) {
 			if text, err := os.ReadFile(f.file); err != nil || string(text) != trialNote {
 				t.Fatal("未保持原笔记")
 			}
+			if mode == "offline" {
+				assertOneAttempt(t, a)
+			}
 			t.Logf("第二版两表 %d 与 %d 字节，回退后 %d 与 %d 字节", len(two[0]), len(two[1]), len(one[0]), len(one[1]))
 		})
 	}
 }
 
 func TestIMEWordWithdrawAndRebuild(t *testing.T) {
+	for _, mode := range []string{"sample", "offline"} {
+		t.Run(mode, func(t *testing.T) { checkWithdrawAndRebuild(t, mode) })
+	}
+}
+
+func checkWithdrawAndRebuild(t *testing.T, mode string) {
 	t.Setenv("LOCALAPPDATA", t.TempDir())
 	data, root, vault := t.TempDir(), t.TempDir(), t.TempDir()
 	var ref, base IMERef
@@ -121,7 +139,7 @@ func TestIMEWordWithdrawAndRebuild(t *testing.T) {
 		a := reopenIME(t, data, root)
 		f := attachDictionaryNote(t, a, data, root, vault, trialNote)
 		base = f.base
-		v, rows := chosenTrial(t, f, "sample")
+		v, rows := chosenTrial(t, f, mode)
 		copy := suggestedRow(t, v.Items[0], 3)
 		copy.Code = "zhong qing yin hang"
 		rows[1].Selected = false
@@ -157,7 +175,7 @@ func TestIMEWordWithdrawAndRebuild(t *testing.T) {
 		if _, err := a.CompareIME(ctx, compare); err == nil {
 			t.Fatal("比较缺少来源")
 		}
-		if p, err := a.IMECandidates(ctx, sampleChoice(v.Selection, ref)); err == nil || len(p.Items) != 0 {
+		if p, err := a.IMECandidates(ctx, IMECandidateQuery{IMEInput: v.IMEInput, Against: ref}); err == nil || len(p.Items) != 0 {
 			t.Fatal("部分交付受限建议")
 		}
 		panel := exportPanel(t, a)
@@ -173,6 +191,10 @@ func TestIMEWordWithdrawAndRebuild(t *testing.T) {
 	}
 	fresh := t.TempDir()
 	a := reopenIME(t, data, fresh)
+	a.imeDemo = true
+	if mode == "offline" {
+		assertOneAttempt(t, a)
+	}
 	if _, err := a.OpenIME(ctx, ref); err == nil {
 		t.Fatal("重启恢复旧来源")
 	}
@@ -191,9 +213,15 @@ func TestIMEWordWithdrawAndRebuild(t *testing.T) {
 }
 
 func TestIMEWordStagedSource(t *testing.T) {
+	for _, mode := range []string{"sample", "offline"} {
+		t.Run(mode, func(t *testing.T) { checkStagedSource(t, mode) })
+	}
+}
+
+func checkStagedSource(t *testing.T, mode string) {
 	f := noteFixture(t)
 	a, ctx := f.a, t.Context()
-	_, rows := chosenTrial(t, f, "sample")
+	_, rows := chosenTrial(t, f, mode)
 	commitRows(t, a, acceptRows(t, a, f.base, rows))
 	ref := allowVersion(t, a, 2)
 	_, cmd := exportOffer(t, a, exportQuery(t, a, ref, "first", ""))
@@ -224,6 +252,12 @@ func TestIMEWordStagedSource(t *testing.T) {
 }
 
 func TestIMEWordRestartSingleWithdrawal(t *testing.T) {
+	for _, mode := range []string{"sample", "offline"} {
+		t.Run(mode, func(t *testing.T) { checkRestartSingleWithdrawal(t, mode) })
+	}
+}
+
+func checkRestartSingleWithdrawal(t *testing.T, mode string) {
 	t.Setenv("LOCALAPPDATA", t.TempDir())
 	data, root, vault := t.TempDir(), t.TempDir(), t.TempDir()
 	var second IMERef
@@ -231,7 +265,7 @@ func TestIMEWordRestartSingleWithdrawal(t *testing.T) {
 	t.Run("保存", func(t *testing.T) {
 		a := reopenIME(t, data, root)
 		f := attachDictionaryNote(t, a, data, root, vault, trialNote)
-		v, rows := chosenTrial(t, f, "sample")
+		v, rows := chosenTrial(t, f, mode)
 		tag = v.Selection.Fields[1].Grant
 		commitRows(t, a, acceptRows(t, a, f.base, rows))
 		second = allowVersion(t, a, 2)
@@ -246,6 +280,9 @@ func TestIMEWordRestartSingleWithdrawal(t *testing.T) {
 				t.Fatal(err)
 			}
 			a.imeDemo = true
+			if mode == "offline" {
+				assertOneAttempt(t, a)
+			}
 			if !withdrawn {
 				if v := openVersion(t, a, second); len(v.Traces) != 1 {
 					t.Fatal("重启丢失原出处")
@@ -257,5 +294,13 @@ func TestIMEWordRestartSingleWithdrawal(t *testing.T) {
 				t.Fatal("重启后恢复已经失权的模拟建议")
 			}
 		})
+	}
+}
+
+func assertOneAttempt(t *testing.T, a *App) {
+	t.Helper()
+	v := jobsPanel(t, a)
+	if len(v.Jobs) != 1 || len(v.Usage.Tasks) != 1 || v.Usage.All.Count != 1 || v.Usage.All.Total.Known != "150" || v.Usage.All.Uncertain != 0 {
+		t.Fatal("离线请求未按原任务只计算一次")
 	}
 }
