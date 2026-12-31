@@ -12,26 +12,40 @@ import (
 
 const objectStep = "dictionary-v2"
 
-func objectKey(resultKey string) string { return hash("isolated-words-v2\x00", []byte(resultKey)) }
+// WordAttempt 在相同选材和设置下区分原任务与另批的尝试。同一任务重开仍得到同一批次。
+type WordAttempt struct {
+	// Result 是请求查重键，仍由模型入口核实。
+	Result string
+	// Job 是原签收号，一个词条任务只能派发一次。
+	Job string
+}
+
+func (a WordAttempt) key() string {
+	if !fingerprint.MatchString(a.Result) || !fingerprint.MatchString(a.Job) {
+		return ""
+	}
+	return hash("isolated-words-v2\x00", []byte(a.Result+a.Job))
+}
 
 // ExtractWordObject 只核验第二版模板的唯一对象，不能降回旧样本或猜测字段。
 // 暂存依据只在持有原件的这一次交接内使用，不能单凭解析成功提交结果。
-func ExtractWordObject(fields []WordInput, raw []byte, resultKey string, stage policy.Staged) (WordBatch, error) {
+func ExtractWordObject(fields []WordInput, raw []byte, attempt WordAttempt, stage policy.Staged) (WordBatch, error) {
 	var reply struct {
 		// Candidates 必须是显式数组。空数组表示确实没有建议。
 		Candidates jsontext.Value `json:"candidates"`
 	}
-	if len(raw) > 64<<10 || !fingerprint.MatchString(resultKey) || json.Unmarshal(raw, &reply, json.RejectUnknownMembers(true)) != nil || reply.Candidates.Kind() != '[' {
+	key := attempt.key()
+	if len(raw) > 64<<10 || key == "" || json.Unmarshal(raw, &reply, json.RejectUnknownMembers(true)) != nil || reply.Candidates.Kind() != '[' {
 		return WordBatch{}, ErrWords
 	}
 	b, err := ExtractWords(fields, nil, reply.Candidates)
 	if err != nil {
 		return WordBatch{}, err
 	}
-	b.Key = objectKey(resultKey)
+	b.Key = key
 	b.result.Mode, b.result.Key, b.result.Step = "offline", b.Key, objectStep
 	b.result.Answer = hash("", raw)
-	b.stage, b.resultKey = stage, resultKey
+	b.stage, b.attempt = stage, attempt
 	for _, f := range fields {
 		b.origins = append(b.origins, policy.Origin(f.Field, f.Text, f.Evidence))
 	}
@@ -44,11 +58,11 @@ func ExtractWordObject(fields []WordInput, raw []byte, resultKey string, stage p
 }
 
 // WordObjectRef 只定位已核验的一批建议，供核对保存进度和申请阅读。没有候选或暂存依据。
-func WordObjectRef(resultKey, record string) (WordBatch, error) {
-	if !fingerprint.MatchString(resultKey) || !fingerprint.MatchString(record) {
+func WordObjectRef(attempt WordAttempt, record string) (WordBatch, error) {
+	k := attempt.key()
+	if k == "" || !fingerprint.MatchString(record) {
 		return WordBatch{}, ErrWords
 	}
-	k := objectKey(resultKey)
 	return WordBatch{Key: k, record: record, result: wordResult{Key: k, Step: objectStep, Mode: "offline"}}, nil
 }
 

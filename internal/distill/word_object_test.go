@@ -14,7 +14,7 @@ func TestWordObjectStrictEvidence(t *testing.T) {
 	wrap := func(array string) string { return `{"candidates":` + array + "}" }
 	array := "[" + wordOne + "," + wordTwo + "]"
 	check := func(raw string) (WordBatch, error) {
-		return ExtractWordObject(fields, []byte(raw), key, policy.Staged{})
+		return ExtractWordObject(fields, []byte(raw), WordAttempt{Result: key, Job: strings.Repeat("5", 64)}, policy.Staged{})
 	}
 	b, err := check(wrap(array))
 	if err != nil || len(b.Items) != 2 || b.Items[0].Text != "重庆银行" || b.Items[1].Code != "znpg" || b.result.Step != "dictionary-v2" || b.result.Mode != "offline" || b.Record() == "" {
@@ -78,7 +78,7 @@ func TestWordObjectCannotSaveWithOnlyResultGrant(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := ExtractWordObject(wordInputs(), []byte(`{"candidates":[`+wordOne+`]}`), strings.Repeat("2", 64), policy.Staged{})
+	b, err := ExtractWordObject(wordInputs(), []byte(`{"candidates":[`+wordOne+`]}`), WordAttempt{Result: strings.Repeat("2", 64), Job: strings.Repeat("5", 64)}, policy.Staged{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,7 +111,7 @@ func TestReopenWordObjectOnlyWithOriginalGrants(t *testing.T) {
 		t.Fatal(err)
 	}
 	fields, key := wordInputs(), strings.Repeat("4", 64)
-	b, err := ExtractWordObject(fields, []byte(`{"candidates":[`+wordOne+`]}`), key, policy.Staged{})
+	b, err := ExtractWordObject(fields, []byte(`{"candidates":[`+wordOne+`]}`), WordAttempt{Result: key, Job: strings.Repeat("5", 64)}, policy.Staged{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +128,7 @@ func TestReopenWordObjectOnlyWithOriginalGrants(t *testing.T) {
 	if _, err = d.SaveSnapshot("results", "word-"+b.Key, 0, raw); err != nil {
 		t.Fatal(err)
 	}
-	ref, err := WordObjectRef(key, b.Record())
+	ref, err := WordObjectRef(b.attempt, b.Record())
 	if err != nil || ref.Key != b.Key || ref.Record() != b.Record() || len(ref.Items) != 0 {
 		t.Fatal("结果定位不完整", err)
 	}
@@ -140,13 +140,15 @@ func TestReopenWordObjectOnlyWithOriginalGrants(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, change := range []string{"", "key", "record", "answer", "evidence", "text", "order", "read"} {
+	for _, change := range []string{"", "key", "job", "record", "answer", "evidence", "text", "order", "read"} {
 		copy := slices.Clone(fields)
-		k, r, g, a := key, b.Record(), read.ID, b.result.Answer
+		attempt, r, g, a := b.attempt, b.Record(), read.ID, b.result.Answer
 		other := strings.Repeat("9", 64)
 		switch change {
 		case "key":
-			k = other
+			attempt.Result = other
+		case "job":
+			attempt.Job = other
 		case "record":
 			r = other
 		case "answer":
@@ -160,7 +162,7 @@ func TestReopenWordObjectOnlyWithOriginalGrants(t *testing.T) {
 		case "read":
 			g = "G" + other
 		}
-		ref, e := WordObjectRef(k, r)
+		ref, e := WordObjectRef(attempt, r)
 		if e != nil {
 			t.Fatal(e)
 		}

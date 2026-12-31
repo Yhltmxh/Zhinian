@@ -136,7 +136,7 @@ type stagedPin struct{}
 func (stagedPin) Valid() bool { return true }
 
 func TestStagedWordRechecksContentAtCommit(t *testing.T) {
-	for _, change := range []string{"original", "text", "evidence", "result", "answer", "release"} {
+	for _, change := range []string{"original", "text", "evidence", "result", "job", "answer", "release"} {
 		t.Run(change, func(t *testing.T) {
 			d := open(t, t.TempDir())
 			tr := testTrial(t, func(w http.ResponseWriter, _ *http.Request) {
@@ -165,14 +165,16 @@ func TestStagedWordRechecksContentAtCommit(t *testing.T) {
 			for i, f := range req.Fields {
 				fields = append(fields, distill.WordInput{Field: f.Field, Text: f.Text, Evidence: plan.Evidence()[i]})
 			}
-			key := out.Result
+			attempt := distill.WordAttempt{Result: out.Result, Job: req.Job}
 			switch change {
 			case "text":
 				fields[0].Text = "重庆银行伪造标题"
 			case "evidence":
 				fields[1].Evidence = id("1")
 			case "result":
-				key = id("2")
+				attempt.Result = id("2")
+			case "job":
+				attempt.Job = id("8")
 			case "answer":
 				raw += " "
 			case "release":
@@ -180,7 +182,7 @@ func TestStagedWordRechecksContentAtCommit(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			batch, err := distill.ExtractWordObject(fields, []byte(raw), key, stage)
+			batch, err := distill.ExtractWordObject(fields, []byte(raw), attempt, stage)
 			if err != nil {
 				t.Fatal(err)
 			}

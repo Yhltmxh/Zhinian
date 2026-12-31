@@ -11,6 +11,10 @@ import (
 	"github.com/Yhltmxh/Zhinian/internal/policy"
 )
 
+func (r modelRecord) wordAttempt() distill.WordAttempt {
+	return distill.WordAttempt{Result: r.Result, Job: r.Job.ID}
+}
+
 // 先核对原尝试和选材。结果已保存时只认正式结果，未另批阅读时只返回申请许可所需的编号。
 // 没有正式结果才可使用仍在期限内的暂存，必须重建原清单，不得换成演示样本或当前设置。
 func (a *App) isolatedWords(ctx context.Context, in modelInput, r modelRecord) (distill.WordBatch, error) {
@@ -37,7 +41,7 @@ func (a *App) isolatedWords(ctx context.Context, in modelInput, r modelRecord) (
 		inputs[i] = distill.WordInput{Field: f.Kind, Text: f.Text, Evidence: r.Evidence[i]}
 	}
 	if r.WordRecord != "" {
-		ref, e := distill.WordObjectRef(result, r.WordRecord)
+		ref, e := distill.WordObjectRef(r.wordAttempt(), r.WordRecord)
 		if e != nil {
 			return empty, ErrStorage
 		}
@@ -73,7 +77,7 @@ func (a *App) isolatedWords(ctx context.Context, in modelInput, r modelRecord) (
 	if !out.Matches(answer) {
 		return empty, ErrStorage
 	}
-	b, err := distill.ExtractWordObject(inputs, []byte(answer), result, stage)
+	b, err := distill.ExtractWordObject(inputs, []byte(answer), r.wordAttempt(), stage)
 	if err != nil {
 		return empty, ErrInvalid
 	}
@@ -203,7 +207,7 @@ const (
 func (a *App) reviewWordStage(r modelRecord, out model.Outcome, s policy.Status, sourceLost bool) (wordStageState, error) {
 	reason := wordDiscardReason(r, out, s, sourceLost)
 	if _, known := s.ResultStore("offline", r.WordRecord); r.WordRecord != "" && known {
-		ref, err := distill.WordObjectRef(r.Result, r.WordRecord)
+		ref, err := distill.WordObjectRef(r.wordAttempt(), r.WordRecord)
 		if err != nil {
 			return wordStageDone, ErrStorage
 		}

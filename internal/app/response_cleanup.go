@@ -138,7 +138,7 @@ func (a *App) responseAvailable(ref model.ResponseRef, out model.Outcome) bool {
 	if out.Staged && wordDiscardReason(r, out, s, false) == "" {
 		return true
 	}
-	b, err := distill.WordObjectRef(r.Result, r.WordRecord)
+	b, err := distill.WordObjectRef(r.wordAttempt(), r.WordRecord)
 	return err == nil && b.PublishedObject(a.data, s)
 }
 

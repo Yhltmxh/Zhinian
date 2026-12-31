@@ -73,6 +73,8 @@ node web/deepseek-e2e.mjs
 
 `TestIsolatedRetryWhileTurnUnavailable` 在问答和理解本句的三个强停时点分别移走原消息。清理后在新会话另批同一句，再问无关问题。各执行一次，旧任务仍待核。放回原消息后只补原进度，三份用量按原尝试核对。
 
+`TestIsolatedRetrySeparatesBatches` 在词条结果失联后另批，同一请求分别返回原回答、空列表和调换顺序的建议。新批可单独拒存，旧读权和暂缓决定不能落到新批。原件放回后两批可独立核对。`TestStagedWordRechecksContentAtCommit` 另在提交前替换原任务号，必须拒绝写入。
+
 [3C 的真实请求](../roadmap.md#首次真实-api-交付怎样验收)只在另获授权的 Windows 实例逐次进行。自动检查不使用真实凭据，不调用 DeepSeek。离线结果、Windows 实测和平台证据分别记录。
 
 ## 提交与 PR 消息检查

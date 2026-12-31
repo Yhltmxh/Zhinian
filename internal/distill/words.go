@@ -58,8 +58,9 @@ type WordBatch struct {
 	// stage 只为隔离回答在原件仍固定时做最后一次复核，绝不序列化。
 	stage policy.Staged
 	// origins 只存核对时计算的字段摘要，不能用相同选区加伪造的标题代替原件。
-	origins   []policy.WordOrigin
-	resultKey string
+	origins []policy.WordOrigin
+	// attempt 绑定本批的原请求和签收号，另批不能借用原决定。
+	attempt WordAttempt
 }
 
 // ExtractWords 从一个本地选择或一份完整的离线回答核对候选。二者互斥。

@@ -94,7 +94,7 @@ func (b WordBatch) Save(ctx context.Context, data *local.Data, p *policy.Policy,
 		return ErrWords
 	}
 	if b.result.Step == objectStep {
-		if err := p.CheckWordAnswerLocked(ctx, b.stage, b.resultKey, b.result.Answer, b.origins); err != nil {
+		if err := p.CheckWordAnswerLocked(ctx, b.stage, b.attempt.Job, b.attempt.Result, b.result.Answer, b.origins); err != nil {
 			return err
 		}
 	}
