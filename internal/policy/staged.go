@@ -5,17 +5,17 @@ import "context"
 // Staged 只在本次业务续验中使用，不保存正文，不是阅读正式结果的许可。
 // 模型入口核过原尝试后给出短期依据。执行者写入前持提交锁复查，不能缓存首次读取结论。
 type Staged struct {
-	owner                 *Policy
-	plan                  ModelPlan
-	approval, job, answer string
+	owner                         *Policy
+	plan                          ModelPlan
+	approval, job, answer, result string
 	// available 由模型入口在锁内核对暂存是否仍在，防止清理后继续使用此前取得的副本。
 	available func() bool
 }
 
 // BindResponseLocked 只供模型入口在提交锁内移交本次有效暂存。原件需重新固定。
 // 不核对当前派发许可，单独撤销派发不能取消用户已批准的本地处理。
-func (p *Policy) BindResponseLocked(ctx context.Context, plan ModelPlan, job, approval, answer string, available func() bool) (Staged, error) {
-	r := Staged{owner: p, plan: plan, job: job, approval: approval, answer: answer, available: available}
+func (p *Policy) BindResponseLocked(ctx context.Context, plan ModelPlan, job, approval, answer, result string, available func() bool) (Staged, error) {
+	r := Staged{owner: p, plan: plan, job: job, approval: approval, answer: answer, result: result, available: available}
 	if err := r.checkLocked(ctx, p); err != nil {
 		return Staged{}, err
 	}
@@ -26,7 +26,7 @@ func (r Staged) checkLocked(ctx context.Context, p *Policy) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if p == nil || p != r.owner || r.plan.mode != "isolated" || !versionPattern.MatchString(r.answer) || r.available == nil {
+	if p == nil || p != r.owner || r.plan.mode != "isolated" || !versionPattern.MatchString(r.answer) || !versionPattern.MatchString(r.result) || r.available == nil {
 		return ErrDenied
 	}
 	d, err := p.load()
@@ -62,6 +62,30 @@ func (p *Policy) CheckChatAnswerLocked(ctx context.Context, r Staged, session, s
 	q := r.plan.dialogue
 	if q == nil || q.session != session || q.store != store || q.question != question || r.job != job || r.answer != answer {
 		return ErrDenied
+	}
+	return r.checkLocked(ctx, p)
+}
+
+// WordOrigin 在一次词条核对期间绑定实际输入，不保留原文。
+type WordOrigin struct {
+	field, text, version string
+}
+
+// Origin 按清单的口径计算本次词条核对实际使用的字段摘要。
+func Origin(field, text, version string) WordOrigin {
+	return WordOrigin{field: field, text: sum([]byte(text)), version: version}
+}
+
+// CheckWordAnswerLocked 在词条正式保存许可的提交锁内核对原尝试、全部字段与暂存。
+// 原件仍须由调用方持有。改动其中任意一个输入都不能沿用旧的回答。
+func (p *Policy) CheckWordAnswerLocked(ctx context.Context, r Staged, result, answer string, origins []WordOrigin) error {
+	if r.plan.step != wordStep || r.plan.dialogue != nil || r.result != result || r.answer != answer || len(r.plan.note.parts) != len(origins) {
+		return ErrDenied
+	}
+	for i, part := range r.plan.note.parts {
+		if origins[i] != (WordOrigin{field: part.read.Collection, text: part.text, version: part.version}) {
+			return ErrDenied
+		}
 	}
 	return r.checkLocked(ctx, p)
 }

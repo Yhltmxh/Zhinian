@@ -2,10 +2,13 @@ package model
 
 import (
 	"context"
+	"io"
+	"net/http"
 	"strings"
 	"testing"
 
 	"github.com/Yhltmxh/Zhinian/internal/chat"
+	"github.com/Yhltmxh/Zhinian/internal/distill"
 	"github.com/Yhltmxh/Zhinian/internal/policy"
 )
 
@@ -122,6 +125,78 @@ func TestStagedAnswerRecheckedAtCommit(t *testing.T) {
 			got, e := chat.Load(ctx, d, p, dialog.Read, dialog.Session, q.Job)
 			if e != nil || stop == "save" && !out.Matches(got.Answer) || stop != "save" && got.Answer != "" {
 				t.Fatal("错误保存了回答", e)
+			}
+			tr.counts(t, 1)
+		})
+	}
+}
+
+type stagedPin struct{}
+
+func (stagedPin) Valid() bool { return true }
+
+func TestStagedWordRechecksContentAtCommit(t *testing.T) {
+	for _, change := range []string{"original", "text", "evidence", "result", "answer", "release"} {
+		t.Run(change, func(t *testing.T) {
+			d := open(t, t.TempDir())
+			tr := testTrial(t, func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = io.WriteString(w, strings.Replace(deepResponse, `"只交付此答"`, `"{\"candidates\":[{\"ref\":\"s1\",\"kind\":\"word\",\"text\":\"重庆银行\",\"code\":\"\"}]}"`, 1))
+			})
+			p, qs := deepRequests(t, d, tr.Trial)
+			req, _ := approveDeep(t, p, qs[2], "9")
+			ctx := t.Context()
+			wait, err := Call(ctx, d, p, req, tr.Trial)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out, err := wait(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, stage, err := ReadResponse(ctx, d, p, req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			plan, err := req.Plan()
+			if err != nil {
+				t.Fatal(err)
+			}
+			fields := []distill.WordInput{}
+			for i, f := range req.Fields {
+				fields = append(fields, distill.WordInput{Field: f.Field, Text: f.Text, Evidence: plan.Evidence()[i]})
+			}
+			key := out.Result
+			switch change {
+			case "text":
+				fields[0].Text = "重庆银行伪造标题"
+			case "evidence":
+				fields[1].Evidence = id("1")
+			case "result":
+				key = id("2")
+			case "answer":
+				raw += " "
+			case "release":
+				if err = ClearResponse(d, req.Job, req.Approval, out); err != nil {
+					t.Fatal(err)
+				}
+			}
+			batch, err := distill.ExtractWordObject(fields, []byte(raw), key, stage)
+			if err != nil {
+				t.Fatal(err)
+			}
+			h, err := p.Head()
+			if err != nil {
+				t.Fatal(err)
+			}
+			cmd := policy.LocalCommand{RequestKey: strings.Repeat("e", 32), ExpectedIdentity: h.Identity, ExpectedRevision: h.Revision, Action: policy.Store, Source: "ime-result", Collection: "offline", WordInput: id("c"), Records: []string{batch.Record()}}
+			g, _, err := p.Decide(ctx, cmd)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = batch.Save(ctx, d, p, cmd, g.ID, stagedPin{})
+			saved, e := batch.Saved(d)
+			if e != nil || saved != (change == "original") || (err == nil) != saved {
+				t.Fatal("建议提交没有绑定实际来源与原回答", err, e)
 			}
 			tr.counts(t, 1)
 		})

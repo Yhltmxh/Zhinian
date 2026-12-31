@@ -7,6 +7,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/Yhltmxh/Zhinian/internal/policy"
 )
 
 // ErrWords 只说明本批不能交付，不转述原文、回答或底层 JSON 诊断。
@@ -53,21 +55,18 @@ type WordBatch struct {
 	// result 只在本机核实原件和原建议，不向工作台交付结果指纹。
 	result wordResult
 	record string
+	// stage 只为隔离回答在原件仍固定时做最后一次复核，绝不序列化。
+	stage policy.Staged
+	// origins 只存核对时计算的字段摘要，不能用相同选区加伪造的标题代替原件。
+	origins   []policy.WordOrigin
+	resultKey string
 }
 
 // ExtractWords 从一个本地选择或一份完整的离线回答核对候选。二者互斥。
 // 不访问文件、不请求模型。此处成功不代表可以展示、保存或纳入词表。
 func ExtractWords(fields []WordInput, pick *WordPick, raw []byte) (WordBatch, error) {
-	if len(fields) == 0 || len(fields) > 65 || (pick == nil) == (raw == nil) {
+	if len(fields) == 0 || len(fields) > 65 || (pick != nil && len(fields[0].Text) > 512) || (pick == nil) == (raw == nil) {
 		return WordBatch{}, ErrWords
-	}
-	seen := make(map[string]bool)
-	for i, f := range fields {
-		if (f.Field != "tag" && (i != 0 || f.Field != "title")) || !fingerprint.MatchString(f.Evidence) || seen[f.Evidence] ||
-			len(f.Text) > 512 || f.Field == "tag" && len(f.Text) > 128 || !wordText(f.Text) {
-			return WordBatch{}, ErrWords
-		}
-		seen[f.Evidence] = true
 	}
 	var items []WordCandidate
 	if pick != nil {
@@ -84,12 +83,8 @@ func ExtractWords(fields []WordInput, pick *WordPick, raw []byte) (WordBatch, er
 			return WordBatch{}, err
 		}
 	}
-	for _, item := range items {
-		f := fields[item.Field-1]
-		if item.Kind != "word" && item.Kind != "phrase" || !wordText(item.Text) || !strings.Contains(f.Text, item.Text) ||
-			f.Field == "tag" && f.Text != item.Text {
-			return WordBatch{}, ErrWords
-		}
+	if !validWords(fields, items) {
+		return WordBatch{}, ErrWords
 	}
 	// 模拟样本或本地提取规则有变化时须升级步骤版本。来源凭据只用于交接，不能影响复用。
 	input, err := json.Marshal(struct {
@@ -100,6 +95,32 @@ func ExtractWords(fields []WordInput, pick *WordPick, raw []byte) (WordBatch, er
 		return WordBatch{}, ErrWords
 	}
 	return freezeWords(hash("dictionary-v1\x00", input), fields, pick, items)
+}
+
+// 已保存对象重开时仍逐项核对。正式结果与本次输入必须完整一致，不能丢掉失效的一项。
+func validWords(fields []WordInput, items []WordCandidate) bool {
+	if len(fields) == 0 || len(fields) > 65 || items == nil || len(items) > 32 {
+		return false
+	}
+	seen := make(map[string]bool)
+	for i, f := range fields {
+		if (f.Field != "tag" && (i != 0 || f.Field != "title")) || !fingerprint.MatchString(f.Evidence) || seen[f.Evidence] ||
+			len(f.Text) > 512 || f.Field == "tag" && len(f.Text) > 128 || !wordText(f.Text) {
+			return false
+		}
+		seen[f.Evidence] = true
+	}
+	for _, item := range items {
+		if item.Field < 1 || item.Field > len(fields) || len(item.Code) > 256 {
+			return false
+		}
+		f := fields[item.Field-1]
+		if item.Kind != "word" && item.Kind != "phrase" || !wordText(item.Text) || !strings.Contains(f.Text, item.Text) ||
+			f.Field == "tag" && f.Text != item.Text {
+			return false
+		}
+	}
+	return true
 }
 
 func wordText(s string) bool {

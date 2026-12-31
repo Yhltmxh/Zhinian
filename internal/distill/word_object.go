@@ -1,0 +1,87 @@
+package distill
+
+import (
+	"bytes"
+	"context"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
+
+	"github.com/Yhltmxh/Zhinian/internal/local"
+	"github.com/Yhltmxh/Zhinian/internal/policy"
+)
+
+const objectStep = "dictionary-v2"
+
+func objectKey(resultKey string) string { return hash("isolated-words-v2\x00", []byte(resultKey)) }
+
+// ExtractWordObject 只核验第二版模板的唯一对象，不能降回旧样本或猜测字段。
+// 暂存依据只在持有原件的这一次交接内使用，不能单凭解析成功提交结果。
+func ExtractWordObject(fields []WordInput, raw []byte, resultKey string, stage policy.Staged) (WordBatch, error) {
+	var reply struct {
+		// Candidates 必须是显式数组。空数组表示确实没有建议。
+		Candidates jsontext.Value `json:"candidates"`
+	}
+	if len(raw) > 64<<10 || !fingerprint.MatchString(resultKey) || json.Unmarshal(raw, &reply, json.RejectUnknownMembers(true)) != nil || reply.Candidates.Kind() != '[' {
+		return WordBatch{}, ErrWords
+	}
+	b, err := ExtractWords(fields, nil, reply.Candidates)
+	if err != nil {
+		return WordBatch{}, err
+	}
+	b.Key = objectKey(resultKey)
+	b.result.Mode, b.result.Key, b.result.Step = "offline", b.Key, objectStep
+	b.result.Answer = hash("", raw)
+	b.stage, b.resultKey = stage, resultKey
+	for _, f := range fields {
+		b.origins = append(b.origins, policy.Origin(f.Field, f.Text, f.Evidence))
+	}
+	data, err := json.Marshal(b.result)
+	if err != nil {
+		return WordBatch{}, ErrWords
+	}
+	b.record = hash("word-result\x00", data)
+	return b, nil
+}
+
+// WordObjectRef 只定位已核验的一批建议，供核对保存进度和申请阅读。没有候选或暂存依据。
+func WordObjectRef(resultKey, record string) (WordBatch, error) {
+	if !fingerprint.MatchString(resultKey) || !fingerprint.MatchString(record) {
+		return WordBatch{}, ErrWords
+	}
+	k := objectKey(resultKey)
+	return WordBatch{Key: k, record: record, result: wordResult{Key: k, Step: objectStep, Mode: "offline"}}, nil
+}
+
+// OpenObject 在原结果读权下重开已经保存的整批建议。
+// 调用方固定原件并核对所有字段许可，此处再核对原尝试摘要、证据顺序及每项出处。
+func (b WordBatch) OpenObject(ctx context.Context, d *local.Data, p *policy.Policy, read string, fields []WordInput, answer string) (WordBatch, error) {
+	if !p.BoundTo(d) || b.result.Step != objectStep || b.Key != b.result.Key || !fingerprint.MatchString(answer) {
+		return WordBatch{}, policy.ErrDenied
+	}
+	release, err := p.Acquire(ctx, policy.Access{Action: policy.Read, Source: "ime-result", Collection: "offline", Record: b.record, Grant: read})
+	if err != nil {
+		return WordBatch{}, err
+	}
+	snap, err := d.ReadSnapshot("results", "word-"+b.Key)
+	release()
+	var v wordResult
+	if err != nil || snap.Revision != 1 || hash("word-result\x00", snap.Body) != b.record ||
+		json.Unmarshal(snap.Body, &v, json.RejectUnknownMembers(true)) != nil || v.Mode != "offline" || v.Step != objectStep || v.Key != b.Key || v.Answer != answer || v.Pick != nil ||
+		len(fields) != len(v.Evidence) || !validWords(fields, v.Items) {
+		return WordBatch{}, local.ErrDamaged
+	}
+	for i, f := range fields {
+		if f.Evidence != v.Evidence[i] {
+			return WordBatch{}, ErrWords
+		}
+	}
+	b.result, b.Items = v, v.Items
+	raw, err := b.body()
+	if err != nil || !bytes.Equal(raw, snap.Body) {
+		return WordBatch{}, local.ErrDamaged
+	}
+	if err = ctx.Err(); err != nil {
+		return WordBatch{}, err
+	}
+	return b, nil
+}

@@ -42,7 +42,7 @@ func ReadResponse(ctx context.Context, d *local.Data, p *policy.Policy, q Reques
 		stored, e := readAttempt(d, id)
 		return e == nil && stored.State == received && stored.Removal == "" && stored.Answer == fingerprint && stored.Intent.same(c)
 	}
-	stage, err := p.BindResponseLocked(ctx, plan, c.Job, c.Approval, fingerprint, available)
+	stage, err := p.BindResponseLocked(ctx, plan, c.Job, c.Approval, fingerprint, c.Result, available)
 	if err != nil || !current() {
 		if err == nil {
 			err = policy.ErrDenied
