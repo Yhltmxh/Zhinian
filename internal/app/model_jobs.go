@@ -58,7 +58,7 @@ type modelRecord struct {
 	Job ModelJob `json:"job"`
 	// Command 用于原键原参重交，不保存签名或提交正文。
 	Command string `json:"command"`
-	// Selection 只存笔记、字段与原授权的引用。
+	// Selection 只存本地续验用的笔记、字段与其用途引用，重选后须再次与原结果键比对。
 	Selection IMEMaterials `json:"selection"`
 	// Recipient 是唯一核对过的选项，不能替换为后来默认。
 	Recipient model.Recipient `json:"recipient"`
@@ -88,7 +88,9 @@ func (r modelRecord) valid() bool {
 		return j.Revision == 1
 	case "running":
 		return j.Revision == 2
-	case "waiting_review", "not_sent", "unknown", "invalid", "restricted", "limited", "rejected", "paused":
+	case "waiting_review":
+		return j.Revision >= 3
+	case "unverified", "not_sent", "unknown", "invalid", "restricted", "limited", "rejected", "paused":
 		return j.Revision == 3
 	}
 	return false
@@ -170,7 +172,7 @@ func (a *App) ListModelJobs(ctx context.Context) (ModelJobs, error) {
 	for _, r := range list {
 		v.Jobs = append(v.Jobs, r.Job)
 	}
-	v.Usage, err = model.UsageReport(ctx, a.data)
+	v.Usage, err = a.modelHistory(ctx, list)
 	if err != nil {
 		return ModelJobs{}, modelError(err)
 	}
@@ -201,11 +203,8 @@ func (a *App) SubmitModel(ctx context.Context, c ModelSubmission) (ModelJob, err
 		if a.backup != "" {
 			return ErrBackingUp
 		}
-		if prior, e := a.readModel(id); e == nil {
-			if prior.Command != cmd {
-				return ErrConflict
-			}
-			job = prior.Job
+		if prior, e := a.priorModel(id, cmd); e == nil {
+			job = prior
 			return nil
 		} else if !errors.Is(e, ErrNotFound) {
 			return e
@@ -230,18 +229,11 @@ func (a *App) SubmitModel(ctx context.Context, c ModelSubmission) (ModelJob, err
 			if e != nil || r.Result != result {
 				return ErrStorage
 			}
-			if r.Job.State == "waiting_review" {
-				batch, e := a.offlineWords(in, r)
-				if e != nil {
-					return e
-				}
-				current := IMECandidates{IMEInput: IMEInput{Mode: "offline", Selection: c.Selection, Task: r.Job.ID}}
-				if e := a.resultFor(ctx, &current, batch, in.status); e != nil {
-					return e
-				}
+			job, e = a.reuseModel(ctx, in, r)
+			if e != nil {
+				return e
 			}
-			job = r.Job
-			return nil
+			return a.recordReuse(id, cmd, job)
 		}
 		list, e := a.modelRecords(ctx)
 		if e != nil {
@@ -254,7 +246,7 @@ func (a *App) SubmitModel(ctx context.Context, c ModelSubmission) (ModelJob, err
 			switch r.Job.State {
 			case "queued", "running":
 				job = r.Job
-				return nil
+				return a.recordReuse(id, cmd, job)
 			case "waiting_review", "unknown", "restricted":
 				return ErrConflict
 			}

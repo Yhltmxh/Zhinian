@@ -103,6 +103,9 @@ func (a *App) handoffModel(ctx context.Context, r modelRecord) (model.Wait, erro
 		if !a.sampleFields(in.fields) {
 			return ErrDenied
 		}
+		if err := a.checkModelHistory(ctx); err != nil {
+			return err
+		}
 		q := in.request(r.Recipient)
 		result, err := q.ResultKey()
 		if err != nil || result != r.Result {
@@ -137,7 +140,11 @@ func (a *App) modelStep(ctx, work context.Context, r modelRecord, fresh bool) (s
 	}
 	switch outcome.State {
 	case "":
-		if errors.Is(dispatchErr, model.ErrPending) || errors.Is(dispatchErr, model.ErrStorage) {
+		// 只有原调用明确在交接前拒绝，才有未发送的现场依据。重启不能凭目录缺失下结论。
+		if !fresh || errors.Is(dispatchErr, model.ErrStorage) || errors.Is(dispatchErr, ErrStorage) {
+			return "unverified", nil
+		}
+		if errors.Is(dispatchErr, model.ErrPending) || errors.Is(dispatchErr, model.ErrConflict) {
 			return "paused", nil
 		}
 		return "not_sent", nil

@@ -94,7 +94,7 @@ type modelInput struct {
 }
 
 // 先在应用锁外固定一篇笔记，取锁后分别核对目录和用途。
-// 释放句柄前完成处理，回调不能等待用户或执行传输。
+// 回调仅可在放开应用锁后同步交接一次离线请求，等待用户或回复前须先释放原件。
 func (a *App) withModelInput(ctx context.Context, q IMEMaterials, apply func(modelInput) error) error {
 	if len(q.Fields) == 0 || len(q.Fields) > 65 {
 		return ErrInvalid
@@ -149,6 +149,9 @@ func (a *App) modelPlan(ctx context.Context, in modelInput) (ModelPreview, polic
 	request := in.request(recipient)
 	v := ModelPreview{Head: in.status.Head, Simulation: true, Recipient: recipient, Template: request.Template, Fields: request.Fields, selection: in.selection}
 	if a.sampleFields(in.fields) {
+		if err := a.checkModelHistory(ctx); err != nil {
+			return ModelPreview{}, policy.WordPlan{}, err
+		}
 		prior, err := request.Previous(ctx, a.data)
 		if err != nil {
 			return ModelPreview{}, policy.WordPlan{}, modelError(err)
