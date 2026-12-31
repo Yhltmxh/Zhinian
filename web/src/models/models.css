@@ -31,6 +31,7 @@
   margin: 12px 0;
 }
 .model-fields input,
+.model-endpoint textarea,
 .model-fields select {
   display: block;
   width: 100%;
@@ -132,6 +133,15 @@
   color: var(--muted);
   margin: 6px 0 12px;
 }
+/* 支持按内容定高时宽窗只占一行，其他浏览器保留三行以展示完整地址。 */
+.model-endpoint textarea {
+  field-sizing: content;
+  resize: none;
+  padding: 6px 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.model-endpoint textarea,
 .model-fields input:read-only {
   background: var(--soft);
 }

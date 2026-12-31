@@ -2266,10 +2266,8 @@ export async function checkLocalDeepSeek(browser, executable) {
       await button(s, "编辑模型设置").click();
       const group = s.getByRole("group", { name: "全局默认" });
       const endpoint = group.getByLabel("HTTPS 端点");
-      assert.equal(
-        await endpoint.inputValue(),
-        "https://api.deepseek.com/chat/completions",
-      );
+      const fixedAddress = "https://api.deepseek.com/chat/completions";
+      assert.equal(await endpoint.inputValue(), fixedAddress);
       assert.equal(await endpoint.isEditable(), false);
       assert.equal(
         await group.getByLabel("模型标识").inputValue(),
@@ -2278,6 +2276,19 @@ export async function checkLocalDeepSeek(browser, executable) {
       await group.getByLabel("账号标识").fill("合成预览");
       await check(s, "词典使用专用设置").check();
       const dict = s.getByRole("group", { name: "词典专用" });
+      step("窄窗同时看全两组固定端点，不用在只读框内滚动");
+      for (const target of [group, dict]) {
+        const address = target.getByLabel("HTTPS 端点");
+        assert.equal(await address.inputValue(), fixedAddress);
+        assert.equal(await address.isEditable(), false);
+        assert.ok(
+          await address.evaluate(
+            (el) =>
+              el.scrollWidth <= el.clientWidth &&
+              el.scrollHeight <= el.clientHeight,
+          ),
+        );
+      }
       assert.equal(await dict.getByLabel("账号标识").inputValue(), "");
       await dict.getByLabel("账号标识").fill("独立词典");
       await dict.getByLabel("模型标识").selectOption("deepseek-v4-pro");

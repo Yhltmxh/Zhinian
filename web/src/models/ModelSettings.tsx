@@ -67,14 +67,12 @@ function Fields({ title, value, change }: FieldsProps) {
         </label>
         <label className="model-endpoint">
           HTTPS 端点
-          <input
-            required
-            maxLength={512}
+          <textarea
+            readOnly
+            rows={3}
             spellCheck={false}
             placeholder="完整地址，不带密钥和查询参数"
-            readOnly
             value={value.endpoint}
-            onChange={(e) => change({ ...value, endpoint: e.target.value })}
           />
         </label>
         <label>
