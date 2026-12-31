@@ -1,0 +1,234 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/Yhltmxh/Zhinian/internal/chat"
+	"github.com/Yhltmxh/Zhinian/internal/model"
+)
+
+func (a *App) verifiedUsage(ctx context.Context) (model.Report, error) {
+	words, err := a.modelRecords(ctx)
+	if err != nil {
+		return model.Report{}, err
+	}
+	report, err := a.modelHistory(ctx, words, nil, model.Recipient{})
+	if errors.Is(err, errModelGap) {
+		return model.Report{}, ErrStorage
+	}
+	return report, err
+}
+
+func (a *App) chatMatches(r chatRecord, state string) bool {
+	switch r.Job.State {
+	case "queued", "cancelled", "paused":
+		return state == ""
+	case "running":
+		return state != "" || a.inFlight.approval == r.Job.Approval
+	case "not_sent":
+		return state == "" || state == "not_sent"
+	case "completed", "restricted":
+		return state == "received"
+	default:
+		return r.Job.State == state
+	}
+}
+
+// CancelChat 只停止所选一轮。先落稳用户决定，已接管的请求仍按原尝试核账。
+func (a *App) CancelChat(ctx context.Context, c ModelCancellation) (ModelJob, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !c.valid() || !digestID.MatchString(c.Job) || c.Item > 1 {
+		return ModelJob{}, ErrInvalid
+	}
+	if !a.imeDemo || a.stopped {
+		return ModelJob{}, ErrDenied
+	}
+	s, err := a.policy.Status()
+	if err != nil {
+		return ModelJob{}, permissionError(err)
+	}
+	lock := a.data.CommitLock()
+	lock.Lock()
+	defer lock.Unlock()
+	if err := ctx.Err(); err != nil {
+		return ModelJob{}, err
+	}
+	r, err := a.readChatJob(c.Job)
+	if err != nil {
+		return ModelJob{}, err
+	}
+	if chatSession(s, r.Session).Read == "" {
+		return ModelJob{}, ErrDenied
+	}
+	if r.Cancel != nil && *r.Cancel == c.CancelCommand {
+		return r.Job, nil
+	}
+	if r.Cancel != nil || r.Job.Revision != c.ExpectedRevision || r.Job.State != "queued" && r.Job.State != "running" {
+		return ModelJob{}, ErrConflict
+	}
+	r.Cancel = &c.CancelCommand
+	r.Job.Cancelled = true
+	state := r.Job.State
+	if state == "queued" {
+		state = "cancelled"
+	}
+	saved, err := a.saveChatJob(r, state)
+	if a.inFlight.approval == r.Job.Approval && a.inFlight.cancel != nil {
+		a.inFlight.cancel()
+	}
+	return saved.Job, err
+}
+
+// 使用已有的单一后台循环。一轮在途时不领取下一轮，网络等待不持有任务锁。
+func (a *App) runChats(ctx context.Context) error {
+	if !a.imeDemo {
+		return nil
+	}
+	a.mu.Lock()
+	jobs, err := a.chatRecords(ctx, "")
+	a.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	for _, r := range jobs {
+		if r.Job.State != "queued" && r.Job.State != "running" {
+			continue
+		}
+		if err := a.processChat(ctx, r); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// 派发与中断恢复都重建同一个请求，不把最新上文或新授权换入原轮次。
+func (a *App) restoreChat(ctx context.Context, r chatRecord) (model.Request, chat.Turn, error) {
+	status, err := a.policy.Status()
+	if err != nil {
+		return model.Request{}, chat.Turn{}, permissionError(err)
+	}
+	s := chatSession(status, r.Session)
+	if s.Read != r.Read || s.Store != r.Store {
+		return model.Request{}, chat.Turn{}, ErrDenied
+	}
+	jobs, err := a.chatRecords(ctx, r.Session)
+	if err != nil || r.Seq > uint64(len(jobs)) || jobs[r.Seq-1].Job.ID != r.Job.ID {
+		return model.Request{}, chat.Turn{}, ErrStorage
+	}
+	t, err := a.openTurn(ctx, r, r.Read)
+	if err != nil {
+		return model.Request{}, chat.Turn{}, err
+	}
+	q := ChatQuery{Session: s.ID, Revision: r.Seq - 1, Input: t.Input}
+	req, err := a.chatRequest(ctx, q, s, jobs[:r.Seq-1], r.Recipient)
+	if err != nil {
+		return model.Request{}, chat.Turn{}, err
+	}
+	result, err := req.ResultKey()
+	if err != nil || result != r.Result {
+		return model.Request{}, chat.Turn{}, ErrConflict
+	}
+	req.Job, req.Approval = r.Job.ID, r.Job.Approval
+	return req, t, nil
+}
+
+func (a *App) processChat(ctx context.Context, want chatRecord) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.stopped || a.backup != "" || a.inFlight.cancel != nil || ctx.Err() != nil {
+		return ctx.Err()
+	}
+	r, err := a.readChatJob(want.Job.ID)
+	if err != nil || r.Job != want.Job {
+		return err
+	}
+	before := false
+	if r.Job.State == "queued" {
+		if _, err = a.verifiedUsage(ctx); err != nil {
+			return err
+		}
+		blocked, err := a.chatPending(ctx, r.Step, r.Evidence)
+		if err != nil {
+			return err
+		}
+		if blocked {
+			_, err = a.saveChatJob(r, "not_sent")
+			return err
+		}
+		req, _, err := a.restoreChat(ctx, r)
+		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			_, err = a.saveChatJob(r, "not_sent")
+			return err
+		}
+		r, err = a.saveChatJob(r, "running")
+		if err != nil {
+			return err
+		}
+		send := a.transfer
+		if send == nil {
+			send = model.Fixed(chat.Sample(req.Dialogue.Messages))
+		}
+		work, cancel := context.WithTimeout(ctx, 30*time.Second)
+		a.inFlight = modelFlight{approval: r.Job.Approval, chatRead: r.Read, chatStore: r.Store, cancel: cancel}
+		a.mu.Unlock()
+		wait, e := model.Call(work, a.data, a.policy, req, send)
+		before = e != nil
+		if e == nil {
+			_, e = wait(work)
+		}
+		cancel()
+		a.mu.Lock()
+		a.inFlight = modelFlight{}
+		r, err = a.readChatJob(r.Job.ID)
+		if err != nil {
+			return err
+		}
+		if e != nil && !before && ctx.Err() != nil {
+			return ctx.Err()
+		}
+	}
+	// 重启见到 running 只核实原尝试。即使没有留下足够证据，也不从头执行。
+	out, err := model.Recover(a.data, r.Job.ID, r.Job.Approval, r.Result)
+	if err != nil {
+		return modelError(err)
+	}
+	state := out.State
+	switch state {
+	case "":
+		state = "paused"
+		if before {
+			state = "not_sent"
+		}
+	case "received":
+		state = "restricted"
+		if !r.Job.Cancelled {
+			req, t, err := a.restoreChat(ctx, r)
+			if err == nil {
+				answer := chat.Sample(req.Dialogue.Messages)
+				if out.Matches(answer) {
+					t.Answer = answer
+					msg := chat.Record{Session: r.Session, Turn: t}
+					if err = msg.Save(ctx, a.data, a.policy, r.Store); err != nil {
+						return chatError(err)
+					}
+					state = "completed"
+				} else {
+					if err = model.Reject(a.data, r.Job.ID, r.Job.Approval, r.Result); err != nil {
+						return modelError(err)
+					}
+					state = "invalid"
+				}
+			} else if !errors.Is(err, ErrDenied) {
+				return err
+			}
+		}
+	}
+	_, err = a.saveChatJob(r, state)
+	return err
+}

@@ -287,3 +287,14 @@ func summarize(rows []attempt) Report {
 	slices.SortFunc(result.Models, func(a, b ModelUsage) int { return strings.Compare(a.Model, b.Model) })
 	return result
 }
+
+// ForJobs 从同一批回执核对指定任务，避免将另一会话的用量混入本页。
+func (r Report) ForJobs(ids map[string]bool) Report {
+	var rows []attempt
+	for _, a := range r.rows {
+		if ids[a.Intent.Job] {
+			rows = append(rows, a)
+		}
+	}
+	return summarize(rows)
+}

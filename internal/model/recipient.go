@@ -37,6 +37,13 @@ func (r Recipient) Fingerprint() string {
 
 // Resolve 从当前配置选取词典模型。切换任何选项均生成新的临时合成凭据，不探测端点。
 func (s *Simulation) Resolve(data *local.Data) (Recipient, error) {
+	return s.resolve(data, true)
+}
+
+// ResolveChat 只选全局默认。即使存在词典设置，问答也不能切换接收方。
+func (s *Simulation) ResolveChat(data *local.Data) (Recipient, error) { return s.resolve(data, false) }
+
+func (s *Simulation) resolve(data *local.Data, dictionary bool) (Recipient, error) {
 	v, err := Load(data)
 	if err != nil {
 		return Recipient{}, err
@@ -48,7 +55,10 @@ func (s *Simulation) Resolve(data *local.Data) (Recipient, error) {
 	if err != nil {
 		return Recipient{}, err
 	}
-	r := Recipient{Revision: v.Revision, Override: v.Profiles.Dictionary != nil, Profile: profile}
+	if !dictionary {
+		profile = v.Profiles.Global
+	}
+	r := Recipient{Revision: v.Revision, Override: dictionary && v.Profiles.Dictionary != nil, Profile: profile}
 	binding := r.Fingerprint()
 	if s.binding != binding {
 		credential, err := local.NewDemoCredential(binding)

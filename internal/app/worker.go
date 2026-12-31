@@ -39,6 +39,9 @@ func (a *App) Run(ctx context.Context) error {
 			return nil
 		}
 		// 单个离线任务损坏不阻塞已签收的其他业务。下轮只能按已落稳的证据恢复。
+		if err := a.runChats(ctx); err != nil && ctx.Err() != nil {
+			return nil
+		}
 		if err := a.runModels(ctx); err != nil && ctx.Err() != nil {
 			return nil
 		}

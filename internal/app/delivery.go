@@ -35,6 +35,33 @@ func (a *App) ConfirmDelivery(ctx context.Context, result any) error {
 	// 长期读权只随策略身份或修订变化。临时清单还有到期、签收等独立失效条件。
 	var before policy.Head
 	switch v := result.(type) {
+	case Chats:
+		current, err := a.listChats(ctx)
+		if err != nil {
+			return err
+		}
+		if !reflect.DeepEqual(v, current) {
+			return ErrConflict
+		}
+		before = v.Head
+	case ChatView:
+		current, err := a.chatTurns(ctx, v.Session.ID)
+		if err != nil {
+			return err
+		}
+		if !reflect.DeepEqual(v, current) {
+			return ErrConflict
+		}
+		before = v.Head
+	case ChatPreview:
+		current, _, _, err := a.previewChat(ctx, v.query, &v.Ticket)
+		if err != nil {
+			return err
+		}
+		if !reflect.DeepEqual(v, current) {
+			return ErrConflict
+		}
+		before = v.Head
 	case ModelJobs:
 		// 取消推进任务修订，迟到回执只变更用量，两者都可能保持策略修订不变。
 		current, err := a.listModelJobs(ctx)

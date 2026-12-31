@@ -33,7 +33,7 @@ type ModelJob struct {
 	Revision uint64 `json:"revision"`
 	// Approval 供独立撤销派发使用，不授权目录或结果阅读。
 	Approval string `json:"approval"`
-	// State 仅 waiting_review 表示已通过本地校验，阅读时再验全部来源。
+	// State 词条建议以 waiting_review 表示待审，普通问答以 completed 表示已落稳回答。
 	State string `json:"state"`
 	// Cancelled 表示已明确请求停止，不改变已交接请求的送达事实。
 	Cancelled bool `json:"cancelled"`
@@ -212,6 +212,10 @@ func (a *App) listModelJobs(ctx context.Context) (ModelJobs, error) {
 		v.Jobs = append(v.Jobs, r.Job)
 	}
 	v.Usage, err = a.modelHistory(ctx, list, nil, model.Recipient{})
+	// 旧面板只列笔记任务。跨用途核对通过后再按步骤取同口径的任务与合计。
+	if err == nil {
+		v.Usage = v.Usage.ForStep("dictionary.suggest")
+	}
 	if errors.Is(err, errModelGap) {
 		v.Gap = true
 		v.Usage = model.Report{Simulation: true}
