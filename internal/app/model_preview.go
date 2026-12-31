@@ -27,9 +27,13 @@ type ModelPreview struct {
 	Fields []policy.Fragment `json:"fields"`
 	// 只在本机重读和重新判权，不能把选择号带到模型输入。
 	selection IMEMaterials
+	// 调用者换入最新修订或自行重算范围不能延长旧响应的有效期。
+	head  policy.Head
+	scope string
 }
 
 // PreviewModel 根据用户亲选的引用重新读原件，不接受自填正文或模型参数。
+// 原件只读，固定失败会按 PinWordSource 登记失联，需重新选择。
 func (a *App) PreviewModel(ctx context.Context, q IMEMaterials) (ModelPreview, error) {
 	var out ModelPreview
 	err := a.withModelPlan(ctx, q, func(v ModelPreview, _ policy.WordPlan) error {
@@ -39,8 +43,11 @@ func (a *App) PreviewModel(ctx context.Context, q IMEMaterials) (ModelPreview, e
 	return out, err
 }
 
-// 编码期间配置或整份笔记都可能变化。重建本批全部字段后才移交给已配对页面。
+// 编码期间配置或整份笔记都可能变化。重建时同样登记失联，复核全部字段后才移交给已配对页面。
 func (a *App) deliverModel(ctx context.Context, v ModelPreview) error {
+	if v.Head != v.head || v.Scope != v.scope {
+		return ErrDenied
+	}
 	return a.withModelPlan(ctx, v.selection, func(current ModelPreview, _ policy.WordPlan) error {
 		if current.Head != v.Head {
 			return ErrDenied
@@ -89,13 +96,14 @@ func (a *App) withModelPlan(ctx context.Context, q IMEMaterials, apply func(Mode
 	}
 	v := ModelPreview{Head: status.Head, Simulation: true, Recipient: recipient, Template: distill.WordTemplate(), selection: q}
 	for i, f := range fields {
-		v.Fields = append(v.Fields, policy.Fragment{Ref: "s" + strconv.Itoa(i+1), Kind: f.Kind, Text: f.Text})
+		v.Fields = append(v.Fields, policy.Fragment{Ref: "s" + strconv.Itoa(i+1), Field: f.Kind, Text: f.Text})
 	}
 	plan, err := proof.Bind(v.Fields, v.Template, recipient.Fingerprint())
 	if err != nil {
 		return permissionError(err)
 	}
 	v.Scope = plan.Digest()
+	v.head, v.scope = v.Head, v.Scope
 	if err := a.checkFields(ctx, s, status.Head, fields, true); err != nil {
 		return err
 	}

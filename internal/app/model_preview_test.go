@@ -37,7 +37,7 @@ func TestModelPreviewIsLocal(t *testing.T) {
 		t.Fatal(err)
 	}
 	v, err := a.PreviewModel(ctx, q)
-	want := []policy.Fragment{{Ref: "s1", Kind: "title", Text: "重庆银行接口联调"}, {Ref: "s2", Kind: "tag", Text: "PostgreSQL"}}
+	want := []policy.Fragment{{Ref: "s1", Field: "title", Text: "重庆银行接口联调"}, {Ref: "s2", Field: "tag", Text: "PostgreSQL"}}
 	if err != nil || v.Head != before || !v.Simulation || !digestID.MatchString(v.Scope) || !slices.Equal(v.Fields, want) || v.Recipient.Profile != c.Profiles.Global || v.Recipient.Override || v.Template.Step != "dictionary.suggest" || a.ConfirmDelivery(ctx, v) != nil {
 		t.Fatal("未按全局设置展示两项", err)
 	}
@@ -131,5 +131,39 @@ func TestModelPreviewExternalEdit(t *testing.T) {
 	}
 	if got, err := f.a.PreviewModel(t.Context(), q); err == nil || len(got.Fields) != 0 {
 		t.Fatal("对变化后的原件沿用旧选择")
+	}
+}
+
+func TestModelPreviewCannotReplaceBinding(t *testing.T) {
+	f, q, old := setupModelPreview(t)
+	ctx, a := t.Context(), f.a
+	fields, err := a.IMENoteFields(ctx, f.note)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.AllowIMEField(ctx, IMEFieldPermit{Decision: imeDecision(t, a), IMENote: f.note, Field: fields.Fields[2].ID}); err != nil {
+		t.Fatal(err)
+	}
+	next, err := a.PreviewModel(ctx, q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old.Head = next.Head
+	if a.ConfirmDelivery(ctx, old) == nil {
+		t.Error("以新修订冒充原预览")
+	}
+	c := modelChange()
+	c.RequestKey, c.ExpectedRevision = secondKey, 1
+	c.Profiles.Global.OutputTokens++
+	if _, err := a.SetModelSettings(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	latest, err := a.PreviewModel(ctx, q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next.Recipient, next.Scope = latest.Recipient, latest.Scope
+	if a.ConfirmDelivery(ctx, next) == nil {
+		t.Error("更改选项和范围后冒充原预览")
 	}
 }

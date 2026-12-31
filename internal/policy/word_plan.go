@@ -11,8 +11,8 @@ import (
 type Fragment struct {
 	// Ref 按原件顺序从 s1 开始。
 	Ref string `json:"ref"`
-	// Kind 仅限 title 或 tag。
-	Kind string `json:"kind"`
+	// Field 仅限 title 或 tag。
+	Field string `json:"field"`
 	// Text 必须与所引字段逐字节相同。
 	Text string `json:"text"`
 }
@@ -106,7 +106,7 @@ func (n NoteProof) Bind(fields []Fragment, t WordTemplate, recipient string) (Wo
 	}
 	for i, f := range fields {
 		part := n.parts[i]
-		if f.Ref != "s"+strconv.Itoa(i+1) || f.Kind != part.read.Collection || sum([]byte(f.Text)) != part.text {
+		if f.Ref != "s"+strconv.Itoa(i+1) || f.Field != part.read.Collection || sum([]byte(f.Text)) != part.text {
 			return WordPlan{}, ErrDenied
 		}
 	}

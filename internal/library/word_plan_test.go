@@ -52,7 +52,7 @@ func TestModelProofBindsOriginalAndPermission(t *testing.T) {
 	if _, err := s.ModelProof(altered); err == nil {
 		t.Fatal("调用者自报的原文成为核对依据")
 	}
-	fields := []policy.Fragment{{Ref: "s1", Kind: "title", Text: "合成标题"}, {Ref: "s2", Kind: "tag", Text: "标签乙"}}
+	fields := []policy.Fragment{{Ref: "s1", Field: "title", Text: "合成标题"}, {Ref: "s2", Field: "tag", Text: "标签乙"}}
 	fixed := policy.FixedWordTemplate("用途", "步骤", "版本", "指令")
 	target := strings.Repeat("1", 64)
 	plan, err := proof.Bind(fields, fixed, target)
@@ -60,7 +60,7 @@ func TestModelProofBindsOriginalAndPermission(t *testing.T) {
 		t.Fatal("合法输入未通过", err)
 	}
 	for _, edit := range []func(*policy.Fragment){
-		func(f *policy.Fragment) { f.Ref = "s3" }, func(f *policy.Fragment) { f.Kind = "tag" }, func(f *policy.Fragment) { f.Text = "未选" },
+		func(f *policy.Fragment) { f.Ref = "s3" }, func(f *policy.Fragment) { f.Field = "tag" }, func(f *policy.Fragment) { f.Text = "未选" },
 	} {
 		forged := slices.Clone(fields)
 		edit(&forged[0])

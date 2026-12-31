@@ -27,7 +27,7 @@ func TestModelPreviewHTTP(t *testing.T) {
 	}
 	var v app.ModelPreview
 	data := archiveAPI(t, s, token, path, q, 200, &v)
-	if !v.Simulation || len(v.Fields) != 2 || v.Fields[0].Text != "重庆银行接口联调" || v.Fields[1].Text != "PostgreSQL" || v.Recipient.Profile.Name != "demo-v1" || v.Template.Version == "" {
+	if !strings.Contains(data, `{"ref":"s1","field":"title","text":"重庆银行接口联调"}`) || !v.Simulation || len(v.Fields) != 2 || v.Fields[0].Text != "重庆银行接口联调" || v.Fields[1].Text != "PostgreSQL" || v.Recipient.Profile.Name != "demo-v1" || v.Template.Version == "" {
 		t.Fatal("未交付指定内容和接收方")
 	}
 	for _, banned := range []string{"内部样本", "别名", "合成编号", "正文", q.Read, q.Note, q.Fields[0].ID, "ZHINIAN-OFFLINE-", "credential"} {
