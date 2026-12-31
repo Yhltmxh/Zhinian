@@ -45,6 +45,9 @@ func stopIsolatedChild(t *testing.T, step, cut string) {
 	}
 	enableTestKeys(t, a)
 	area, revision := "attempts", map[string]uint64{"sending": 2, "received": 3, "clearing": 4}[cut]
+	if cut == "writing" || cut == "sealed" {
+		area, revision = "attempts-"+cut, 3
+	}
 	if cut == "saved" {
 		area, revision = "chat", 2
 		if step == trialWordStep {
@@ -90,7 +93,7 @@ func TestIsolatedHardStop(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, step := range []string{policy.Ask, policy.Understand, trialWordStep} {
-		for _, cut := range []string{"sending", "received", "saved", "clearing"} {
+		for _, cut := range []string{"sending", "writing", "sealed", "received", "saved", "clearing"} {
 			t.Run(step+"/"+cut, func(t *testing.T) {
 				root, e := os.MkdirTemp(t.TempDir(), "isolated-stop-")
 				if e != nil {
@@ -170,8 +173,29 @@ func resumeIsolatedChild(t *testing.T, root, step, cut string, pass int) {
 				}
 			}
 		}
-		if before.Revision != map[string]uint64{"sending": 2, "received": 3, "saved": 3, "clearing": 4}[cut] {
+		if before.Revision != map[string]uint64{"sending": 2, "writing": 2, "sealed": 2, "received": 3, "saved": 3, "clearing": 4}[cut] {
 			t.Fatal("强停前的尝试代次不符")
+		}
+		if cut == "writing" || cut == "sealed" {
+			dir := filepath.Join(data, "private", "attempts", ids[0])
+			alien := filepath.Join(dir, ".writing-response-"+strings.Repeat("b", 64)+"-"+strings.Repeat("c", 64))
+			if os.WriteFile(alien, []byte("非本次临时件"), 0600) != nil {
+				t.Fatal("无法设置同前缀反例")
+			}
+			defer func() {
+				if b, e := os.ReadFile(alien); e != nil || string(b) != "非本次临时件" {
+					t.Fatal("清理改动了归属不明的文件")
+				}
+			}()
+			if step == policy.Ask {
+				// 改用普通模式先重开，旧槽外的临时件仍要清，未提交的回答不能用来补账。
+				now := time.Now()
+				synctest.Test(t, func(t *testing.T) {
+					time.Sleep(time.Until(now.Add(time.Second)))
+					defer runWorker(t, New(a.data))()
+					checkCleared(t, data)
+				})
+			}
 		}
 		if cut == "clearing" {
 			old, e := os.ReadFile(filepath.Join(data, "private", "attempts", ids[0], "1.json"))
@@ -198,7 +222,7 @@ func resumeIsolatedChild(t *testing.T, root, step, cut string, pass int) {
 	if err != nil || counts.Gap || counts.Overall.Count != 1 || a.ConfirmDelivery(ctx, counts) != nil {
 		t.Fatal("无法核实唯一尝试", err)
 	}
-	if cut == "sending" {
+	if cut == "sending" || cut == "writing" || cut == "sealed" {
 		if counts.Overall.Uncertain != 1 || counts.Overall.Total.Missing != 1 {
 			t.Fatal("中断的发送未算送达不明")
 		}
@@ -265,7 +289,7 @@ func checkResumedChat(t *testing.T, a *App, step, cut string, jobs ChatJobs) {
 	view := trialTurns(t, a, id, 1)
 	item := view.Turns[0]
 	question, answer := stopSample(step)
-	if cut == "sending" {
+	if cut == "sending" || cut == "writing" || cut == "sealed" {
 		if item.Task.State != "unknown" || item.Answer != "" || item.Hint != nil {
 			t.Fatal("送达不明却出现回答")
 		}
@@ -295,7 +319,7 @@ func checkResumedWords(t *testing.T, a *App, root, cut string, pass int) {
 		t.Fatal("缺少原笔记任务")
 	}
 	r := list[0]
-	if cut == "sending" {
+	if cut == "sending" || cut == "writing" || cut == "sealed" {
 		v, e := a.PreviewModel(ctx, r.Selection)
 		if e != nil || !v.Pending || r.Job.State != "unknown" {
 			t.Fatal("送达不明却没有阻止重发", e)

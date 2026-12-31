@@ -242,7 +242,12 @@ func writeAttempt(d *local.Data, a attempt) (attempt, error) {
 	if err != nil {
 		return attempt{}, ErrInvalid
 	}
-	s, err := d.SaveSnapshot("attempts", a.ID, a.revision, b)
+	var s local.Snapshot
+	if a.Intent.Mode == "isolated" && a.Response != "" {
+		s, err = d.SaveStagedResponse(a.ID, a.revision, b)
+	} else {
+		s, err = d.SaveSnapshot("attempts", a.ID, a.revision, b)
+	}
 	if err != nil {
 		return attempt{}, ErrStorage
 	}

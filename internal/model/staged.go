@@ -67,10 +67,14 @@ func ReadResponse(ctx context.Context, d *local.Data, p *policy.Policy, q Reques
 
 // ResponseRef 只供后台按原任务检查保留期限。没有回答、凭据、发送许可或业务输入。
 type ResponseRef struct {
-	// Job 与 Approval 必须同时匹配原任务。
-	Job, Approval string
-	// Step 和 Result 约束核对范围，防止跨用途清除其他回答。
-	Step, Result string
+	// Job 定位签收过的原任务。
+	Job string
+	// Approval 须匹配本次尝试的原批准。
+	Approval string
+	// Step 区分问答、理解本句和笔记建议。
+	Step string
+	// Result 绑定原输入和接收方，避免清除其他回答。
+	Result string
 }
 
 // PendingResponses 在所有运行模式下逐项核对，已经开始清理的尝试只补无正文的第二代。
@@ -93,6 +97,9 @@ func PendingResponses(ctx context.Context, d *local.Data) ([]ResponseRef, error)
 		i := a.Intent
 		if i.Mode != "isolated" {
 			continue
+		}
+		if d.DiscardResponseWrites(id) != nil {
+			err = ErrStorage
 		}
 		if a.Removal == "clearing" {
 			if _, e = checkOutcome(d, i.Job, i.Approval, i.Result, "clean", ""); e != nil {

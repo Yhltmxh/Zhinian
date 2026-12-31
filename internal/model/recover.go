@@ -79,6 +79,9 @@ func checkOutcome(d *local.Data, job, approval, result, action, detail string) (
 	old := a.State
 	switch action {
 	case "recover":
+		if a.Intent.Mode == "isolated" && d.DiscardResponseWrites(id) != nil {
+			return Outcome{}, ErrStorage
+		}
 		switch old {
 		case prepared:
 			a.State = notSent
