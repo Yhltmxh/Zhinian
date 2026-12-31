@@ -104,6 +104,12 @@ func (s Status) ReadGrant(source, collection, record string) string {
 func (p *Policy) Status() (Status, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	return p.StatusLocked()
+}
+
+// StatusLocked 仅供持本实例提交锁的执行者核对当前许可，不能以此代替实际使用时的判权。
+// 查重时原暂存可能已失权，不能沿用预览时的状态，也不能再次申请同一把锁。
+func (p *Policy) StatusLocked() (Status, error) {
 	d, err := p.load()
 	if err != nil {
 		return Status{}, err

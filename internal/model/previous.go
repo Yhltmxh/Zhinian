@@ -107,9 +107,14 @@ func (q Request) scan(ctx context.Context, d *local.Data, c intent) (attempt, Pr
 			if a.State == received && !a.failed() {
 				// 送达有据不等于原回答仍可复用。即使已经清完两代，正式结果也可能刚被移走。
 				// 绑定原尝试和回答摘要，不能用换钥、新会话或别的失败凭据绕过风险确认。
-				if a.Intent.Mode == "isolated" && a.Removal != "" && (q.Published == nil || !q.Published(a.responseRef())) {
-					failures.WriteString(a.ID)
-					failures.WriteString(a.Answer)
+				if a.Intent.Mode == "isolated" && (q.Available == nil || !q.Available(a.responseRef(), a.outcome())) {
+					if a.Response != "" {
+						// 许可已失效，清理还未结算。先暂停签收，待正式结果核清再决定是否另批。
+						prev.Pending = true
+					} else {
+						failures.WriteString(a.ID)
+						failures.WriteString(a.Answer)
+					}
 				} else if a.Intent.Result == c.Result {
 					prev.Job = a.Intent.Job
 				}

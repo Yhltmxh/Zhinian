@@ -104,7 +104,9 @@ function Review({ value: v }: { value: Preview }) {
         ))}
       </ol>
       {v.pending ? (
-        <p role="alert">原尝试送达不明或记录不完整，不能重发。请先核对任务。</p>
+        <p role="alert">
+          原请求的送达或保存状态仍待核对。请先查看任务，暂时不能重发。
+        </p>
       ) : (
         v.retry && <p role="alert">同一内容曾尝试，重新批准将再发一次。</p>
       )}

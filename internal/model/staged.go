@@ -8,7 +8,7 @@ import (
 	"github.com/Yhltmxh/Zhinian/internal/policy"
 )
 
-// MayKeep 只供后台清理前按当前状态检查原暂存是否仍在期限内，不授予正文读取。
+// MayKeep 只供查重和清理时按当前状态检查原暂存是否仍在期限内，不授予正文读取。
 func (o Outcome) MayKeep(status policy.Status, approval string) bool {
 	return o.Staged && status.CanStage(approval, o.scope)
 }
@@ -65,7 +65,7 @@ func ReadResponse(ctx context.Context, d *local.Data, p *policy.Policy, q Reques
 	return a.Response, stage, nil
 }
 
-// ResponseRef 只供后台按原任务检查保留期限和发布状态。没有回答、凭据、发送许可或业务输入。
+// ResponseRef 只供查重和清理时按原任务检查保留期限和发布状态。没有回答、凭据、发送许可或业务输入。
 type ResponseRef struct {
 	// Job 定位签收过的原任务。
 	Job string

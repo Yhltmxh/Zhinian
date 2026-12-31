@@ -10,6 +10,21 @@ import (
 	"github.com/Yhltmxh/Zhinian/internal/policy"
 )
 
+// 每份强停副本只有一个会话任务。重开时不启动执行循环，由测试分别安排清理与恢复。
+func reopenTrialTurn(t *testing.T, root string, replies *trialReplies) (*App, *model.Trial, chatRecord) {
+	t.Helper()
+	a, wire := isolatedApp(t, openExportApp(t, filepath.Join(root, "data"), filepath.Join(root, "output")).data, replies)
+	t.Cleanup(func() {
+		a.Stop()
+		closeApp(t, a)
+	})
+	list, err := a.chatRecords(t.Context(), "")
+	if err != nil || len(list) != 1 {
+		t.Fatal("缺少原任务", err)
+	}
+	return a, wire, list[0]
+}
+
 // 暂存失效、原消息还没找回来时，另开会话和重配凭据都不能抹掉原回执。
 // 放回的是正式回答时才解除提示。放回的只有问题时须继续提示。
 func TestIsolatedRetryDuringMissingTurn(t *testing.T) {
@@ -19,14 +34,7 @@ func TestIsolatedRetryDuringMissingTurn(t *testing.T) {
 				root := forceIsolatedStop(t, step, cut)
 				ctx, data := t.Context(), filepath.Join(root, "data")
 				s := &trialReplies{}
-				a, wire := isolatedApp(t, openExportApp(t, data, filepath.Join(root, "output")).data, s)
-				defer closeApp(t, a)
-				defer a.Stop()
-				list, err := a.chatRecords(ctx, "")
-				if err != nil || len(list) != 1 {
-					t.Fatal("缺少原任务", err)
-				}
-				r := list[0]
+				a, wire, r := reopenTrialTurn(t, root, s)
 				path, parked := filepath.Join(data, "private", "chat", r.Job.ID), filepath.Join(root, "unavailable")
 				if err := os.Rename(path, parked); err != nil {
 					t.Fatal(err)

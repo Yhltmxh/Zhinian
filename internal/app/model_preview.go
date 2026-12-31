@@ -30,7 +30,7 @@ type ModelPreview struct {
 	Offline bool `json:"offline,omitzero"`
 	// Existing 指向仍可续验或核实正式结果的原任务，实际使用仍须验权。
 	Existing string `json:"existing,omitzero"`
-	// Pending 表示有重叠尝试，不能派发。
+	// Pending 表示重叠尝试的送达或保存尚待核对，不能派发。
 	Pending bool `json:"pending,omitzero"`
 	// Retry 绑定已知失败或送达后无法取回的证据。新派发前须提示风险并由用户另行确认。
 	Retry string `json:"retry,omitzero"`
@@ -147,7 +147,7 @@ func (a *App) modelPlan(ctx context.Context, in modelInput) (ModelPreview, polic
 		return ModelPreview{}, policy.ModelPlan{}, modelError(err)
 	}
 	request := in.request(recipient)
-	request.Published = a.wordPublication(in.status)
+	request.Available = a.responseAvailable
 	v := ModelPreview{Head: in.status.Head, Simulation: recipient.Mode == "", Recipient: recipient, Template: request.Template, Fields: request.Fields, selection: in.selection}
 	plan, err := request.Plan()
 	if err != nil {

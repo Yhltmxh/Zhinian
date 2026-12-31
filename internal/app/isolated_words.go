@@ -11,18 +11,6 @@ import (
 	"github.com/Yhltmxh/Zhinian/internal/policy"
 )
 
-// 只供模型入口在提交锁内查重。由原任务和结果所有者共同确认发布，不读取候选。
-func (a *App) wordPublication(s policy.Status) func(model.ResponseRef) bool {
-	return func(ref model.ResponseRef) bool {
-		r, err := a.readModel(ref.Job)
-		if err != nil || r.Recipient.Mode != "isolated" || r.Job.Approval != ref.Approval || r.Result != ref.Result {
-			return false
-		}
-		b, err := distill.WordObjectRef(r.Result, r.WordRecord)
-		return err == nil && b.PublishedObject(a.data, s)
-	}
-}
-
 // 先核对原尝试和选材。结果已保存时只认正式结果，未另批阅读时只返回申请许可所需的编号。
 // 没有正式结果才可使用仍在期限内的暂存，必须重建原清单，不得换成演示样本或当前设置。
 func (a *App) isolatedWords(ctx context.Context, in modelInput, r modelRecord) (distill.WordBatch, error) {

@@ -27,9 +27,9 @@ type Request struct {
 	Fields []policy.Fragment
 	// Dialogue 非空时只核对有序会话输入，不能同时提供笔记模板或字段。
 	Dialogue *policy.Dialogue
-	// Published 只核实原任务是否有正式结果，不读取或交付业务内容。缺少此核对时不能假定已发布。
+	// Available 只核实原任务有正式结果或仍可按原权利续验暂存，不读取或交付业务内容。
 	// 回调在提交锁内运行，只能查询原记录，不能申请权限或再次获取提交锁。
-	Published func(ResponseRef) bool `json:"-"`
+	Available func(ResponseRef, Outcome) bool `json:"-"`
 	// loopback 限包内的隔离协议试验，应用层和工作台都不能切换。
 	loopback bool
 }

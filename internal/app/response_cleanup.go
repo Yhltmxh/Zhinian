@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/Yhltmxh/Zhinian/internal/chat"
+	"github.com/Yhltmxh/Zhinian/internal/distill"
 	"github.com/Yhltmxh/Zhinian/internal/model"
 	"github.com/Yhltmxh/Zhinian/internal/policy"
 )
@@ -106,6 +107,41 @@ func (a *App) checkResponse(ctx context.Context, ref model.ResponseRef) (int64, 
 	return expires, err
 }
 
+// 查重和清理共用原任务的许可条件。仅撤派发不影响本机续验。
+func keepChatStage(r chatRecord, out model.Outcome, s policy.Status) bool {
+	return !r.Job.Cancelled && out.MayKeep(s, r.Job.Approval) && s.ChatIn(r.Session, "isolated") &&
+		s.ChatStore(r.Session) == r.Store && s.ReadGrant("chat", "offline", r.Session) == r.Read
+}
+
+// 由 model 在提交锁内查重。正式结果和暂存各按原任务核实，不能把等待清理的正文算作可用回答。
+func (a *App) responseAvailable(ref model.ResponseRef, out model.Outcome) bool {
+	if ref.Step == policy.Ask || ref.Step == policy.Understand {
+		saved, err := chat.AnswerSaved(a.data, ref.Job)
+		if err != nil || saved || !out.Staged {
+			return err == nil && saved
+		}
+		r, err := a.readChatJob(ref.Job)
+		if err != nil || r.Step != ref.Step || r.Job.Approval != ref.Approval || r.Result != ref.Result || r.Recipient.Mode != "isolated" {
+			return false
+		}
+		s, err := a.policy.StatusLocked()
+		return err == nil && keepChatStage(r, out, s)
+	}
+	r, err := a.readModel(ref.Job)
+	if err != nil || r.Job.Approval != ref.Approval || r.Result != ref.Result || r.Recipient.Mode != "isolated" {
+		return false
+	}
+	s, err := a.policy.StatusLocked()
+	if err != nil {
+		return false
+	}
+	if out.Staged && wordDiscardReason(r, out, s, false) == "" {
+		return true
+	}
+	b, err := distill.WordObjectRef(r.Result, r.WordRecord)
+	return err == nil && b.PublishedObject(a.data, s)
+}
+
 // 只在能够核对原任务时补判保存情况，证据缺失交还独立的失权清理。
 func (a *App) checkPublication(ref model.ResponseRef, s policy.Status) (int64, error) {
 	out, err := model.Lookup(a.data, ref.Job, ref.Approval, ref.Result)
@@ -117,8 +153,7 @@ func (a *App) checkPublication(ref model.ResponseRef, s policy.Status) (int64, e
 		if e != nil || r.Step != ref.Step || r.Job.Approval != ref.Approval || r.Result != ref.Result || r.Recipient.Mode != "isolated" {
 			return 0, ErrStorage
 		}
-		lost := r.Job.Cancelled || !out.MayKeep(s, ref.Approval) || !s.ChatIn(r.Session, "isolated") ||
-			s.ChatStore(r.Session) != r.Store || s.ReadGrant("chat", "offline", r.Session) != r.Read
+		lost := !keepChatStage(r, out, s)
 		saved, e := chat.AnswerSaved(a.data, r.Job.ID)
 		if e != nil {
 			// 原任务能证明停止或会话失权时不等消息恢复。不能据缺失推断没有正式回答。
