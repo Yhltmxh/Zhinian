@@ -237,7 +237,7 @@ func TestChatStopsAndKeepsUnknownAcrossRestart(t *testing.T) {
 }
 
 func TestChatRecoveryUsesOnlyOriginalAttempt(t *testing.T) {
-	for _, cut := range []string{"missing", "sending", "received", "answered"} {
+	for _, cut := range []string{"missing", "sending", "received", "answered", "revokedAfterAnswer"} {
 		t.Run(cut, func(t *testing.T) {
 			a := chatDemo(t, t.TempDir())
 			id := setupChat(t, a)
@@ -269,11 +269,16 @@ func TestChatRecoveryUsesOnlyOriginalAttempt(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				if cut == "answered" {
+				if cut == "answered" || cut == "revokedAfterAnswer" {
 					turn.Answer = "收到"
 					msg := chat.Record{Session: id, Turn: turn}
 					if err = msg.Save(ctx, a.data, a.policy, r.Store); err != nil {
 						t.Fatal(err)
+					}
+					if cut == "revokedAfterAnswer" {
+						if _, err := a.Revoke(ctx, RevokeCommand{Decision: decide(t, a, "4"), Grant: r.Store}); err != nil {
+							t.Fatal(err)
+						}
 					}
 				}
 			}
@@ -304,5 +309,46 @@ func TestChatRecoveryUsesOnlyOriginalAttempt(t *testing.T) {
 				t.Fatal("只有原回执完整时可以本机续验")
 			}
 		})
+	}
+}
+
+func TestChatResumeRunningBeforeEarlierQueuedSession(t *testing.T) {
+	a := chatDemo(t, t.TempDir())
+	first := setupChat(t, a)
+	ctx := t.Context()
+	second, err := a.NewChat(ctx, decide(t, a, "3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = a.AllowChatRead(ctx, ChatRead{Session: second, Decision: decide(t, a, "4")}); err != nil {
+		t.Fatal(err)
+	}
+	// 始终让较小号会话排队，避免测试因随机会话号偶然先处理了中断项。
+	if first > second {
+		first, second = second, first
+	}
+	running, err := a.SubmitChat(ctx, chatSend(t, a, second, "5", "先领取", 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	queued, err := a.SubmitChat(ctx, chatSend(t, a, first, "6", "后排队", 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := a.readChatJob(running.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = a.saveChatJob(r, "running"); err != nil {
+		t.Fatal(err)
+	}
+	b := NewIMEDemo(a.data)
+	if err = b.runChats(ctx); err != nil {
+		t.Fatal("恢复不能被待领取任务挡住", err)
+	}
+	old, _ := b.readChatJob(running.ID)
+	other, _ := b.readChatJob(queued.ID)
+	if old.Job.State != "paused" || other.Job.State != "not_sent" {
+		t.Fatal("不得重发或继续占用执行循环")
 	}
 }

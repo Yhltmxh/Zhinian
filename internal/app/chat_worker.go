@@ -93,12 +93,15 @@ func (a *App) runChats(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	for _, r := range jobs {
-		if r.Job.State != "queued" && r.Job.State != "running" {
-			continue
-		}
-		if err := a.processChat(ctx, r); err != nil {
-			return err
+	// 排队前的核账依赖所有中断项都已有明确结论，不能让会话号决定能否恢复。
+	for _, phase := range []string{"running", "restricted", "queued"} {
+		for _, r := range jobs {
+			if r.Job.State != phase || r.Job.Cancelled && phase == "restricted" {
+				continue
+			}
+			if err := a.processChat(ctx, r); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -208,6 +211,27 @@ func (a *App) processChat(ctx context.Context, want chatRecord) error {
 	case "received":
 		state = "restricted"
 		if !r.Job.Cancelled {
+			// 回答已保存而任务进度未更新时，按当前读权核对即可。撤销保存不能使已有回答消失。
+			s, e := a.policy.Status()
+			if e != nil {
+				return permissionError(e)
+			}
+			if read := chatSession(s, r.Session).Read; read != "" {
+				stored, e := a.openTurn(ctx, r, read)
+				if e != nil {
+					return e
+				}
+				if stored.Answer != "" {
+					if !out.Matches(stored.Answer) {
+						return ErrStorage
+					}
+					_, e = a.saveChatJob(r, "completed")
+					return e
+				}
+			}
+			if r.Job.State == "restricted" {
+				return nil
+			}
 			req, t, err := a.restoreChat(ctx, r)
 			if err == nil {
 				answer := chat.Sample(req.Dialogue.Messages)
