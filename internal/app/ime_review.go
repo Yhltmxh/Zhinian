@@ -51,6 +51,10 @@ type IMEReviewed struct {
 
 // 审阅清单不存正文和改码。采用事实只取自已提交版本，不在这里补写第二份。
 type imeDecisionRecord struct {
+	// Result 对话重交只取回执时验证原结果读权。旧词表页决定沿用原格式。
+	Result string `json:"result,omitzero"`
+	// Mode 绑定原结果用途。
+	Mode string `json:"mode,omitzero"`
 	// IMEReviewed 重交时查回原回执。
 	IMEReviewed
 	// Hash 绑定原命令的所有参数。
@@ -105,6 +109,9 @@ func (a *App) reviewLog() ([]imeDecisionRecord, error) {
 	}
 	seen := make(map[string]bool)
 	for _, e := range events {
+		if (e.Result != "" || e.Mode != "") && (!digestID.MatchString(e.Result) || e.Mode != "sample" && e.Mode != "local" && e.Mode != "offline") {
+			return nil, ErrStorage
+		}
 		if !commandKey.MatchString(e.RequestKey) || seen[e.RequestKey] || !digestID.MatchString(e.Batch) || !digestID.MatchString(e.Hash) || e.Item < 1 || e.Item > 32 || e.Revision == 0 || reviewState(e.Choice) == "" {
 			return nil, ErrStorage
 		}
@@ -163,6 +170,11 @@ func (b imeBook) reviewState(v *IMECandidates, events []imeDecisionRecord) error
 // ReviewIME 在同一次复核中提交暂缓、拒绝或明确恢复。旧修订和同键改参不生效。
 // 未知提交结果可按原键查回。执行时须仍有结果存储、阅读和全部原件用途。
 func (a *App) ReviewIME(ctx context.Context, c IMEReview) (IMEReviewed, error) {
+	return a.reviewIME(ctx, c, nil)
+}
+
+// 对话交来的决定仍走原审阅日志，落盘前额外复核会话和查询时的对照版本。
+func (a *App) reviewIME(ctx context.Context, c IMEReview, scope *reviewScope) (IMEReviewed, error) {
 	if !commandKey.MatchString(c.RequestKey) || !digestID.MatchString(c.ID) || !grantName.MatchString(c.Read) || c.Item < 1 || c.Item > 32 || reviewState(c.Choice) == "" {
 		return IMEReviewed{}, ErrInvalid
 	}
@@ -184,6 +196,11 @@ func (a *App) ReviewIME(ctx context.Context, c IMEReview) (IMEReviewed, error) {
 	if a.backup != "" {
 		return IMEReviewed{}, ErrBackingUp
 	}
+	if scope != nil {
+		if err = a.checkReviewScope(b, *scope); err != nil {
+			return IMEReviewed{}, err
+		}
+	}
 	if b.status.Head != picked.status.Head {
 		return IMEReviewed{}, ErrConflict
 	}
@@ -203,6 +220,11 @@ func (a *App) ReviewIME(ctx context.Context, c IMEReview) (IMEReviewed, error) {
 		return IMEReviewed{}, ErrInvalid
 	}
 	hash := checksum(raw)
+	entry := imeDecisionRecord{Batch: c.ID, Item: c.Item, Choice: c.Choice}
+	if scope != nil {
+		hash = scope.hash
+		entry.Mode, entry.Result = c.Mode, picked.batch.Record()
+	}
 	for _, e := range events {
 		if e.RequestKey != c.RequestKey {
 			continue
@@ -224,7 +246,8 @@ func (a *App) ReviewIME(ctx context.Context, c IMEReview) (IMEReviewed, error) {
 		return IMEReviewed{}, ErrConflict
 	}
 	ack := IMEReviewed{RequestKey: c.RequestKey, Revision: c.Revision + 1}
-	events = append(events, imeDecisionRecord{IMEReviewed: ack, Hash: hash, Batch: c.ID, Item: c.Item, Choice: c.Choice})
+	entry.IMEReviewed, entry.Hash = ack, hash
+	events = append(events, entry)
 	body, err := json.Marshal(events)
 	if err != nil || len(body) > local.SnapshotLimit {
 		return IMEReviewed{}, ErrCapacity

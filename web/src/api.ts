@@ -200,9 +200,38 @@ export async function request(
     // 正文只发字节，避免 multipart 表单一并传入文件名。
     init.body = body.file;
   } else if (body !== undefined) {
+    const lookup =
+      path === "/api/chat/dictionary" || path === "/api/chat/change";
+    if (lookup || path === "/api/chat/preview" || path === "/api/chat/send") {
+      if (
+        !record(body) ||
+        typeof body.intake !== "string" ||
+        (lookup
+          ? !/^[a-f0-9]{64}$/u.test(body.intake)
+          : !grantID(body.intake)) ||
+        typeof body.session !== "string" ||
+        !/^[a-f0-9]{64}$/u.test(body.session)
+      )
+        return invalid();
+      headers["X-Zhinian-Upload"] = body.intake;
+      headers["X-Zhinian-Chat"] = body.session;
+      if (path === "/api/chat/send") {
+        if (
+          !record(body.ticket) ||
+          typeof body.ticket.seal !== "string" ||
+          !/^[a-f0-9]{64}$/u.test(body.ticket.seal)
+        )
+          return invalid();
+        headers["X-Zhinian-Preview"] = body.ticket.seal;
+      }
+    }
     headers["Content-Type"] = "application/json";
     init.method = "POST";
-    init.body = JSON.stringify(body);
+    init.body = JSON.stringify(
+      path === "/api/chat/change" && record(body)
+        ? { ...body, intake: undefined }
+        : body,
+    );
   }
   const res = await fetch(path, init);
   if (res.status === 401 && token)
@@ -216,6 +245,42 @@ export async function request(
       throw new RequestError("刚刚申请过配对码，请等 5 秒再试。");
     if (res.status === 503 && path === "/api/ticket")
       throw new RequestError("无法显示新配对码，请检查知年启动窗口。");
+    if (path === "/api/chat/prepare" && res.status === 409) {
+      const reason: unknown = await res.json();
+      if (record(reason) && reason.error === "upload_busy")
+        throw new Rejected(
+          "已有整表预览或文件正在上传。请先核对原预览，或等上传结束后在待办中重新接手。",
+        );
+    }
+    if (
+      [
+        "/api/chat/local",
+        "/api/chat/dictionary",
+        "/api/chat/recheck",
+        "/api/chat/edits",
+        "/api/chat/review",
+        "/api/chat/edit",
+        "/api/chat/prepare",
+        "/api/chat/change",
+        "/api/chat/edit-input",
+      ].includes(path) &&
+      [400, 403, 409, 410, 413].includes(res.status)
+    )
+      throw new Rejected(
+        "暂时无法核对，请检查词典范围、会话和读权后重新查询。",
+      );
+    if (path.startsWith("/api/chat/")) {
+      if (res.status === 413)
+        throw new Rejected("超出本轮容量。请缩短问题或减少勾选的上文。");
+      if (res.status === 400)
+        throw new Rejected("请核对本轮输入，并在设置里保存离线示例模型。");
+      if (res.status === 409 || res.status === 410)
+        throw new Rejected(
+          "会话、预览或设置已变化。请核对已有轮次后重新预览。",
+        );
+      if (res.status === 403)
+        throw new Rejected("许可已失效。请重新核对本机会话和本轮批准。");
+    }
     if (path === "/api/ime/candidates" && res.status === 400)
       throw new InvalidCandidate(
         "候选不符合规则，请核对拼音或短码和选词范围。",
@@ -343,7 +408,11 @@ export async function request(
         throw new Rejected("文件、位置或权限已变化，请重新检查。");
       }
       if (record(detail) && detail.error === "upload_busy") {
-        if (path === "/api/ime/prepare" || path === "/api/ime/preview")
+        if (path === "/api/ime/prepare")
+          throw new Rejected(
+            "草稿仍在。若词典待办正在预览整表，请回原待办完成或取消，也可等预览到期。若正在上传文件，请稍后重试。",
+          );
+        if (path === "/api/ime/preview")
           throw new Rejected(
             "后台正在接收另一批内容。草稿仍在，请稍后重新预览。",
           );

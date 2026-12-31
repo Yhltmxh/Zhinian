@@ -22,7 +22,8 @@ export const progress = {
 function state(v: unknown): v is keyof typeof progress {
   return typeof v === "string" && Object.hasOwn(progress, v);
 }
-function modelName(v: unknown): v is string {
+/** 核对任务和分组实际使用的模型标识。 */
+export function modelName(v: unknown): v is string {
   return (
     typeof v === "string" && /^[a-zA-Z0-9][a-zA-Z0-9_./:-]{0,127}$/u.test(v)
   );
@@ -103,7 +104,8 @@ export function tokenCount(v: ReturnType<typeof reading>) {
     : v.known + " Token";
 }
 
-function totals(v: unknown) {
+/** 三个 Token 维度分别核对已知和未知。 */
+export function totals(v: unknown) {
   if (
     !record(v) ||
     Object.keys(v).length !== 5 ||
@@ -165,7 +167,7 @@ function taskUsage(v: unknown) {
 
 // 只核对同一响应中的分项和汇总。禁止把先前页面读数累加到最新一轮。
 function checkTotals(
-  list: ReturnType<typeof taskUsage>[],
+  list: { totals: ReturnType<typeof totals> }[],
   v: ReturnType<typeof totals>,
 ) {
   if (
@@ -184,7 +186,8 @@ function checkTotals(
       conflicts += value.conflicts;
     }
     const r = v[field];
-    const overflow = sum > 9223372036854775807n;
+    const overflow =
+      list.some((t) => t.totals[field].overflow) || sum > 9223372036854775807n;
     if (
       r.missing !== missing ||
       r.conflicts !== conflicts ||
@@ -235,7 +238,30 @@ export function modelJobs(value: unknown) {
     return invalid();
   const jobs = value.jobs.map((v: unknown) => modelJob(v));
   const { usage, simulation, gap } = value;
+  return {
+    simulation,
+    gap,
+    jobs,
+    usage: verifyUsage(usage, jobs, simulation, gap, matches),
+    head: { identity: value.head.identity, revision: value.head.revision },
+  };
+}
+
+/** 由用途所属页面核对终态。汇总和尝试只从同一次查询重算。 */
+export function verifyUsage<
+  T extends {
+    /** 签收任务号。 */ id: string;
+    /** 同一次尝试核准的模型标识。 */ model: string;
+  },
+>(
+  usage: unknown,
+  jobs: T[],
+  simulation: boolean,
+  gap: boolean,
+  consistent: (job: T, state: string | undefined) => boolean,
+) {
   if (
+    !record(usage) ||
     Object.keys(usage).length !== 4 ||
     usage.simulation !== simulation ||
     !Array.isArray(usage.tasks) ||
@@ -253,7 +279,7 @@ export function modelJobs(value: unknown) {
   if (
     byID.size !== jobs.length ||
     attempts.size !== tasks.length ||
-    (!gap && jobs.some((j) => !matches(j, attempts.get(j.id)))) ||
+    (!gap && jobs.some((j) => !consistent(j, attempts.get(j.id)))) ||
     new Set(tasks.map((t) => t.attempt)).size !== tasks.length ||
     tasks.some((t) => byID.get(t.job)?.model !== t.model) ||
     new Set(models.map((g) => g.model)).size !== models.length ||
@@ -270,13 +296,7 @@ export function modelJobs(value: unknown) {
     if (!rows.length) return invalid();
     checkTotals(rows, g.totals);
   }
-  return {
-    simulation,
-    gap,
-    jobs,
-    usage: { all, tasks, models },
-    head: { identity: value.head.identity, revision: value.head.revision },
-  };
+  return { all, tasks, models };
 }
 
 /** 只取任务的原件引用，字段文字另查获准的本批材料。 */
@@ -316,4 +336,39 @@ export function selectionFor(
   )
     return invalid();
   return selection;
+}
+
+/** 跨用途与跨模型分别加总同一组尝试。不能将两种分组相加或把未知计成零。 */
+export function checkOverall(
+  raw: unknown,
+  byModel: unknown,
+  parts: ReturnType<typeof totals>[],
+  groups?: ReturnType<typeof grouped>[],
+) {
+  if (!Array.isArray(byModel)) return invalid();
+  const overall = totals(raw);
+  const models = byModel.map((m: unknown) => {
+    if (!record(m) || Object.keys(m).length !== 2) return invalid();
+    const group = grouped(m);
+    if (!group.totals.count) return invalid();
+    return group;
+  });
+  if (new Set(models.map((m) => m.model)).size !== models.length)
+    return invalid();
+  checkTotals(
+    parts.map((totals) => ({ totals })),
+    overall,
+  );
+  checkTotals(models, overall);
+  if (groups) {
+    if (new Set(groups.map((m) => m.model)).size !== models.length)
+      return invalid();
+    for (const row of models) {
+      checkTotals(
+        groups.filter((m) => m.model === row.model),
+        row.totals,
+      );
+    }
+  }
+  return { overall, models };
 }

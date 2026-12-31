@@ -51,14 +51,14 @@ func (q Request) Previous(ctx context.Context, d *local.Data) (Previous, error) 
 	if err != nil {
 		return Previous{}, err
 	}
-	result, err := resultKey(plan, q.Recipient.Profile, body)
+	result, err := q.resultKey(plan, body)
 	if err != nil {
 		return Previous{}, err
 	}
 	lock := d.CommitLock()
 	lock.Lock()
 	defer lock.Unlock()
-	_, prev, err := scan(ctx, d, intent{Result: result, Service: q.Recipient.service(), Step: q.Template.Step, Evidence: plan.Evidence()})
+	_, prev, err := scan(ctx, d, intent{Result: result, Service: q.Recipient.service(), Step: plan.Step(), Evidence: plan.Evidence()})
 	return prev, err
 }
 

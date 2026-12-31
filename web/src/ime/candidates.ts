@@ -64,11 +64,12 @@ export interface Relation {
 }
 
 /** 只映射提示，不改变冲突结论或预填采用决定。 */
-export function conflictName(r: Relation) {
+export function conflictName(r: Pick<Relation, "reason">) {
   return reasons[r.reason];
 }
 
-function relation(
+/** 对照原版或本批的行号必须在可核实的范围内。 */
+export function relation(
   value: unknown,
   compared: boolean,
   index: number,

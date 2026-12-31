@@ -1,11 +1,12 @@
 /** 词表工作台。临时编辑、重开保存版和只读查看旧版互不覆盖。 */
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useAction } from "../action.ts";
-import { feedback, request, SessionExpired } from "../api.ts";
+import { feedback } from "../api.ts";
 import { usePermissions } from "../usePermissions.ts";
-import type { Permissions } from "../permissions.ts";
+import { useHistory } from "./useHistory.ts";
 import { Comparison } from "./Comparison.tsx";
 import { ExportPane } from "./ExportPane.tsx";
+import { DictionarySessions } from "../chat/DictionarySessions.tsx";
 import { ModelJobs } from "../models/ModelJobs.tsx";
 import { NotePicker } from "./NotePicker.tsx";
 import type { DraftActions } from "./review.ts";
@@ -15,10 +16,8 @@ import { Editor } from "./Editor.tsx";
 import { Tables } from "./Tables.tsx";
 import {
   abandonRebuild,
-  history,
   readable,
   readVersion,
-  type History,
   type Opened,
 } from "./versions.ts";
 
@@ -27,49 +26,6 @@ interface Props {
   /** 本次短会话，不落浏览器存储。 */ token: string;
   /** 失去配对时卸载全部私有视图。 */ expire: () => void;
   /** 告知外壳本页是否有尚未保存的内容。 */ onDirty: (dirty: boolean) => void;
-}
-
-// 与权限轮询同批查版本号。公开清单缺失或损坏时不能用空白编辑替代，迟到响应不能覆盖新修订。
-function useHistory(
-  token: string,
-  status: Permissions | null,
-  expire: () => void,
-) {
-  const [list, setList] = useState<History | null>(null);
-  const [error, setError] = useState("");
-  useEffect(() => {
-    if (!status) return;
-    const controller = new AbortController();
-    const timer = window.setTimeout(() => {
-      controller.abort();
-      setList(null);
-      setError("核对词表超时，已暂停展示。");
-    }, 3000);
-    void request("/api/ime/history", token, undefined, controller.signal)
-      .then((v) => {
-        if (controller.signal.aborted) return;
-        setList(history(v, status));
-        setError("");
-      })
-      .catch((err: unknown) => {
-        if (controller.signal.aborted) return;
-        setList(null);
-        if (err instanceof SessionExpired) expire();
-        else setError(feedback(err));
-      })
-      .finally(() => window.clearTimeout(timer));
-    return () => {
-      controller.abort();
-      window.clearTimeout(timer);
-    };
-  }, [token, status, expire]);
-  const current =
-    list &&
-    status?.head.identity === list.head.identity &&
-    status.head.revision === list.head.revision
-      ? list
-      : null;
-  return { list: current, error };
 }
 
 /** 起始修订独立于正文。重建时不尝试打开已失权的最新版。 */
@@ -102,13 +58,20 @@ export function Workbench({ token, expire, onDirty }: Props) {
   const [pair, setPair] = useState({ from: 0, to: 0, expanded: false });
   const [notice, setNotice] = useState("");
   const [dirty, setDirty] = useState(false);
-  const markDirty = useCallback(
-    (value: boolean) => {
-      setDirty(value);
-      onDirty(value);
-    },
-    [onDirty],
-  );
+  const [unsent, setUnsent] = useState(false);
+  const markDirty = setDirty;
+  useEffect(() => {
+    if (!unsent) return;
+    function closing(e: BeforeUnloadEvent) {
+      e.preventDefault();
+      e.returnValue = true;
+    }
+    window.addEventListener("beforeunload", closing);
+    return () => window.removeEventListener("beforeunload", closing);
+  }, [unsent]);
+  useEffect(() => {
+    onDirty(dirty || unsent);
+  }, [onDirty, dirty, unsent]);
   const focusRow = useRef<((line: number) => void) | null>(null);
   const title = useRef<HTMLHeadingElement>(null);
   const result = useRef<HTMLElement>(null);
@@ -361,6 +324,21 @@ export function Workbench({ token, expire, onDirty }: Props) {
       {(permissions.error || error) && (
         <p role="alert">{permissions.error || error}</p>
       )}
+      <DictionarySessions
+        token={token}
+        expire={expire}
+        onDirty={setUnsent}
+        hidden={exporting}
+        publish={
+          action.pending || editingBusy
+            ? null
+            : (version) => {
+                setChoice(version);
+                setView(null);
+                setExporting(true);
+              }
+        }
+      />
       {!exporting && !view && (
         <NotePicker
           draft={draft}

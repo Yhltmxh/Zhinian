@@ -41,7 +41,7 @@ func TestNoPreapprovalForRepeat(t *testing.T) {
 		p, q := offlineCase(t, d)
 		other := nextApproval(t, p, q, "5")
 		count := 0
-		send := func(Recipient, string, func(string) error) func(context.Context) Reply {
+		var send Transfer = func(Recipient, string, func(string) error) func(context.Context) Reply {
 			count++
 			return func(context.Context) Reply { return Reply{Finish: finish, Content: "fixed"} }
 		}
@@ -68,7 +68,7 @@ func TestReturnPriorAttemptAndApproveRepeat(t *testing.T) {
 	d := open(t, t.TempDir())
 	p, q := offlineCase(t, d)
 	ctx := t.Context()
-	send := func(Recipient, string, func(string) error) func(context.Context) Reply {
+	var send Transfer = func(Recipient, string, func(string) error) func(context.Context) Reply {
 		return func(context.Context) Reply { return Reply{Finish: "stop", Content: "fixed"} }
 	}
 	wait, err := Call(ctx, d, p, q, send)

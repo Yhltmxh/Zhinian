@@ -671,3 +671,19 @@ test("取消重建只撤回本页发起的接收，查询失败不能当成已�
   await cancel();
   assert.equal(revoked, 1);
 });
+
+test("手填和待办争用整表预览时说明如何接手，不回显诊断", async (t) => {
+  t.mock.method(globalThis, "fetch", async () =>
+    Response.json({ error: "upload_busy", detail: "secret" }, { status: 409 }),
+  );
+  for (const path of ["/api/ime/prepare", "/api/chat/prepare"]) {
+    await assert.rejects(
+      request(path, "test", {}, AbortSignal.timeout(2000)),
+      (err) =>
+        /预览/.test(err.message) &&
+        /待办/.test(err.message) &&
+        /完成|取消|接手/.test(err.message) &&
+        !/secret/.test(err.message),
+    );
+  }
+});

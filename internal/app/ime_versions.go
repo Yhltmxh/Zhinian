@@ -25,6 +25,10 @@ type IMEPrepare struct {
 
 // IMESave 只引用已核实的内存预览，不能附带另一组正文。
 type IMESave struct {
+	// Edit 仅在明确确认本机待办时绑定原命令修订，随同版本清单原子提交。
+	Edit EditRef `json:"edit,omitzero"`
+	// Check 固定确认当时的对象、整行变化和选用行差异。
+	Check string `json:"check,omitzero"`
 	// Decision 是本次独立的永久保存决定。
 	Decision
 	// Grant 为原单次接收许可。
@@ -105,6 +109,9 @@ func (b imeBook) saved(cmd IMESave) (IMESaved, error) {
 		if e.Command.RequestKey != cmd.RequestKey {
 			continue
 		}
+		if cmd.Edit.ID != "" && chatSession(b.status, cmd.Edit.Session).Read == "" {
+			return IMESaved{}, ErrDenied
+		}
 		if e.Command != cmd {
 			return IMESaved{}, ErrConflict
 		}
@@ -120,6 +127,11 @@ func (a *App) SaveIME(ctx context.Context, cmd IMESave) (IMESaved, error) {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if cmd.Edit.ID != "" {
+		if err := a.canChat(); err != nil {
+			return IMESaved{}, err
+		}
+	}
 	b, err := a.imeBook(ctx)
 	if err != nil {
 		return IMESaved{}, err
@@ -134,11 +146,11 @@ func (a *App) SaveIME(ctx context.Context, cmd IMESave) (IMESaved, error) {
 	if draft == nil || cmd.Grant != draft.grant || draft.rows == nil {
 		return IMESaved{}, ErrExpired
 	}
-	if draft.head != b.status.Head || draft.head.Identity != cmd.ExpectedIdentity || draft.head.Revision != cmd.ExpectedRevision || draft.prepare.Base != b.revision() {
+	if draft.edit != cmd.Edit || draft.check != cmd.Check || draft.head != b.status.Head || draft.head.Identity != cmd.ExpectedIdentity || draft.head.Revision != cmd.ExpectedRevision || draft.prepare.Base != b.revision() {
 		return IMESaved{}, ErrConflict
 	}
 	defer b.proof.close()
-	if err := a.confirmDraft(ctx, b, draft); err != nil {
+	if err := a.confirmSave(ctx, b, draft, cmd.RequestKey); err != nil {
 		// 核对笔记时曾让出任务锁。另一页可能已提交相同命令，此处只按原键查回。
 		if b.proof.stale {
 			current, check := a.imeBook(ctx)

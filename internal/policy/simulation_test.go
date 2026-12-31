@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-func simulationFixture(t *testing.T, roots ...string) (*Policy, WordPlan, LocalCommand) {
+func simulationFixture(t *testing.T, roots ...string) (*Policy, ModelPlan, LocalCommand) {
 	t.Helper()
 	t.Setenv("LOCALAPPDATA", t.TempDir())
 	p := accessPolicy(t, t.TempDir())
@@ -58,7 +58,7 @@ func simulationFixture(t *testing.T, roots ...string) (*Policy, WordPlan, LocalC
 	return p, plan, c
 }
 
-func issuePreview(t *testing.T, p *Policy, plan WordPlan, active string) PreviewSeal {
+func issuePreview(t *testing.T, p *Policy, plan ModelPlan, active string) PreviewSeal {
 	t.Helper()
 	h, err := p.Head()
 	if err != nil {
@@ -166,14 +166,14 @@ func TestWordPreviewNoRebinding(t *testing.T) {
 	p, plan, c := simulationFixture(t)
 	ctx := t.Context()
 	ticket := issuePreview(t, p, plan, "")
-	for _, change := range []func(*WordPlan, *LocalCommand, *PreviewSeal){
-		func(v *WordPlan, _ *LocalCommand, _ *PreviewSeal) { v.recipient = sample },
-		func(v *WordPlan, _ *LocalCommand, _ *PreviewSeal) { v.template = sample },
-		func(_ *WordPlan, v *LocalCommand, _ *PreviewSeal) { v.ExpectedIdentity = sample },
-		func(_ *WordPlan, v *LocalCommand, _ *PreviewSeal) { v.ExpectedRevision-- },
-		func(_ *WordPlan, v *LocalCommand, _ *PreviewSeal) { v.Action = Read },
-		func(_ *WordPlan, _ *LocalCommand, v *PreviewSeal) { v.Expires++ },
-		func(_ *WordPlan, _ *LocalCommand, v *PreviewSeal) { v.Seal = sample },
+	for _, change := range []func(*ModelPlan, *LocalCommand, *PreviewSeal){
+		func(v *ModelPlan, _ *LocalCommand, _ *PreviewSeal) { v.recipient = sample },
+		func(v *ModelPlan, _ *LocalCommand, _ *PreviewSeal) { v.template = sample },
+		func(_ *ModelPlan, v *LocalCommand, _ *PreviewSeal) { v.ExpectedIdentity = sample },
+		func(_ *ModelPlan, v *LocalCommand, _ *PreviewSeal) { v.ExpectedRevision-- },
+		func(_ *ModelPlan, v *LocalCommand, _ *PreviewSeal) { v.Action = Read },
+		func(_ *ModelPlan, _ *LocalCommand, v *PreviewSeal) { v.Expires++ },
+		func(_ *ModelPlan, _ *LocalCommand, v *PreviewSeal) { v.Seal = sample },
 	} {
 		altered, cmd, stamp := plan, c, ticket
 		change(&altered, &cmd, &stamp)

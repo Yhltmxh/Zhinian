@@ -10,13 +10,15 @@ import (
 
 // 用于撤销在途等待。接管后的取消不代表服务没有收到，仍按原尝试保留用量。
 type modelFlight struct {
-	approval  string
-	selection IMEMaterials
-	cancel    context.CancelFunc
+	approval string
+	// chatRead 与 chatStore 在单轮问答有效期间用于响应会话撤权。
+	chatRead, chatStore string
+	selection           IMEMaterials
+	cancel              context.CancelFunc
 }
 
 func (f modelFlight) includes(grant string) bool {
-	if grant == f.approval || grant == f.selection.Read {
+	if grant == f.approval || grant == f.selection.Read || grant == f.chatRead || grant == f.chatStore {
 		return true
 	}
 	for _, field := range f.selection.Fields {

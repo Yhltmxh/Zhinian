@@ -20,12 +20,19 @@ func (a *App) modelHistory(ctx context.Context, records []modelRecord, evidence 
 	if err != nil {
 		return model.Report{}, modelError(err)
 	}
-	attempts := make(map[string]string, len(report.Tasks))
+	attempts := make(map[string]model.TaskUsage, len(report.Tasks))
 	for _, row := range report.Tasks {
-		attempts[row.Job] = row.State
+		if _, exists := attempts[row.Job]; exists {
+			return model.Report{}, ErrStorage
+		}
+		attempts[row.Job] = row
 	}
 	for _, r := range records {
-		state := attempts[r.Job.ID]
+		row := attempts[r.Job.ID]
+		if row.Job != "" && !row.Belongs("dictionary.suggest", r.Job.Approval, r.Result) {
+			return model.Report{}, ErrStorage
+		}
+		state := row.State
 		delete(attempts, r.Job.ID)
 		matches := false
 		switch r.Job.State {
@@ -44,8 +51,24 @@ func (a *App) modelHistory(ctx context.Context, records []modelRecord, evidence 
 			continue
 		}
 		// 限流覆盖整个服务。旧尝试缺失时，另一篇笔记也不能凭之前的批准继续发送。
-		if len(evidence) == 0 || (r.Job.State == "limited" && recipient.SameService(r.Recipient)) ||
+		// nil 查全部笔记。会话显式指定空证据，只拒绝相同服务的已知限流。
+		if evidence == nil || (r.Job.State == "limited" && recipient.SameService(r.Recipient)) ||
 			slices.ContainsFunc(evidence, func(id string) bool { return slices.Contains(r.Evidence, id) }) {
+			return model.Report{}, errModelGap
+		}
+	}
+	// 一份回执只消耗一次，不能把无法归属的记录当成另一种用途的正常数据。
+	chats, err := a.chatRecords(ctx, "")
+	if err != nil {
+		return model.Report{}, err
+	}
+	for _, r := range chats {
+		row := attempts[r.Job.ID]
+		if row.Job != "" && !row.Belongs(r.Step, r.Job.Approval, r.Result) {
+			return model.Report{}, ErrStorage
+		}
+		delete(attempts, r.Job.ID)
+		if !a.chatMatches(r, row.State) {
 			return model.Report{}, errModelGap
 		}
 	}

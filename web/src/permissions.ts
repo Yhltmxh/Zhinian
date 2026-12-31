@@ -23,7 +23,9 @@ export interface Grant {
     | "ime"
     | "ime-note"
     | "ime-result"
-    | "ime-model";
+    | "ime-model"
+    | "chat"
+    | "chat-model";
   /** 限定同源内的集合。 */
   collection: string;
   /** 仍被许可覆盖的版本数。整库许可仅覆盖一个根目录。 */
@@ -87,6 +89,11 @@ export function sourceScope(source: unknown, collection: unknown) {
 export function sourceLabel(
   value: Pick<Grant, "source" | "collection" | "imeVersion">,
 ) {
+  if (value.source === "chat") return "离线会话";
+  if (value.source === "chat-model")
+    return value.collection === "dictionary.intent"
+      ? "词典意图理解 · 仅本机"
+      : "普通问答 · 仅本机";
   if (value.source === "ime-model") return "词典建议 · 仅本机";
   if (value.source === "ime-result")
     return (
@@ -133,8 +140,13 @@ function grant(v: unknown): Grant {
     const at = Math.floor(Date.parse(time) / 1000);
     if (
       Object.keys(v).length !== 7 ||
-      source !== "ime-model" ||
-      collection !== "dictionary" ||
+      !(
+        (source === "ime-model" && collection === "dictionary") ||
+        (source === "chat-model" &&
+          (collection === "chat.ask" || collection === "dictionary.intent") &&
+          action === "offline" &&
+          v.count === 1)
+      ) ||
       v.count > 65 ||
       !count(v.expires) ||
       v.expires <= at ||
@@ -171,6 +183,15 @@ function grant(v: unknown): Grant {
     return { id, action, source, collection, time, count: v.count };
   }
   if (action === "export" || "imeVersion" in v) return invalid();
+  if (source === "chat") {
+    if (
+      collection !== "offline" ||
+      v.count !== (action === "collect" ? 0 : 1) ||
+      Object.keys(v).length !== 6
+    )
+      return invalid();
+    return { id, action, source, collection, count: v.count, time };
+  }
   if (source === "ime-result") {
     if (
       (action !== "read" && action !== "store") ||

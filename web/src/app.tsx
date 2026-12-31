@@ -13,6 +13,7 @@ import { Messages } from "./messages/Messages.tsx";
 import { useMessages } from "./messages/useMessages.ts";
 import { reminderBadge } from "./messages/references.ts";
 import { useReminders } from "./settings/useReminders.ts";
+import { Chat } from "./chat/Chat.tsx";
 import { Workbench } from "./ime/Workbench.tsx";
 import { Settings } from "./settings/Settings.tsx";
 import { useStop } from "./settings/Stop.tsx";
@@ -115,6 +116,7 @@ function Pair({ reason, onPair }: PairProps) {
 const pages = [
   ["sources", "数据源"],
   ["archive", "归档"],
+  ["chat", "对话"],
   ["ime", "词表"],
   ["tasks", "任务"],
   ["messages", "消息中心"],
@@ -171,12 +173,27 @@ interface WorkspaceProps {
 function Workspace({ token, expire, stop }: WorkspaceProps) {
   const [page, setPage] = useState(currentPage);
   const imeDirty = useRef(false);
+  const chatDirty = useRef(false);
+  const markChat = useCallback((dirty: boolean) => {
+    chatDirty.current = dirty;
+  }, []);
   const markDirty = useCallback((dirty: boolean) => {
     imeDirty.current = dirty;
   }, []);
   useEffect(() => {
     const show = () => {
       const next = currentPage();
+      if (next !== "chat" && chatDirty.current) {
+        if (
+          !window.confirm(
+            "还有未提交的对话内容。离开将丢失本页草稿，仍要离开吗？",
+          )
+        ) {
+          history.replaceState(null, "", "#chat");
+          return;
+        }
+        chatDirty.current = false;
+      }
       if (next !== "ime" && imeDirty.current) {
         // 站内导航不会触发 beforeunload，返回或前进也得在卸载草稿前询问。
         if (
@@ -246,7 +263,9 @@ function Workspace({ token, expire, stop }: WorkspaceProps) {
       </header>
       <LocalDecisions>
         <main className="workspace">
-          {page === "ime" ? (
+          {page === "chat" ? (
+            <Chat token={token} expire={expire} onDirty={markChat} />
+          ) : page === "ime" ? (
             <Workbench token={token} expire={expire} onDirty={markDirty} />
           ) : page === "settings" ? (
             <Settings

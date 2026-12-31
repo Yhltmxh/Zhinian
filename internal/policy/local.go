@@ -32,6 +32,8 @@ type Policy struct {
 	mu      *sync.Mutex
 	now     func() time.Time
 	collect map[string]intake
+	// 只作本机查询的接收窗口，不能转成保存或派发许可。
+	lookups map[string]lookupWindow
 	initial string
 	// 只签本进程展示过的模拟预览，重启失效。不得和策略身份或服务凭据混用。
 	simulationKey string
@@ -94,7 +96,7 @@ type LocalCommand struct {
 	Intake string `json:"intake,omitzero"`
 	// IMEVersion 为词表保存、阅读或导出的具体版本。原文范围仍由 Records 绑定。
 	IMEVersion uint64 `json:"imeVersion,omitzero"`
-	// IMEOrigins 仅在保存含建议或副本的版本时绑定非正文索引，防止从清单移除出处。
+	// IMEOrigins 绑定建议、派生行或待办确认的非正文索引，防止从清单篡改出处和回执。
 	IMEOrigins string `json:"imeOrigins,omitzero"`
 	// Export 仅供词表导出，禁止与其他用途混用。
 	Export *IMEExportScope `json:"export,omitzero"`
@@ -216,6 +218,10 @@ func (c LocalCommand) valid() bool {
 	}
 	if c.Action.ends() {
 		return c.Source == "" && c.Collection == "" && len(c.Records) == 0 && c.Grant != ""
+	}
+	// 会话在两库外按模式隔离。存储与阅读分开决定，均不能给发送授权。
+	if c.Source == "chat" {
+		return (c.Action == Collect || c.Action == Store || c.Action == Read) && c.Collection == "offline" && c.Grant == "" && c.Intake == "" && len(c.Records) == 1 && versionPattern.MatchString(c.Records[0])
 	}
 	// 词表不加入归档 KnownSource。保存限定到一次已消费的接收，读取另核对应版本。
 	if c.Source == "ime" {
@@ -583,7 +589,7 @@ func (p *Policy) decide(ctx context.Context, c LocalCommand, simulation *simulat
 		if !p.observeSimulation(checked) || !c.Simulation.validAt(checked) {
 			return Receipt{}, false, ErrConflict
 		}
-		if !simulation.plan.note.current() {
+		if !simulation.plan.current() {
 			return Receipt{}, false, ErrDenied
 		}
 	}
@@ -631,7 +637,7 @@ func (p *Policy) authorize(ctx context.Context, want Access) error {
 	if (want.Source == "ime" || want.Source == "ime-result") && (want.Action == Store || want.Grant == "") {
 		return ErrDenied
 	}
-	if (want.Action != Collect && want.Action != Store && want.Action != Read) || (want.Source == "markdown" || want.Source == "ime-note") && want.Grant == "" {
+	if (want.Action != Collect && want.Action != Store && want.Action != Read) || (want.Source == "markdown" || want.Source == "ime-note" || want.Source == "chat") && want.Grant == "" {
 		return ErrDenied
 	}
 	if err := ctx.Err(); err != nil {
@@ -652,7 +658,8 @@ func (p *Policy) authorize(ctx context.Context, want Access) error {
 				continue
 			}
 			window := p.collect[id]
-			if want.Record != "" || window.used || !p.now().Before(window.until) || d.revoked(id) {
+			// 会话的临时接收只覆盖指定会话的一句输入，不借用文件上传许可。
+			if (want.Source == "chat" && !slices.Equal(c.Records, []string{want.Record})) || (want.Source != "chat" && want.Record != "") || window.used || !p.now().Before(window.until) || d.revoked(id) {
 				return ErrDenied
 			}
 			window.used = true
@@ -662,7 +669,8 @@ func (p *Policy) authorize(ctx context.Context, want Access) error {
 		if !slices.Contains(c.Records, want.Record) {
 			continue
 		}
-		if want.Action == Store && id != want.Grant {
+		// 每个离线会话只认最近的保存决定，撤销后不能跳回更早的许可。
+		if want.Action == Store && want.Source != "chat" && id != want.Grant {
 			continue
 		}
 		// 浏览按对应版本的最近决定，不能因撤销新决定而回退到更早的读权。

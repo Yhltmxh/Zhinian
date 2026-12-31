@@ -10,8 +10,8 @@
 
 ```powershell
 npm.cmd --prefix web run build
-go build -trimpath -o build/ai-1cd/zhinian.exe ./cmd/zhinian
-Set-Location .\build\ai-1cd
+go build -trimpath -o build/ai-2ab/zhinian.exe ./cmd/zhinian
+Set-Location .\build\ai-2ab
 ```
 
 在程序目录的 PowerShell 中粘贴下段。每次生成新根目录，里面的 `vault` 放合成主库，`output` 接收导出，知年首次启动时新建 `data`。保留这个窗口和打印的临时根目录。请勿指定现有资料、备份、同步或输入法目录。只试模拟批准时可去掉最后一行的 `-ime-demo`。
@@ -39,7 +39,7 @@ $root
 .\zhinian.exe -data $data -vault $vault -ime-export $out -ime-demo -no-browser
 ```
 
-在浏览器隐私窗口打开终端显示的本机地址，输入同一终端的配对码，进入「词表」。配对码过期可重新获取。`-ime-demo` 启用两种[固定回答](ime-ai.md#用一组数据走通审阅)。直接查看建议不登记尝试，批准离线任务才会交给本机替身。两者都不连接模型服务。缺少三个显式目录之一、另带 `-sources` 或 `-backup` 时，演示启动会被拒绝。
+在浏览器隐私窗口打开终端显示的本机地址，输入同一终端的配对码，进入「词表」。配对码过期可重新获取。`-ime-demo` 可[试用离线对话](chat-trial.md)，也启用两种词条[固定回答](ime-ai.md#用一组数据走通审阅)。直接查看建议不登记尝试，批准离线任务才会交给本机替身。两者都不连接模型服务。缺少三个显式目录之一、另带 `-sources` 或 `-backup` 时，演示启动会被拒绝。
 
 ## 批准并接手离线任务
 

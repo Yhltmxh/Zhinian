@@ -13,12 +13,13 @@ import { CandidatePane } from "../ime/CandidatePane.tsx";
 import { allowed } from "../ime/notes.ts";
 import type { DraftActions } from "../ime/review.ts";
 import type { ReviewScope } from "../ime/useReview.ts";
-import { modelJob, modelJobs, progress, tokenCount } from "./jobs.ts";
+import { modelJob, modelJobs, progress } from "./jobs.ts";
+import { Usage } from "./Usage.tsx";
 import { resumeReview } from "./resume.ts";
 
 type Panel = ReturnType<typeof modelJobs>;
 type Job = ReturnType<typeof modelJob>;
-type Reading = Panel["usage"]["all"];
+
 type Opened = Awaited<ReturnType<typeof resumeReview>>;
 
 function active(job: Job) {
@@ -32,16 +33,6 @@ const source = {
     v?.jobs.some(active) ? 800 : v?.simulation === false ? 60000 : 4000,
   timeout: "核对离线任务超时，已撤下之前的进度。",
 };
-
-function Usage({ value }: { value: Reading }) {
-  return (
-    <span className="model-usage">
-      输入 {tokenCount(value.input)} · 输出 {tokenCount(value.output)} · 合计{" "}
-      {tokenCount(value.total)}
-      {value.uncertain > 0 && "（" + value.uncertain + " 次送达待核实）"}
-    </span>
-  );
-}
 
 function Details({
   job,

@@ -135,6 +135,11 @@ func (a *App) commitResult(ctx context.Context, c IMEResultPermit, action policy
 	if err != nil {
 		return policy.Receipt{}, permissionError(err)
 	}
+	if fresh && action == policy.Store {
+		if err = a.keepSelection(ctx, cmd, receipt.ID, raw, picked); err != nil {
+			return policy.Receipt{}, err
+		}
+	}
 	if !saved {
 		if !fresh {
 			return policy.Receipt{}, ErrConflict

@@ -197,6 +197,8 @@ type ModelUsage struct {
 
 // TaskUsage 一次离线任务限一次尝试。未登记时不创建空回执。
 type TaskUsage struct {
+	// step、approval 和 result 只供后台与签收记录核对，不作为页面的授权依据。
+	step, approval, result string
 	// Job 仅用于本机定位原任务。
 	Job string `json:"job"`
 	// Attempt 用于核对同一送达事实。
@@ -211,6 +213,8 @@ type TaskUsage struct {
 
 // Report 只含本机离线记录。查询不会派发、恢复或写入任何任务。
 type Report struct {
+	// rows 保留同一次核对的尝试，按用途重新汇总不再读盘。
+	rows []attempt
 	// Simulation 当前必须为真。后续实际调用须单独汇总。
 	Simulation bool `json:"simulation"`
 	// All 每份尝试仅计一次。
@@ -233,8 +237,7 @@ func UsageReport(ctx context.Context, d *local.Data) (Report, error) {
 	if err != nil {
 		return Report{}, ErrStorage
 	}
-	result := Report{Simulation: true}
-	groups := make(map[string]Totals)
+	var rows []attempt
 	for _, id := range ids {
 		if err := ctx.Err(); err != nil {
 			return Report{}, err
@@ -243,11 +246,42 @@ func UsageReport(ctx context.Context, d *local.Data) (Report, error) {
 		if err != nil {
 			return Report{}, err
 		}
+		// 用量汇总和后续按用途归组都不需要留存暂验的回答。
+		a.Response = ""
+		rows = append(rows, a)
+	}
+	return summarize(rows), nil
+}
+
+// Belongs 校验尝试登记的用途、许可和结果键是否共同匹配原任务。
+func (t TaskUsage) Belongs(step, approval, result string) bool {
+	return t.step == step && t.approval == approval && t.result == result
+}
+
+// ForStep 从同一批已核对的尝试生成一种用途的任务与模型合计。
+func (r Report) ForStep(step string) Report {
+	var rows []attempt
+	for _, a := range r.rows {
+		if a.Intent.Step == step {
+			rows = append(rows, a)
+		}
+	}
+	return summarize(rows)
+}
+
+func summarize(rows []attempt) Report {
+	result := Report{Simulation: true, rows: rows}
+	groups := make(map[string]Totals)
+	for _, a := range rows {
 		name := a.Intent.Model
-		t := TaskUsage{Job: a.Intent.Job, Attempt: a.ID, Started: a.Started, State: a.State}
+		t := TaskUsage{step: a.Intent.Step, approval: a.Intent.Approval, result: a.Intent.Result, Job: a.Intent.Job, Attempt: a.ID, Started: a.Started, State: a.State}
 		t.Model = name
 		t.Totals.add(a)
 		result.Tasks = append(result.Tasks, t)
+		// 保留证实未发的任务供用户核对，汇总只列真正计入尝试次数的模型。
+		if t.Totals.Count == 0 {
+			continue
+		}
 		totals := groups[name]
 		totals.add(a)
 		groups[name] = totals
@@ -257,5 +291,16 @@ func UsageReport(ctx context.Context, d *local.Data) (Report, error) {
 		result.Models = append(result.Models, ModelUsage{name, t})
 	}
 	slices.SortFunc(result.Models, func(a, b ModelUsage) int { return strings.Compare(a.Model, b.Model) })
-	return result, nil
+	return result
+}
+
+// ForJobs 从同一批回执核对指定任务，避免将另一会话的用量混入本页。
+func (r Report) ForJobs(ids map[string]bool) Report {
+	var rows []attempt
+	for _, a := range r.rows {
+		if ids[a.Intent.Job] {
+			rows = append(rows, a)
+		}
+	}
+	return summarize(rows)
 }

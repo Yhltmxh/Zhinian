@@ -85,7 +85,7 @@ func TestCallExactPayloadAndLateReceipt(t *testing.T) {
 	const content = "ONLY_OFFLINE_FIXTURE"
 	var late func(string) error
 	transfers, receipts := 0, 0
-	send := func(r Recipient, body string, usage func(string) error) func(context.Context) Reply {
+	var send Transfer = func(r Recipient, body string, usage func(string) error) func(context.Context) Reply {
 		transfers++
 		if r != q.Recipient || body != `{"template":{"purpose":"词典","step":"dictionary.suggest","version":"1","instruction":"只看两个字段"},"fields":[{"ref":"s1","field":"title","text":"重庆银行接口联调"},{"ref":"s2","field":"tag","text":"PostgreSQL"}]}` {
 			t.Error("接收方或实收字节超出批准")
@@ -136,7 +136,7 @@ func TestCallExactPayloadAndLateReceipt(t *testing.T) {
 func TestCallRejectChangedInput(t *testing.T) {
 	d := open(t, t.TempDir())
 	p, q := offlineCase(t, d)
-	send := func(Recipient, string, func(string) error) func(context.Context) Reply {
+	var send Transfer = func(Recipient, string, func(string) error) func(context.Context) Reply {
 		t.Fatal("未核实原件即接管")
 		return nil
 	}
@@ -168,7 +168,7 @@ func TestCallRevocationBeforeHandoff(t *testing.T) {
 		d := open(t, t.TempDir())
 		p, q := offlineCase(t, d)
 		ctx, cancel := context.WithCancel(t.Context())
-		send := func(Recipient, string, func(string) error) func(context.Context) Reply {
+		var send Transfer = func(Recipient, string, func(string) error) func(context.Context) Reply {
 			t.Fatal("撤销或取消后仍接管")
 			return nil
 		}
@@ -204,7 +204,7 @@ func TestOfflineUsageBeforePrimaryResponse(t *testing.T) {
 	for _, finish := range []string{"timeout", "stop"} {
 		d := open(t, t.TempDir())
 		p, q := offlineCase(t, d)
-		wait, err := Call(t.Context(), d, p, q, func(_ Recipient, _ string, usage func(string) error) func(context.Context) Reply {
+		wait, err := Call(t.Context(), d, p, q, Transfer(func(_ Recipient, _ string, usage func(string) error) func(context.Context) Reply {
 			return func(context.Context) Reply {
 				if err := usage(`{"total_tokens":40}`); err != nil {
 					t.Error("主回执落盘前漏计", err)
@@ -215,7 +215,7 @@ func TestOfflineUsageBeforePrimaryResponse(t *testing.T) {
 				}
 				return Reply{Finish: finish, Content: "fixed", Usage: `{"prompt_tokens":30}`}
 			}
-		})
+		}))
 		if err != nil {
 			t.Fatal(err)
 		}

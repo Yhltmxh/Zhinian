@@ -1,0 +1,275 @@
+package app
+
+import (
+	"context"
+	"encoding/json/v2"
+	"errors"
+	"slices"
+	"time"
+
+	"github.com/Yhltmxh/Zhinian/internal/chat"
+	"github.com/Yhltmxh/Zhinian/internal/model"
+	"github.com/Yhltmxh/Zhinian/internal/policy"
+)
+
+// ChatRead 明确允许在本机重开一段已保存的会话。
+type ChatRead struct {
+	// Decision 按当时策略修订核对本次决定。
+	Decision
+	// Session 不跨数据根和模式。
+	Session string `json:"session"`
+}
+
+// ChatSession 只列本机会话号和可撤销的许可，不含标题或消息。
+type ChatSession struct {
+	// ID 在本机离线模式中稳定。
+	ID string `json:"id"`
+	// Created 用于按时间和编号区分无标题会话。
+	Created time.Time `json:"created"`
+	// Store 为空时不能追加消息。
+	Store string `json:"store"`
+	// Read 为空时不能查询消息。
+	Read string `json:"read"`
+}
+
+// Chats 在普通实例中只说明未开启试用。
+type Chats struct {
+	// Head 用于下一次保存或阅读决定。
+	Head policy.Head `json:"head"`
+	// Simulation 仅在显式开启离线试用时为真。
+	Simulation bool `json:"simulation"`
+	// Sessions 不包含已失去全部访问权的会话。
+	Sessions []ChatSession `json:"sessions"`
+}
+
+// NewChat 签发独立会话的本机保存许可，不包含阅读和派发。原键只查原决定。
+func (a *App) NewChat(ctx context.Context, c Decision) (string, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if err := a.canChat(); err != nil {
+		return "", err
+	}
+	id := checksum([]byte("chat-offline-v1\x00" + c.ExpectedIdentity + "\x00" + c.RequestKey))
+	cmd := c.command(policy.Store)
+	cmd.Source, cmd.Collection, cmd.Records = "chat", "offline", []string{id}
+	r, _, err := a.policy.Decide(ctx, cmd)
+	if err != nil {
+		return "", permissionError(err)
+	}
+	if r.Revoked {
+		return "", ErrDenied
+	}
+	return id, nil
+}
+
+func (a *App) canChat() error {
+	if a.stopped {
+		return ErrStopped
+	}
+	if !a.imeDemo {
+		return ErrDenied
+	}
+	if a.backup != "" {
+		return ErrBackingUp
+	}
+	return nil
+}
+
+// AllowChatRead 单独授予会话阅读许可。不会读取或提交任何消息。
+func (a *App) AllowChatRead(ctx context.Context, c ChatRead) (policy.Receipt, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if err := a.canChat(); err != nil {
+		return policy.Receipt{}, err
+	}
+	s, err := a.policy.Status()
+	if err != nil {
+		return policy.Receipt{}, permissionError(err)
+	}
+	if !slices.Contains(s.ChatSessions(), c.Session) {
+		return policy.Receipt{}, ErrDenied
+	}
+	cmd := c.command(policy.Read)
+	cmd.Source, cmd.Collection, cmd.Records = "chat", "offline", []string{c.Session}
+	r, _, err := a.policy.Decide(ctx, cmd)
+	return r, permissionError(err)
+}
+
+// ListChats 按当前许可列会话，交付前须 ConfirmDelivery。不会读取消息。
+func (a *App) ListChats(ctx context.Context) (Chats, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.listChats(ctx)
+}
+
+func (a *App) listChats(ctx context.Context) (Chats, error) {
+	if a.stopped {
+		return Chats{}, ErrStopped
+	}
+	s, err := a.policy.Status()
+	if err != nil {
+		return Chats{}, permissionError(err)
+	}
+	out := Chats{Head: s.Head, Simulation: a.imeDemo}
+	if a.imeDemo {
+		ids := s.ChatSessions()
+		slices.Sort(ids)
+		for _, id := range ids {
+			v := chatSession(s, id)
+			if v.Read != "" || v.Store != "" {
+				out.Sessions = append(out.Sessions, v)
+			}
+		}
+	}
+	return out, ctx.Err()
+}
+
+func chatSession(s policy.Status, id string) ChatSession {
+	return ChatSession{ID: id, Created: s.ChatCreated(id), Store: s.ChatStore(id), Read: s.ReadGrant("chat", "offline", id)}
+}
+
+// ChatEntry 由后台将本轮进度与有权打开的消息合并。只有 completed 可选为上文。
+type ChatEntry struct {
+	// Turn 只交付本会话的消息，失败的轮次不附回答。
+	chat.Turn
+	// Hint 只在意图理解完成后展示，不作为普通回答或自动执行依据。
+	Hint *chat.Intent `json:"hint,omitzero"`
+	// Task 是当前签收与停止依据。
+	Task ModelJob `json:"task"`
+	// Step 区分普通问答和不能用作上文的记录。
+	Step string `json:"step"`
+	// Recipient 是本轮实际核准的接收方。
+	Recipient model.Recipient `json:"recipient"`
+}
+
+// ChatView 按会话重建。版本仅计算已签收输入，用量从当前尝试另查。
+type ChatView struct {
+	// Head 在交付时与当前权限核对。
+	Head policy.Head `json:"head"`
+	// Session 与选择会话时一致。
+	Session ChatSession `json:"session"`
+	// Revision 为已签收的轮数，首问传零。
+	Revision uint64 `json:"revision"`
+	// Turns 按签收先后排列。
+	Turns []ChatEntry `json:"turns"`
+	// Usage 只统计本会话各轮。空回执不能解释为已知零。
+	Usage model.Report `json:"usage"`
+}
+
+// ChatTurns 查询已签收的轮次，不会继续或重发。展示前须 ConfirmDelivery。
+func (a *App) ChatTurns(ctx context.Context, id string) (ChatView, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.chatTurns(ctx, id)
+}
+
+func (a *App) chatTurns(ctx context.Context, id string) (ChatView, error) {
+	if a.stopped {
+		return ChatView{}, ErrStopped
+	}
+	s, err := a.policy.Status()
+	if err != nil {
+		return ChatView{}, permissionError(err)
+	}
+	session := chatSession(s, id)
+	if !a.imeDemo || session.Read == "" {
+		return ChatView{}, ErrDenied
+	}
+	jobs, err := a.chatRecords(ctx, id)
+	if err != nil {
+		return ChatView{}, err
+	}
+	usage, err := a.chatUsage(ctx, model.Recipient{})
+	if err != nil {
+		return ChatView{}, err
+	}
+	out := ChatView{Head: s.Head, Session: session, Revision: uint64(len(jobs))}
+	selected := make(map[string]bool, len(jobs))
+	for _, r := range jobs {
+		turn, err := a.openTurn(ctx, r, session.Read)
+		if err != nil {
+			return ChatView{}, err
+		}
+		selected[r.Job.ID] = true
+		if r.Job.State != "completed" {
+			turn.Answer = ""
+		}
+		entry := ChatEntry{Turn: turn, Task: r.Job, Step: r.Step, Recipient: r.Recipient}
+		if r.Step == policy.Understand && r.Job.State == "completed" {
+			proposal, e := chat.VerifyIntent(turn.Question, turn.Answer)
+			if e != nil {
+				return ChatView{}, ErrStorage
+			}
+			entry.Hint = &proposal
+			entry.Answer = ""
+		}
+		out.Turns = append(out.Turns, entry)
+	}
+	out.Usage = usage.ForJobs(selected)
+	return out, ctx.Err()
+}
+
+func (a *App) openTurn(ctx context.Context, r chatRecord, read string) (chat.Turn, error) {
+	t, err := chat.Load(ctx, a.data, a.policy, read, r.Session, r.Job.ID)
+	if err != nil {
+		return chat.Turn{}, chatError(err)
+	}
+	if chatDigest(t.Input) != r.Input {
+		return chat.Turn{}, ErrStorage
+	}
+	if r.Job.State == "completed" {
+		o, err := model.Lookup(a.data, r.Job.ID, r.Job.Approval, r.Result)
+		if err != nil || !o.Matches(t.Answer) {
+			return chat.Turn{}, ErrStorage
+		}
+	}
+	return t, nil
+}
+
+func chatDigest(v any) string {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return ""
+	}
+	return checksum(b)
+}
+
+func chatError(err error) error {
+	switch {
+	case errors.Is(err, chat.ErrInput):
+		return ErrInvalid
+	case errors.Is(err, chat.ErrLength):
+		return ErrChatLength
+	case errors.Is(err, model.ErrPending):
+		return ErrConflict
+	case errors.Is(err, model.ErrStorage), errors.Is(err, model.ErrInvalid), errors.Is(err, model.ErrConflict):
+		return modelError(err)
+	default:
+		return permissionError(err)
+	}
+}
+
+// ErrChatLength 表示需要缩短本轮或减少上文。不能自动截断。
+var ErrChatLength = errors.New("请缩短问题或减少上文")
+
+// AllowChatInput 在当前进程内允许本机临时接收本会话的一条原句。
+// 预览领取一次，到期、重启或撤销后不能再提交。不会记录原句或派发。
+func (a *App) AllowChatInput(ctx context.Context, c ChatRead) (policy.Receipt, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if err := a.canChat(); err != nil {
+		return policy.Receipt{}, err
+	}
+	s, err := a.policy.Status()
+	if err != nil {
+		return policy.Receipt{}, permissionError(err)
+	}
+	session := chatSession(s, c.Session)
+	if session.Read == "" || session.Store == "" {
+		return policy.Receipt{}, ErrDenied
+	}
+	cmd := c.command(policy.Collect)
+	cmd.Source, cmd.Collection, cmd.Records = "chat", "offline", []string{c.Session}
+	r, _, err := a.policy.Decide(ctx, cmd)
+	return r, permissionError(err)
+}

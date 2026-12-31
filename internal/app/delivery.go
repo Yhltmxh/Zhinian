@@ -35,6 +35,80 @@ func (a *App) ConfirmDelivery(ctx context.Context, result any) error {
 	// 长期读权只随策略身份或修订变化。临时清单还有到期、签收等独立失效条件。
 	var before policy.Head
 	switch v := result.(type) {
+	case Chats:
+		current, err := a.listChats(ctx)
+		if err != nil {
+			return err
+		}
+		if !reflect.DeepEqual(v, current) {
+			return ErrConflict
+		}
+		before = v.Head
+	case DictionaryEdits:
+		current, err := a.listEdits(ctx, v.Session)
+		if err != nil {
+			return err
+		}
+		if !reflect.DeepEqual(current, v) {
+			return ErrConflict
+		}
+		before = v.Head
+	case DictionaryEdit:
+		proof := newIMEProof()
+		defer proof.close()
+		current, err := a.openEdit(ctx, v.EditRef, proof)
+		if err != nil {
+			return err
+		}
+		if !reflect.DeepEqual(current, v) || !proof.valid() {
+			return ErrConflict
+		}
+		before = v.Head
+	case DictionaryView:
+		proof := newIMEProof()
+		defer proof.close()
+		current, err := a.dictionaryWithProof(ctx, v.plan, proof)
+		if err != nil {
+			return err
+		}
+		if !reflect.DeepEqual(v, current) {
+			return ErrConflict
+		}
+		// 慢读取或重算期间临时接收可能到期，直到核对完整视图后才交接并释放原件。
+		if err = a.policy.CheckLookup(v.Session, v.Intake, false); err != nil {
+			return permissionError(err)
+		}
+		if !proof.valid() {
+			return ErrConflict
+		}
+		before = v.Head
+	case ChatJobs:
+		current, err := a.listChatJobs(ctx)
+		if err != nil {
+			return err
+		}
+		if !reflect.DeepEqual(v, current) {
+			return ErrConflict
+		}
+		before = v.Head
+	case ChatView:
+		current, err := a.chatTurns(ctx, v.Session.ID)
+		if err != nil {
+			return err
+		}
+		if !reflect.DeepEqual(v, current) {
+			return ErrConflict
+		}
+		before = v.Head
+	case ChatPreview:
+		current, _, _, err := a.previewChat(ctx, v.query, &v.Ticket)
+		if err != nil {
+			return err
+		}
+		if !reflect.DeepEqual(v, current) {
+			return ErrConflict
+		}
+		before = v.Head
 	case ModelJobs:
 		// 取消推进任务修订，迟到回执只变更用量，两者都可能保持策略修订不变。
 		current, err := a.listModelJobs(ctx)

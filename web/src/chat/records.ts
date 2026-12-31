@@ -1,0 +1,339 @@
+/** 对话页只展示同一会话的原始纯文本。勾选历史用轮次标识，正文由后台重读。 */
+import { count, grantID, instant, invalid, nonempty, record } from "../api.ts";
+import { digest, type Head } from "../permissions.ts";
+import { profile } from "../models/options.ts";
+import {
+  progress,
+  verifyUsage,
+  checkOverall,
+  totals,
+  modelName,
+} from "../models/jobs.ts";
+import { sameHead } from "../ime/versions.ts";
+
+function head(v: unknown) {
+  if (!record(v) || !digest(v.identity) || !count(v.revision)) return invalid();
+  return { identity: v.identity, revision: v.revision };
+}
+function session(v: unknown) {
+  if (
+    !record(v) ||
+    Object.keys(v).length !== 4 ||
+    !instant(v.created) ||
+    !digest(v.id) ||
+    (!grantID(v.store) && v.store !== "") ||
+    (!grantID(v.read) && v.read !== "") ||
+    (!v.store && !v.read) ||
+    v.store === v.read
+  )
+    return invalid();
+  return { id: v.id, created: v.created, read: v.read, store: v.store };
+}
+
+/** 未启用隔离演示时不能出现模拟会话。 */
+export function sessions(v: unknown) {
+  if (
+    !record(v) ||
+    typeof v.simulation !== "boolean" ||
+    !Array.isArray(v.sessions) ||
+    (!v.simulation && v.sessions.length)
+  )
+    return invalid();
+  const list = v.sessions.map(session);
+  if (new Set(list.map((s) => s.id)).size !== list.length) return invalid();
+  return { head: head(v.head), simulation: v.simulation, sessions: list };
+}
+
+function recipient(v: unknown, intent: boolean) {
+  if (
+    !record(v) ||
+    Object.keys(v).length !== 3 ||
+    !count(v.revision) ||
+    !v.revision ||
+    typeof v.override !== "boolean" ||
+    (!intent && v.override) ||
+    !profile(v.profile)
+  )
+    return invalid();
+  return { profile: v.profile, revision: v.revision, override: v.override };
+}
+
+const states = { ...progress, completed: "已回答" };
+type State = Exclude<keyof typeof states, "waiting_review" | "unverified">;
+function isState(state: unknown): state is State {
+  return (
+    typeof state === "string" &&
+    Object.hasOwn(states, state) &&
+    state !== "waiting_review" &&
+    state !== "unverified"
+  );
+}
+
+/** 签收和停止都按原轮次核对，不将等待中的请求当作回答。 */
+export function chatTask(v: unknown, model: string, id?: string) {
+  if (
+    !record(v) ||
+    Object.keys(v).length !== 7 ||
+    !digest(v.id) ||
+    (id !== undefined && v.id !== id) ||
+    !count(v.revision) ||
+    !v.revision ||
+    !grantID(v.approval) ||
+    !isState(v.state) ||
+    !instant(v.created) ||
+    v.model !== model ||
+    typeof v.cancelled !== "boolean"
+  )
+    return invalid();
+  const { state, revision, cancelled } = v;
+  if (
+    (state === "queued" && (revision !== 1 || cancelled)) ||
+    (state === "cancelled" && (!cancelled || revision !== 2)) ||
+    (state === "running" && revision !== (cancelled ? 3 : 2)) ||
+    (state !== "queued" && state !== "running" && revision < 2) ||
+    (state === "completed" && cancelled)
+  )
+    return invalid();
+  return {
+    id: v.id,
+    revision,
+    state,
+    model,
+    cancelled,
+    created: v.created,
+    approval: v.approval,
+    label: states[state],
+  };
+}
+
+function matches(task: ReturnType<typeof chatTask>, state: string | undefined) {
+  switch (task.state) {
+    case "completed":
+    case "restricted":
+      return state === "received";
+    case "paused":
+    case "cancelled":
+    case "queued":
+      return state === undefined;
+    case "not_sent":
+      return state === undefined || state === "not_sent";
+    case "running":
+      return true;
+    case "invalid":
+    case "limited":
+    case "rejected":
+    case "unknown":
+      return task.state === state;
+  }
+}
+
+function hint(v: unknown, text: string) {
+  if (!record(v)) return invalid();
+  if (
+    Object.keys(v).length === 1 &&
+    (v.action === "clarify" || v.action === "summary")
+  )
+    return { action: v.action, value: "" };
+  if (
+    Object.keys(v).length !== 2 ||
+    (v.action !== "find" && v.action !== "code") ||
+    !nonempty(v.value) ||
+    !text.includes(v.value)
+  )
+    return invalid();
+  return { action: v.action, value: v.value };
+}
+function turn(v: unknown, completed: string[]) {
+  if (
+    !record(v) ||
+    !digest(v.job) ||
+    !nonempty(v.question) ||
+    !Array.isArray(v.history) ||
+    (v.step !== "chat.ask" && v.step !== "dictionary.intent") ||
+    Object.keys(v).length !== ("answer" in v || "hint" in v ? 7 : 6)
+  )
+    return invalid();
+  const intent = v.step === "dictionary.intent";
+  const target = recipient(v.recipient, intent);
+  const task = chatTask(v.task, target.profile.name, v.job);
+  const answer = v.answer;
+  const done = task.state === "completed";
+  if (
+    (done && !intent ? !nonempty(answer) : answer !== undefined) ||
+    (intent && v.history.length) ||
+    "hint" in v !== (done && intent)
+  )
+    return invalid();
+  const proposal = intent && done ? hint(v.hint, v.question) : null;
+  let last = -1;
+  const history = v.history.map((id: unknown) => {
+    if (!digest(id)) return invalid();
+    const index = completed.indexOf(id, last + 1);
+    if (index < 0) return invalid();
+    last = index;
+    return id;
+  });
+  if (nonempty(answer)) completed.push(v.job);
+  return {
+    hint: proposal,
+    job: v.job,
+    question: v.question,
+    answer: nonempty(answer) ? answer : "",
+    history,
+    step: v.step,
+    recipient: target,
+    task,
+  };
+}
+
+/** 已签收轮次、可见回答和本会话的用量必须一一对应。 */
+export function conversation(v: unknown, id: string) {
+  if (
+    !record(v) ||
+    !count(v.revision) ||
+    !Array.isArray(v.turns) ||
+    v.revision !== v.turns.length
+  )
+    return invalid();
+  const current = session(v.session);
+  if (current.id !== id || !current.read) return invalid();
+  const completed: string[] = [];
+  const turns = v.turns.map((t: unknown) => turn(t, completed));
+  const usage = verifyUsage(
+    v.usage,
+    turns.map((t) => t.task),
+    true,
+    false,
+    matches,
+  );
+  return {
+    session: current,
+    head: head(v.head),
+    revision: v.revision,
+    turns,
+    usage,
+  };
+}
+
+/** 将固定指令以外的每一条消息与当前选择逐字核对。更改后必须重新预览。 */
+export function verifyPreview(
+  v: unknown,
+  expected: Head,
+  text: string,
+  selected: Pick<ReturnType<typeof turn>, "question" | "answer">[],
+  step: "chat.ask" | "dictionary.intent" = "chat.ask",
+) {
+  if (
+    !record(v) ||
+    v.step !== step ||
+    Object.keys(v).length !== ("retry" in v ? 8 : 7) ||
+    (step === "dictionary.intent" && selected.length > 0) ||
+    !sameHead(v.head, expected) ||
+    !digest(v.scope) ||
+    !record(v.ticket) ||
+    Object.keys(v.ticket).length !== 2 ||
+    !digest(v.ticket.seal) ||
+    !count(v.ticket.expires) ||
+    typeof v.pending !== "boolean" ||
+    ("retry" in v && !digest(v.retry)) ||
+    !Array.isArray(v.messages) ||
+    v.messages.length !== selected.length * 2 + 2
+  )
+    return invalid();
+  const now = Math.floor(Date.now() / 1000);
+  if (v.ticket.expires <= now || v.ticket.expires > now + 900) return invalid();
+  const expectedText = [
+    ...selected.flatMap((t) => [t.question, t.answer]),
+    text,
+  ];
+  const messages = v.messages.map((m: unknown, i: number) => {
+    const role = i === 0 ? "system" : i % 2 ? "user" : "assistant";
+    if (
+      !record(m) ||
+      Object.keys(m).length !== 2 ||
+      m.role !== role ||
+      !nonempty(m.content) ||
+      (i > 0 && m.content !== expectedText[i - 1])
+    )
+      return invalid();
+    return { role, content: m.content };
+  });
+  return {
+    step,
+    head: expected,
+    scope: v.scope,
+    pending: v.pending,
+    retry: digest(v.retry) ? v.retry : undefined,
+    ticket: { seal: v.ticket.seal, expires: v.ticket.expires },
+    messages,
+    recipient: recipient(v.recipient, step === "dictionary.intent"),
+  };
+}
+
+function activity(v: unknown) {
+  if (
+    !record(v) ||
+    Object.keys(v).length !== 3 ||
+    !record(v.task) ||
+    !modelName(v.task.model) ||
+    (!digest(v.session) && v.session !== "") ||
+    (v.step !== "chat.ask" && v.step !== "dictionary.intent")
+  )
+    return invalid();
+  return {
+    task: chatTask(v.task, v.task.model),
+    session: v.session,
+    step: v.step,
+  };
+}
+
+/** 任务页只收进度和数字，同一任务不得同时作为问答和词典理解。 */
+export function chatJobs(v: unknown) {
+  if (
+    !record(v) ||
+    Object.keys(v).length !== 10 ||
+    typeof v.gap !== "boolean" ||
+    typeof v.simulation !== "boolean" ||
+    !Array.isArray(v.jobs)
+  )
+    return invalid();
+  const jobs = v.jobs.map(activity);
+  if (new Set(jobs.map((j) => j.task.id)).size !== jobs.length)
+    return invalid();
+  const group = (raw: unknown, step: string) =>
+    verifyUsage(
+      raw,
+      jobs.filter((j) => j.step === step).map((j) => j.task),
+      v.simulation === true,
+      v.gap === true,
+      matches,
+    );
+  const questions = group(v.questions, "chat.ask"),
+    intent = group(v.intent, "dictionary.intent");
+  const words = totals(v.words);
+  const attempts = [...questions.tasks, ...intent.tasks];
+  if (new Set(attempts.map((t) => t.attempt)).size !== attempts.length)
+    return invalid();
+  const notes = checkOverall(v.words, v.wordModels, [words]);
+  const summary = checkOverall(
+    v.overall,
+    v.models,
+    [questions.all, intent.all, words],
+    [...questions.models, ...intent.models, ...notes.models],
+  );
+  if (
+    ((!v.simulation || v.gap) && summary.overall.count) ||
+    (!v.gap && jobs.some((j) => j.task.state === "paused"))
+  )
+    return invalid();
+  return {
+    head: head(v.head),
+    simulation: v.simulation,
+    gap: v.gap,
+    jobs,
+    questions,
+    intent,
+    words,
+    ...summary,
+  };
+}

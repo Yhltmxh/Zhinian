@@ -26,7 +26,7 @@ func interruptCall(t *testing.T, stage string) {
 			os.Exit(74)
 		}
 	}
-	send := func(Recipient, string, func(string) error) func(context.Context) Reply {
+	var send Transfer = func(Recipient, string, func(string) error) func(context.Context) Reply {
 		if err := os.WriteFile(filepath.Join(dir, "accepted"), []byte("1"), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -133,9 +133,9 @@ func TestOfflineResultAndUsageAreIndependent(t *testing.T) {
 	} {
 		d := open(t, t.TempDir())
 		p, q := offlineCase(t, d)
-		wait, err := Call(t.Context(), d, p, q, func(Recipient, string, func(string) error) func(context.Context) Reply {
+		wait, err := Call(t.Context(), d, p, q, Transfer(func(Recipient, string, func(string) error) func(context.Context) Reply {
 			return func(context.Context) Reply { return Reply{Finish: x.finish, Usage: x.usage, Content: "fixture"} }
-		})
+		}))
 		if err != nil {
 			t.Fatal(err)
 		}

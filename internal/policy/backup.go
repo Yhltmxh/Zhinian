@@ -115,7 +115,7 @@ type pastDecision struct {
 	Grant string `json:"grant,omitzero"`
 }
 
-// BackupHistory 按决定顺序提供历史证据，排除请求键、内存接收窗口、策略命名空间、可执行授权和全部词表决定。
+// BackupHistory 按决定顺序提供历史证据，排除请求键、内存接收窗口、策略命名空间、可执行授权、会话与词表决定。
 func (p *Policy) BackupHistory(ctx context.Context, permit BackupPermit) ([]byte, error) {
 	if !permit.Scope.History {
 		return nil, ErrDenied
@@ -133,8 +133,8 @@ func (p *Policy) BackupHistory(ctx context.Context, permit BackupPermit) ([]byte
 			return nil, err
 		}
 		c := e.Command
-		// 撤销只有原决定号。按时间顺序一并剔除引用，避免旧备份泄露词表许可。
-		if c.Source == "ime" || c.Source == "ime-note" || c.Source == "ime-result" || c.Action == Simulate || c.Action == Offline || excluded[c.Grant] {
+		// 撤销只有原决定号。按时间顺序一并剔除引用，避免旧备份泄露会话、词表许可。
+		if c.Source == "chat" || c.Source == "ime" || c.Source == "ime-note" || c.Source == "ime-result" || c.Action == Simulate || c.Action == Offline || excluded[c.Grant] {
 			excluded[d.grantID(c.RequestKey)] = true
 			continue
 		}

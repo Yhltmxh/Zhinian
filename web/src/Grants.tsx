@@ -118,7 +118,8 @@ export function Grants({ token, status, action, refresh }: GrantsProps) {
                           {g.action === "offline"
                             ? "仅限本次离线任务。"
                             : "不能派发。"}
-                          请在词表重新预览以核对范围。后台退出或{" "}
+                          请在{g.source === "chat-model" ? "对话" : "词表"}
+                          重新预览以核对范围。后台退出或{" "}
                           {new Date(g.expires * 1000).toLocaleString("zh-CN", {
                             hour12: false,
                           })}{" "}
@@ -155,17 +156,28 @@ export function Grants({ token, status, action, refresh }: GrantsProps) {
                 {g.id === confirm && (
                   <div className="confirm-revoke">
                     <p tabIndex={-1} ref={panel}>
-                      {g.source === "markdown"
-                        ? "依赖此许可的扫描将停止，相关清单与原文会隐藏。磁盘文件和单独授权的归档阅读不受影响。"
-                        : g.source === "ime-result"
-                          ? g.action === "read"
-                            ? "将隐藏这批建议、依赖它的版本和差异，相关版本将无法导出。"
-                            : "本批不能再记录审阅决定或新采用。已保存的结果仍须单独授权阅读。"
-                          : g.source === "ime-note"
-                            ? "本项词条用途将失效。相关选材、建议及版本会隐藏，无法继续导出。笔记原件和已保存的文件仍保留。"
-                            : g.source === "ime"
-                              ? imeImpact[g.action]
-                              : impact[g.action]}
+                      {g.source === "chat"
+                        ? g.action === "read"
+                          ? "将隐藏这段会话及其上文，不能继续提问。"
+                          : g.action === "store"
+                            ? "不能继续保存问答。仍获准的原有消息可以查看。"
+                            : "这次输入不能再用于预览和发送。"
+                        : g.source === "chat-model"
+                          ? (g.collection === "dictionary.intent"
+                              ? "未派发的意图理解"
+                              : "未派发的问答") +
+                            "将停止，接管后尽力停止，已保存的内容保留。"
+                          : g.source === "markdown"
+                            ? "依赖此许可的扫描将停止，相关清单与原文会隐藏。磁盘文件和单独授权的归档阅读不受影响。"
+                            : g.source === "ime-result"
+                              ? g.action === "read"
+                                ? "将隐藏这批建议、依赖它的版本和差异，相关版本将无法导出。"
+                                : "本批不能再记录审阅决定或新采用。已保存的结果仍须单独授权阅读。"
+                              : g.source === "ime-note"
+                                ? "本项词条用途将失效。相关选材、建议及版本会隐藏，无法继续导出。笔记原件和已保存的文件仍保留。"
+                                : g.source === "ime"
+                                  ? imeImpact[g.action]
+                                  : impact[g.action]}
                       未完成的备份可能因撤权而停止。
                       {g.action !== "export" &&
                         status.grants.some(
