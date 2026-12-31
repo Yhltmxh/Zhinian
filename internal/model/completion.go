@@ -2,6 +2,7 @@ package model
 
 import (
 	"encoding/json/v2"
+	"net/url"
 
 	"github.com/Yhltmxh/Zhinian/internal/policy"
 )
@@ -28,4 +29,20 @@ func completionBody(p Profile, m []policy.Message) (string, error) {
 		return "", ErrInvalid
 	}
 	return string(raw), nil
+}
+
+// 只在隔离模式用本机接收端，不能靠普通设置启用。审核和交接都从获准的字段重新编码。
+func (q Request) freezeMessages(plan policy.ModelPlan, messages []policy.Message) (policy.ModelPlan, string, error) {
+	body, err := completionBody(q.Recipient.Profile, messages)
+	if err != nil {
+		return policy.ModelPlan{}, "", err
+	}
+	if q.loopback {
+		u, err := url.Parse(q.Recipient.Profile.Endpoint)
+		if err != nil || u.Hostname() != "127.0.0.1" || u.Port() == "" || u.Path != "/v1/chat/completions" {
+			return policy.ModelPlan{}, "", ErrInvalid
+		}
+		plan = plan.Loopback(hashBytes([]byte(body)))
+	}
+	return plan, body, nil
 }

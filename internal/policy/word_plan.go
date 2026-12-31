@@ -182,3 +182,13 @@ func (n NoteProof) current() bool {
 func (n NoteProof) Empty() bool {
 	return n.pin == nil && len(n.parts) == 0 && n.version == "" && n.directory == (Access{})
 }
+
+// Loopback 将已核实的输入限定于本机协议试验的确切请求。即便字节相同，
+// 固定回答的批准也不能交给接收端。空清单不能凭摘要取得派发资格。
+func (p ModelPlan) Loopback(request string) ModelPlan {
+	if p.Digest() == "" || !versionPattern.MatchString(request) {
+		return ModelPlan{}
+	}
+	p.template = sum([]byte("chat-completions-loopback-v1\x00" + p.template + "\x00" + request))
+	return p
+}

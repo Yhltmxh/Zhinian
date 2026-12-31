@@ -27,6 +27,8 @@ type Request struct {
 	Fields []policy.Fragment
 	// Dialogue 非空时只核对有序会话输入，不能同时提供笔记模板或字段。
 	Dialogue *policy.Dialogue
+	// loopback 限包内的隔离协议试验，应用层和工作台都不能切换。
+	loopback bool
 }
 
 // 这是词条离线替身可见的全部载荷，批准号、路径、设置和任务元数据不在其中。
@@ -55,13 +57,22 @@ func (q Request) freeze() (policy.ModelPlan, string, error) {
 		if err != nil {
 			return policy.ModelPlan{}, "", err
 		}
-		content, err := completionBody(q.Recipient.Profile, x.Messages)
-		return plan, content, err
+		return q.freezeMessages(plan, x.Messages)
 	}
 	q.Fields = slices.Clone(q.Fields)
 	plan, err := q.Proof.Bind(q.Fields, q.Template, q.Recipient.Fingerprint())
 	if err != nil {
 		return policy.ModelPlan{}, "", err
+	}
+	if q.loopback {
+		fields, err := json.Marshal(q.Fields)
+		if err != nil {
+			return policy.ModelPlan{}, "", ErrInvalid
+		}
+		return q.freezeMessages(plan, []policy.Message{
+			{Role: "system", Content: q.Template.Instruction},
+			{Role: "user", Content: string(fields)},
+		})
 	}
 	b, err := json.Marshal(payload{q.Template, q.Fields})
 	if err != nil || len(b) > 256<<10 {
