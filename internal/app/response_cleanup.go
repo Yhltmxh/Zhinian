@@ -1,0 +1,108 @@
+package app
+
+import (
+	"context"
+	"time"
+
+	"github.com/Yhltmxh/Zhinian/internal/chat"
+	"github.com/Yhltmxh/Zhinian/internal/model"
+	"github.com/Yhltmxh/Zhinian/internal/policy"
+)
+
+// 只有 Run 管理此计时器，退出前等它收回。它不能领取任务、读原件或派发请求。
+// 网络等待和备份都可能超过保留期限，故本机清理只与本批提交串行，不等待任务队列。
+func (a *App) watchResponses(parent context.Context) func() {
+	ctx, stop := context.WithCancel(parent)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for ctx.Err() == nil {
+			delay := a.checkResponses(ctx)
+			var alarm <-chan time.Time
+			if delay > 0 {
+				alarm = time.After(delay)
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-alarm:
+			case <-a.cleanup:
+			}
+		}
+	}()
+	return func() {
+		stop()
+		<-done
+	}
+}
+
+func (a *App) notifyCleanup() {
+	select {
+	case a.cleanup <- struct{}{}:
+	default:
+	}
+}
+
+// 新回执、拒存和撤权即时唤醒。最早到期时重查；异常或仍有暂存时也定期重核，避免错过换授。
+func (a *App) checkResponses(ctx context.Context) time.Duration {
+	refs, err := model.PendingResponses(ctx, a.data)
+	if err == nil && len(refs) == 0 {
+		return 0
+	}
+	next := time.Now().Add(20 * time.Second)
+	for _, ref := range refs {
+		if ctx.Err() != nil {
+			return 0
+		}
+		expires, e := a.checkResponse(ctx, ref)
+		if e == nil && expires > 0 {
+			if deadline := time.Unix(expires, 0); deadline.Before(next) {
+				next = deadline
+			}
+		}
+	}
+	return max(time.Until(next), time.Millisecond)
+}
+
+// 枚举后再进任务锁，避免把刚保存的回答算作丢失。正在交接的本次尝试由原执行者收尾。
+func (a *App) checkResponse(ctx context.Context, ref model.ResponseRef) (int64, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.stopped || ctx.Err() != nil || a.inFlight.approval == ref.Approval {
+		return 0, nil
+	}
+	out, err := model.Lookup(a.data, ref.Job, ref.Approval, ref.Result)
+	if err != nil || !out.Staged {
+		return 0, err
+	}
+	s, err := a.policy.Status()
+	if err != nil {
+		return 0, err
+	}
+	if ref.Step == policy.Ask || ref.Step == policy.Understand {
+		r, e := a.readChatJob(ref.Job)
+		if e != nil || r.Step != ref.Step || r.Job.Approval != ref.Approval || r.Result != ref.Result || r.Recipient.Mode != "isolated" {
+			return 0, ErrStorage
+		}
+		saved, e := chat.AnswerSaved(a.data, r.Job.ID)
+		if e != nil {
+			return 0, e
+		}
+		if saved {
+			return 0, model.ClearResponse(a.data, ref.Job, ref.Approval, out)
+		}
+		if r.Job.Cancelled || !out.MayKeep(s, ref.Approval) || !s.ChatIn(r.Session, "isolated") ||
+			s.ChatStore(r.Session) != r.Store || s.ReadGrant("chat", "offline", r.Session) != r.Read {
+			return 0, model.DiscardChat(a.data, ref.Job, ref.Approval, out)
+		}
+	} else {
+		r, e := a.readModel(ref.Job)
+		if e != nil || r.Job.Approval != ref.Approval || r.Result != ref.Result || r.Recipient.Mode != "isolated" {
+			return 0, ErrStorage
+		}
+		if keep, e := a.keepWordStage(r, out, s, false); e != nil || !keep {
+			return 0, e
+		}
+	}
+	return s.ResponseDeadline(ref.Approval, ref.Job), nil
+}

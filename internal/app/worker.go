@@ -27,6 +27,7 @@ func (a *App) Run(ctx context.Context) error {
 	ctx, a.worker = context.WithCancel(ctx)
 	a.mu.Unlock()
 	defer a.Stop()
+	defer a.watchResponses(ctx)()
 	if err := a.recoverBackups(ctx); err != nil {
 		a.holdBackups()
 	}

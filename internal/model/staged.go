@@ -64,3 +64,45 @@ func ReadResponse(ctx context.Context, d *local.Data, p *policy.Policy, q Reques
 	}
 	return a.Response, stage, nil
 }
+
+// ResponseRef 只供后台按原任务检查保留期限。没有回答、凭据、发送许可或业务输入。
+type ResponseRef struct {
+	// Job 与 Approval 必须同时匹配原任务。
+	Job, Approval string
+	// Step 和 Result 约束核对范围，防止跨用途清除其他回答。
+	Step, Result string
+}
+
+// PendingResponses 在所有运行模式下逐项核对，已经开始清理的尝试只补无正文的第二代。
+// 返回暂存仍在的定位号，不处理发送中或送达不明的尝试。单项异常不挡住其他项清理。
+func PendingResponses(ctx context.Context, d *local.Data) ([]ResponseRef, error) {
+	ids, err := d.SnapshotIDs("attempts")
+	if err != nil {
+		return nil, ErrStorage
+	}
+	var refs []ResponseRef
+	for _, id := range ids {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		a, e := readAttempt(d, id)
+		if e != nil {
+			err = ErrStorage
+			continue
+		}
+		i := a.Intent
+		if i.Mode != "isolated" {
+			continue
+		}
+		if a.Removal == "clearing" {
+			if _, e = checkOutcome(d, i.Job, i.Approval, i.Result, "clean", ""); e != nil {
+				err = ErrStorage
+			}
+			continue
+		}
+		if a.Response != "" {
+			refs = append(refs, ResponseRef{Job: i.Job, Approval: i.Approval, Step: i.Step, Result: i.Result})
+		}
+	}
+	return refs, err
+}

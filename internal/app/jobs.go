@@ -88,6 +88,8 @@ type App struct {
 	stopped       bool
 	active        activeItem
 	wake          chan struct{}
+	// cleanup 只唤醒本机暂存核对。传输阻塞时不与任务唤醒争用同一条通知。
+	cleanup chan struct{}
 }
 
 // New 在已独占的数据目录上装配当前用户的业务入口。目录由启动方管理。
@@ -95,7 +97,7 @@ func New(data *local.Data) *App {
 	p := policy.New(data)
 	return &App{
 		data: data, policy: p, imeRowKey: rand.Text(), archive: archive.New(data, p),
-		previews: make(map[string]*selection), wake: make(chan struct{}, 1),
+		previews: make(map[string]*selection), wake: make(chan struct{}, 1), cleanup: make(chan struct{}, 1),
 		checkedReceipts: make(map[string]bool),
 	}
 }

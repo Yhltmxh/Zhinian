@@ -114,6 +114,9 @@ func (a *App) CancelChat(ctx context.Context, c ModelCancellation) (ModelJob, er
 	if a.inFlight.approval == r.Job.Approval && a.inFlight.cancel != nil {
 		a.inFlight.cancel()
 	}
+	if a.trial != nil {
+		a.notifyCleanup()
+	}
 	return saved.Job.forView(), err
 }
 
@@ -236,6 +239,9 @@ func (a *App) processChat(ctx context.Context, want chatRecord) error {
 		cancel()
 		a.mu.Lock()
 		a.inFlight = modelFlight{}
+		if a.trial != nil {
+			a.notifyCleanup()
+		}
 		r, err = a.readChatJob(r.Job.ID)
 		if err != nil {
 			return err

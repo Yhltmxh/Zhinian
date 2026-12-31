@@ -98,3 +98,14 @@ func (s Status) ResponseDeadline(approval, job string) int64 {
 	}
 	return 0
 }
+
+// HasRead 仅供清理暂存时检测原阅读决定已失效，不能据此访问任何记录。
+// 词条选材用的主库读权和字段用途各只覆盖一项，换授后不能用新许可代替。
+func (s Status) HasRead(grant string) bool {
+	for _, id := range s.reads {
+		if id == grant && grant != "" {
+			return true
+		}
+	}
+	return false
+}

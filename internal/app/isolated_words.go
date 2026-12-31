@@ -8,6 +8,7 @@ import (
 	"github.com/Yhltmxh/Zhinian/internal/distill"
 	"github.com/Yhltmxh/Zhinian/internal/ime"
 	"github.com/Yhltmxh/Zhinian/internal/model"
+	"github.com/Yhltmxh/Zhinian/internal/policy"
 )
 
 // 先核对原尝试和选材。结果已保存时只认正式结果，未另批阅读时只返回申请许可所需的编号。
@@ -103,11 +104,11 @@ func (a *App) settleWords(ctx context.Context, r *modelRecord, out model.Outcome
 	if errors.Is(err, ErrInvalid) {
 		err = model.Reject(a.data, r.Job.ID, r.Job.Approval, r.Result)
 	} else {
-		reason, e := a.wordDiscardReason(*r, out, true)
+		s, e := a.policy.Status()
 		if e != nil {
-			return "", e
+			return "", permissionError(e)
 		}
-		err = model.DiscardWords(a.data, r.Job.ID, r.Job.Approval, r.Result, reason)
+		err = model.DiscardWords(a.data, r.Job.ID, r.Job.Approval, r.Result, wordDiscardReason(*r, out, s, true))
 	}
 	if err != nil {
 		return "", modelError(err)
@@ -128,14 +129,10 @@ func (a *App) releaseWords(r modelRecord) error {
 }
 
 // 核对保存决定和不可变结果摘要，拒存和清理都不解码词条。
-func (a *App) wordsSaved(r modelRecord) (bool, error) {
+func (a *App) wordsSaved(r modelRecord, status policy.Status) (bool, error) {
 	ref, err := distill.WordObjectRef(r.Result, r.WordRecord)
 	if err != nil {
 		return false, ErrStorage
-	}
-	status, err := a.policy.Status()
-	if err != nil {
-		return false, permissionError(err)
 	}
 	return ref.PublishedObject(a.data, status), nil
 }
@@ -186,25 +183,36 @@ func (a *App) checkWordStage(ctx context.Context, want modelRecord, sourceLost b
 	if !out.Staged {
 		return false, nil
 	}
-	saved, err := a.wordsSaved(r)
+	s, err := a.policy.Status()
 	if err != nil {
-		return false, err
+		return false, permissionError(err)
 	}
-	if saved {
-		// 结果已经发布，强停可能早于两代清理或回传进度。下次展示仍须正式读权。
-		return false, modelError(model.ClearResponse(a.data, r.Job.ID, r.Job.Approval, out))
+	return a.keepWordStage(r, out, s, sourceLost)
+}
+
+// 计时清理与原任务续办共用发布和失权判定。持任务锁，仅在仍需保留时返回 true。
+// 完整回答刚落盘而业务尚未核对时没有结果编号，不替执行者写进度。
+func (a *App) keepWordStage(r modelRecord, out model.Outcome, s policy.Status, sourceLost bool) (bool, error) {
+	if r.WordRecord != "" {
+		saved, err := a.wordsSaved(r, s)
+		if err != nil {
+			return false, err
+		}
+		if saved {
+			return false, modelError(model.ClearResponse(a.data, r.Job.ID, r.Job.Approval, out))
+		}
 	}
-	reason, err := a.wordDiscardReason(r, out, sourceLost)
-	if err != nil {
-		return false, err
-	}
+	reason := wordDiscardReason(r, out, s, sourceLost)
 	if reason == "" {
 		return true, nil
 	}
-	if err = model.DiscardWords(a.data, r.Job.ID, r.Job.Approval, r.Result, reason); err != nil {
+	err := model.DiscardWords(a.data, r.Job.ID, r.Job.Approval, r.Result, reason)
+	if err != nil {
 		return false, modelError(err)
 	}
-	_, err = a.saveModel(r, "invalid")
+	if r.Job.State == "waiting_review" {
+		_, err = a.saveModel(r, "invalid")
+	}
 	return false, err
 }
 
@@ -215,19 +223,20 @@ func wordCheckInterrupted(err error) bool {
 }
 
 // 刚收到与等待保存时采用相同口径。取消优先，单独撤销派发或换钥不改变本机存取权。
-func (a *App) wordDiscardReason(r modelRecord, out model.Outcome, sourceLost bool) (string, error) {
+func wordDiscardReason(r modelRecord, out model.Outcome, s policy.Status, sourceLost bool) string {
 	if r.Job.Cancelled {
-		return "declined", nil
+		return "declined"
 	}
-	status, err := a.policy.Status()
-	if err != nil {
-		return "", permissionError(err)
+	if !out.MayKeep(s, r.Job.Approval) {
+		return "stage"
 	}
-	if !out.MayKeep(status, r.Job.Approval) {
-		return "stage", nil
+	if sourceLost || !s.HasRead(r.Selection.Read) {
+		return "source"
 	}
-	if sourceLost {
-		return "source", nil
+	for _, f := range r.Selection.Fields {
+		if !s.HasRead(f.Grant) {
+			return "source"
+		}
 	}
-	return "", nil
+	return ""
 }

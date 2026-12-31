@@ -131,6 +131,9 @@ func (a *App) processModel(ctx context.Context, r modelRecord) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.inFlight = modelFlight{}
+	if a.trial != nil {
+		a.notifyCleanup()
+	}
 	if err != nil {
 		return err
 	}

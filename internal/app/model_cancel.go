@@ -55,7 +55,11 @@ func (a *App) CancelModel(ctx context.Context, c ModelCancellation) (ModelJob, e
 		if out.State != "received" || !out.Staged {
 			return ModelJob{}, ErrConflict
 		}
-		saved, e := a.wordsSaved(r)
+		s, e := a.policy.Status()
+		if e != nil {
+			return ModelJob{}, permissionError(e)
+		}
+		saved, e := a.wordsSaved(r, s)
 		if e != nil {
 			return ModelJob{}, e
 		}
@@ -82,6 +86,7 @@ func (a *App) CancelModel(ctx context.Context, c ModelCancellation) (ModelJob, e
 		a.inFlight.cancel()
 	}
 	if decline {
+		a.notifyCleanup()
 		a.notifyWorker()
 	}
 	return saved.Job.forView(), err

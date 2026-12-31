@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/Yhltmxh/Zhinian/internal/model"
 	"github.com/Yhltmxh/Zhinian/internal/policy"
@@ -177,6 +179,13 @@ func resumeIsolatedChild(t *testing.T, root, step, cut string, pass int) {
 				t.Fatal("没有到达旧代尚在的新旧交界")
 			}
 			checkClearingUnreadable(t, a, step)
+			// 原模式的后台尚未启动，普通实例也要先完成清理，不能依赖重新启用接收端。
+			now := time.Now()
+			synctest.Test(t, func(t *testing.T) {
+				time.Sleep(time.Until(now.Add(time.Second)))
+				defer runWorker(t, New(a.data))()
+				checkCleared(t, data)
+			})
 		}
 	}
 	if err := a.runChats(ctx); err != nil {
