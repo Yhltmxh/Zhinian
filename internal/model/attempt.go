@@ -128,6 +128,8 @@ type attempt struct {
 	ResponseID string `json:"responseID,omitzero"`
 	// RequestID 单独关联平台的请求标识摘要，缺失或不合格时为空。
 	RequestID string `json:"requestID,omitzero"`
+	// RequestNumber 仅保存已验证的本机接收编号，便于送达不明时逐次核对。
+	RequestNumber string `json:"requestNumber,omitzero"`
 	// Reason 为本机归类的失败原因，禁止使用服务错误文本。
 	Reason string `json:"reason,omitzero"`
 	// Response 仅隔离协议试验暂存已收到的合成纯文本。凭据、扩展和原报文不落盘。
@@ -148,6 +150,9 @@ type attempt struct {
 func attemptID(job string) string { return hashBytes([]byte("offline-attempt-v1\x00" + job)) }
 
 func (a attempt) valid() bool {
+	if a.RequestNumber != "" && (!trialNumber.MatchString(a.RequestNumber) || a.RequestID != hashBytes([]byte(a.RequestNumber))) {
+		return false
+	}
 	if a.ResponseID != "" && !digestPattern.MatchString(a.ResponseID) || a.RequestID != "" && !digestPattern.MatchString(a.RequestID) {
 		return false
 	}

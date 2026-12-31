@@ -13,6 +13,9 @@ const maxCompletion = 512 << 10
 // 仅用于关联原尝试，禁止以响应内容充当文件名、任务号或后续请求参数。
 var serviceID = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9._:-]{0,127}$`)
 
+// 只有本机试验约定的序号可原样展示，普通字符串即使符合服务标识语法也不能回显。
+var trialNumber = regexp.MustCompile(`^trial-request-[1-9][0-9]{0,17}$`)
+
 // 隔离端只约定一种非流式文本回执。服务元数据不参与任务归属，工具与扩展字段不透传。
 type completionEnvelope struct {
 	// ID 核对长度和字符，不能用服务指定的值查找本机任务。

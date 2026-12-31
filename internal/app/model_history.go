@@ -29,7 +29,7 @@ func (a *App) modelHistory(ctx context.Context, records []modelRecord, evidence 
 	}
 	for _, r := range records {
 		row := attempts[r.Job.ID]
-		if row.Job != "" && !row.Belongs("dictionary.suggest", r.Job.Approval, r.Result) {
+		if row.Job != "" && !row.Belongs("dictionary.suggest", r.Job.Approval, r.Result, r.Recipient) {
 			return model.Report{}, ErrStorage
 		}
 		state := row.State
@@ -64,7 +64,7 @@ func (a *App) modelHistory(ctx context.Context, records []modelRecord, evidence 
 	}
 	for _, r := range chats {
 		row := attempts[r.Job.ID]
-		if row.Job != "" && !row.Belongs(r.Step, r.Job.Approval, r.Result) {
+		if row.Job != "" && !row.Belongs(r.Step, r.Job.Approval, r.Result, r.Recipient) {
 			return model.Report{}, ErrStorage
 		}
 		delete(attempts, r.Job.ID)

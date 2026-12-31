@@ -127,8 +127,8 @@ func (q Request) resultKey(plan policy.ModelPlan, body string) (string, error) {
 
 // Reply 是一次离线模拟的最小回应。原始协议报文和凭据不得传给业务层。
 type Reply struct {
-	// 仅协议适配处可用。编号只保留摘要，原因只允许本机枚举。
-	responseID, requestID, reason string
+	// 除隔离程序约定的数字编号外，服务端标识只保留摘要，原因只允许本机枚举。
+	responseID, requestID, requestNumber, reason string
 	// Finish 仅 stop 表示完整，limit 和 refused 是明确拒绝，timeout 不能证明送达。
 	Finish string
 	// Content 限固定样本或隔离接收端核实过的单条文本。
@@ -347,7 +347,7 @@ func receive(ctx context.Context, d *local.Data, p *policy.Policy, plan policy.M
 	u = a.usage().merge(u)
 	a.Tokens = &u
 	if a.Intent.Mode == "isolated" {
-		a.ResponseID, a.RequestID, a.Reason = r.responseID, r.requestID, r.reason
+		a.ResponseID, a.RequestID, a.Reason, a.RequestNumber = r.responseID, r.requestID, r.reason, r.requestNumber
 	}
 	switch r.Finish {
 	case "stop":

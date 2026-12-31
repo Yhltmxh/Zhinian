@@ -99,15 +99,20 @@ func (s *Trial) accept(v delivery) func(context.Context) Reply {
 		if err != nil {
 			return unknownReply
 		}
+		// 先核对响应头。即使正文随后中断也能按本机试验编号查账，禁止据此推断送达。
+		if ids := res.Header.Values("X-Request-ID"); len(ids) == 1 && serviceID.MatchString(ids[0]) {
+			unknownReply.requestID = hashBytes([]byte(ids[0]))
+			if trialNumber.MatchString(ids[0]) {
+				unknownReply.requestNumber = ids[0]
+			}
+		}
 		raw, readErr := io.ReadAll(io.LimitReader(res.Body, maxCompletion+1))
 		closeErr := res.Body.Close()
 		if readErr != nil || closeErr != nil || len(raw) > maxCompletion || work.Err() != nil {
 			return unknownReply
 		}
 		reply := completionReply(res.StatusCode, res.Header.Get("Content-Type"), raw, v.recipient.Profile.Name)
-		if ids := res.Header.Values("X-Request-ID"); len(ids) == 1 && serviceID.MatchString(ids[0]) {
-			reply.requestID = hashBytes([]byte(ids[0]))
-		}
+		reply.requestID, reply.requestNumber = unknownReply.requestID, unknownReply.requestNumber
 		return reply
 	}
 }

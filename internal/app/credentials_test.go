@@ -206,3 +206,25 @@ func TestIsolatedKeysInvalidatePreviews(t *testing.T) {
 	}
 	hiddenChat(t, demo, id)
 }
+
+func TestHistoryReconcilesOriginalRecipientBeforeFiltering(t *testing.T) {
+	a := chatDemo(t, t.TempDir())
+	id := setupChat(t, a)
+	ctx := t.Context()
+	job, err := a.SubmitChat(ctx, chatSend(t, a, id, "a", "本次活动 A 是步行，B 是骑车。请只回复收到", 0))
+	if err != nil || a.runChats(ctx) != nil {
+		t.Fatal(err)
+	}
+	r, err := a.readChatJob(job.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 签收副本的接收方发生变化，其余编号、用量与结果键仍与原尝试相同。
+	r.Recipient.Profile.Account = "替换后的账号"
+	if _, err = a.saveChatJob(r, r.Job.State); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = a.ListChatJobs(ctx); !errors.Is(err, ErrStorage) {
+		t.Fatal("把原尝试记到了另一接收方", err)
+	}
+}

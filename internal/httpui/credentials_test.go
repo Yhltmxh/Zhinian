@@ -1,8 +1,10 @@
 package httpui
 
 import (
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Yhltmxh/Zhinian/internal/app"
 )
@@ -54,5 +56,26 @@ func TestChatModeRequiredOutsideDemo(t *testing.T) {
 	archiveAPI(t, s, token, "chat/sessions", nil, 200, &list)
 	if list.Mode != "local" || list.Simulation || len(list.Sessions) != 1 || list.Sessions[0].ID != id || list.Sessions[0].Read != "" {
 		t.Fatal("会话模式或阅读许可错误")
+	}
+}
+
+type promptWait struct {
+	*httptest.ResponseRecorder
+	end time.Time
+}
+
+func (w *promptWait) SetWriteDeadline(t time.Time) error { w.end = t; return nil }
+
+// 仅录入等待可能超过普通请求的三十秒。使用空设置阻止实际打开窗口。
+func TestCredentialPromptDeadline(t *testing.T) {
+	s, token := taskServer(t, t.TempDir())
+	for _, action := range []string{"memory", "protect", "remove"} {
+		r := request("POST", "/api/settings/credentials", `{"slot":"global","action":"`+action+`","revision":0,"expected":""}`, token)
+		w := &promptWait{ResponseRecorder: httptest.NewRecorder()}
+		s.ServeHTTP(w, r)
+		end, _ := s.session(r)
+		if action == "remove" && !w.end.IsZero() || action != "remove" && (w.end.Before(time.Now().Add(time.Minute)) || w.end.After(end)) {
+			t.Fatal("仅本机窗口等待须有独立且受配对约束的答复时限")
+		}
 	}
 }

@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"io"
 	"net/http"
@@ -328,5 +329,37 @@ func TestDeepSeekBoundedFailures(t *testing.T) {
 				t.Fatal("空白失败丢失可核实的用量")
 			}
 		})
+	}
+}
+
+func TestDeepSeekUnknownRequestNumber(t *testing.T) {
+	for _, id := range []string{"trial-request-42", "ZHINIAN-OFFLINE-NEVER-KEEP", "might-be-body", ""} {
+		root := t.TempDir()
+		d := open(t, root)
+		tr := testTrial(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("X-Request-ID", id)
+			w.Header().Set("Content-Length", "4000")
+			w.WriteHeader(200)
+			_, _ = io.WriteString(w, "\n")
+		})
+		p, all := deepRequests(t, d, tr.Trial)
+		q, _ := approveDeep(t, p, all[0], "8")
+		wait, e := Call(t.Context(), d, p, q, tr.Trial)
+		if e != nil {
+			t.Fatal(e)
+		}
+		out, e := wait(t.Context())
+		if e != nil || out.State != unknown {
+			t.Fatal("截断必须送达不明", e)
+		}
+		report, e := UsageReport(t.Context(), d)
+		if e != nil || len(report.Tasks) != 1 || report.All.Uncertain != 1 {
+			t.Fatal("送达不明仍要核账", e)
+		}
+		raw, e := json.Marshal(report.Tasks[0])
+		if e != nil || strings.Contains(string(raw), "trial-request-42") != (id == "trial-request-42") {
+			t.Fatal("没有按隔离接收端约定保留可核实的请求编号")
+		}
+		checkPrivateTrial(t, root, "ZHINIAN-OFFLINE-", "might-be-body")
 	}
 }

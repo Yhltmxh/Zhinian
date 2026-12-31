@@ -197,8 +197,8 @@ type ModelUsage struct {
 
 // TaskUsage 一次离线任务限一次尝试。未登记时不创建空回执。
 type TaskUsage struct {
-	// step、approval 和 result 只供后台与签收记录核对，不作为页面的授权依据。
-	step, approval, result string
+	// 在汇总前按原接收方和模式核对签收记录，不能只按模型名归属。
+	step, approval, result, mode, recipient string
 	// Job 仅用于本机定位原任务。
 	Job string `json:"job"`
 	// Attempt 用于核对同一送达事实。
@@ -207,6 +207,8 @@ type TaskUsage struct {
 	Started time.Time `json:"started"`
 	// State 描述传输证据，不能代替业务完成状态。
 	State string `json:"state"`
+	// RequestNumber 仅接收隔离程序约定的试验编号，不能展示任意响应头。
+	RequestNumber string `json:"requestNumber,omitzero"`
 	// Reason 只给出本机核实的下一步原因，不含服务返回的说明。
 	Reason string `json:"reason,omitzero"`
 	// ModelUsage 是单任务的读数，不应与模型汇总相加。
@@ -255,9 +257,9 @@ func UsageReport(ctx context.Context, d *local.Data) (Report, error) {
 	return summarize(rows), nil
 }
 
-// Belongs 校验尝试登记的用途、许可和结果键是否共同匹配原任务。
-func (t TaskUsage) Belongs(step, approval, result string) bool {
-	return t.step == step && t.approval == approval && t.result == result
+// Belongs 先核对原接收方及其模式、用途、许可和结果键，防止过滤时漏计或张冠李戴。
+func (t TaskUsage) Belongs(step, approval, result string, r Recipient) bool {
+	return t.step == step && t.approval == approval && t.result == result && t.mode == r.Mode && t.Model == r.Profile.Name && t.recipient == r.Fingerprint()
 }
 
 // ForMode 从同批尝试中仅统计指定模式，空值指旧版演示。
@@ -287,7 +289,7 @@ func summarize(rows []attempt) Report {
 	groups := make(map[string]Totals)
 	for _, a := range rows {
 		name := a.Intent.Model
-		t := TaskUsage{Reason: a.Reason, step: a.Intent.Step, approval: a.Intent.Approval, result: a.Intent.Result, Job: a.Intent.Job, Attempt: a.ID, Started: a.Started, State: a.State}
+		t := TaskUsage{RequestNumber: a.RequestNumber, mode: a.Intent.Mode, recipient: a.Intent.Recipient, Reason: a.Reason, step: a.Intent.Step, approval: a.Intent.Approval, result: a.Intent.Result, Job: a.Intent.Job, Attempt: a.ID, Started: a.Started, State: a.State}
 		t.Model = name
 		t.Totals.add(a)
 		result.Tasks = append(result.Tasks, t)
