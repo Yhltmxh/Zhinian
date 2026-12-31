@@ -378,7 +378,7 @@ func (a *App) SubmitChat(ctx context.Context, c ChatSubmission) (ModelJob, error
 		if e != nil || r.Recipient.Mode != a.mode() || a.chatSession(s, r.Session).Read == "" {
 			return ModelJob{}, ErrDenied
 		}
-		return r.Job, nil
+		return r.Job.forView(), nil
 	} else if !errors.Is(err, ErrNotFound) {
 		return ModelJob{}, err
 	}
@@ -417,7 +417,7 @@ func (a *App) SubmitChat(ctx context.Context, c ChatSubmission) (ModelJob, error
 	}
 	a.policy.EndSelection(c.Intake)
 	a.notifyWorker()
-	return saved.Job, nil
+	return saved.Job.forView(), nil
 }
 
 // 任务已领取而尝试记录缺失时无法证明未发。换会话仍要核对，其他问题可继续。

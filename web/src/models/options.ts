@@ -103,7 +103,8 @@ export function profile(v: unknown): v is Profile {
     !sensitive(v.provider) &&
     (v.provider !== "DeepSeek"
       ? /^https:\/\/[^/:]+\.invalid(?::\d+)?(?:\/|$)/u.test(v.endpoint) &&
-        !sensitive(v.name)
+        !sensitive(v.name) &&
+        !/^hidden-model-[0-9a-f]{20}$/u.test(v.name)
       : v.endpoint === deepSeek.endpoint &&
         (v.name === deepSeek.name || v.name === "deepseek-v4-pro") &&
         v.contextTokens <= 1000000 &&

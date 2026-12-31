@@ -91,7 +91,7 @@ func (a *App) CancelChat(ctx context.Context, c ModelCancellation) (ModelJob, er
 		return ModelJob{}, ErrDenied
 	}
 	if r.Cancel != nil && *r.Cancel == c.CancelCommand {
-		return r.Job, nil
+		return r.Job.forView(), nil
 	}
 	if r.Cancel != nil || r.Job.Revision != c.ExpectedRevision || r.Job.State != "queued" && r.Job.State != "running" {
 		return ModelJob{}, ErrConflict
@@ -106,7 +106,7 @@ func (a *App) CancelChat(ctx context.Context, c ModelCancellation) (ModelJob, er
 	if a.inFlight.approval == r.Job.Approval && a.inFlight.cancel != nil {
 		a.inFlight.cancel()
 	}
-	return saved.Job, err
+	return saved.Job.forView(), err
 }
 
 // 使用已有的单一后台循环。一轮在途时不领取下一轮，网络等待不持有任务锁。

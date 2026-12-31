@@ -39,7 +39,7 @@ func (a *App) CancelModel(ctx context.Context, c ModelCancellation) (ModelJob, e
 		return ModelJob{}, ErrDenied
 	}
 	if r.Cancel != nil && *r.Cancel == c.CancelCommand {
-		return r.Job, nil
+		return r.Job.forView(), nil
 	}
 	if r.Cancel != nil || r.Job.Revision != c.ExpectedRevision || r.Job.State != "queued" && r.Job.State != "running" {
 		return ModelJob{}, ErrConflict
@@ -55,5 +55,5 @@ func (a *App) CancelModel(ctx context.Context, c ModelCancellation) (ModelJob, e
 	if a.inFlight.approval == r.Job.Approval && a.inFlight.cancel != nil {
 		a.inFlight.cancel()
 	}
-	return saved.Job, err
+	return saved.Job.forView(), err
 }

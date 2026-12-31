@@ -83,7 +83,7 @@ func (a *App) listChatJobs(ctx context.Context) (ChatJobs, error) {
 		if j.Job.State == "paused" {
 			out.Gap = true
 		}
-		row := ChatActivity{Task: j.Job, Step: j.Step}
+		row := ChatActivity{Task: j.Job.forView(), Step: j.Step}
 		if a.chatSession(s, j.Session).Read != "" {
 			row.Session = j.Session
 		}

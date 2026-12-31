@@ -356,6 +356,7 @@ test("疑似敏感别名的旧设置只保留修订，不能重新提交", async
   for (const change of [
     { account: "SK-测试组" },
     { provider: "Bearer 合成" },
+    { name: "hidden-model-" + "e".repeat(20) },
     { account: "ZHINIAN-OFFLINE-XXXX" },
   ]) {
     const old = {

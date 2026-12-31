@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json/v2"
+	"regexp"
 
 	"github.com/Yhltmxh/Zhinian/internal/local"
 )
@@ -42,10 +43,23 @@ func (r Recipient) Valid() bool {
 	return r.Profile.DeepSeek() && digestPattern.MatchString(r.KeyVersion) && (r.Mode == "local" && r.Target == "" || r.Mode == "isolated" && digestPattern.MatchString(r.Target))
 }
 
+var hiddenModelName = regexp.MustCompile(`^hidden-model-[0-9a-f]{20}$`)
+
+// DisplayName 给旧演示中疑似凭据的模型名生成稳定的展示编号，任务和用量沿用同一编号。
+// 对旧版恰好使用该编号格式的普通名称也做转换，以免把两个不同的模型合成一个。
+func DisplayName(name string) string {
+	const prefix = "hidden-model-"
+	if secretAlias(name) || hiddenModelName.MatchString(name) {
+		return prefix + hashBytes([]byte("legacy-model-v1\x00" + name))[:20]
+	}
+	return name
+}
+
 // ForHistory 仅生成历史展示副本。旧演示接受过与凭据前缀相同的别名，不能回显到工作台。
 // 请求、许可和回执的归属仍按未修改的原值核对。
 func (r Recipient) ForHistory() Recipient {
 	if r.Mode == "" {
+		r.Profile.Name = DisplayName(r.Profile.Name)
 		if secretAlias(r.Profile.Provider) {
 			r.Profile.Provider = "旧服务商已隐藏"
 		}

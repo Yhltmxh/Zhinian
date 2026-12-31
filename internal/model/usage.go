@@ -198,7 +198,7 @@ type ModelUsage struct {
 // TaskUsage 一次离线任务限一次尝试。未登记时不创建空回执。
 type TaskUsage struct {
 	// 在汇总前按原接收方和模式核对签收记录，不能只按模型名归属。
-	step, approval, result, mode, recipient string
+	step, approval, result, mode, recipient, originalName string
 	// Job 仅用于本机定位原任务。
 	Job string `json:"job"`
 	// Attempt 用于核对同一送达事实。
@@ -259,7 +259,7 @@ func UsageReport(ctx context.Context, d *local.Data) (Report, error) {
 
 // Belongs 先核对原接收方及其模式、用途、许可和结果键，防止过滤时漏计或张冠李戴。
 func (t TaskUsage) Belongs(step, approval, result string, r Recipient) bool {
-	return t.step == step && t.approval == approval && t.result == result && t.mode == r.Mode && t.Model == r.Profile.Name && t.recipient == r.Fingerprint()
+	return t.step == step && t.approval == approval && t.result == result && t.mode == r.Mode && t.originalName == r.Profile.Name && t.Model == DisplayName(r.Profile.Name) && t.recipient == r.Fingerprint()
 }
 
 // ForMode 从同批尝试中仅统计指定模式，空值指旧版演示。
@@ -288,8 +288,8 @@ func summarize(rows []attempt) Report {
 	result := Report{Simulation: true, rows: rows}
 	groups := make(map[string]Totals)
 	for _, a := range rows {
-		name := a.Intent.Model
-		t := TaskUsage{RequestNumber: a.RequestNumber, mode: a.Intent.Mode, recipient: a.Intent.Recipient, Reason: a.Reason, step: a.Intent.Step, approval: a.Intent.Approval, result: a.Intent.Result, Job: a.Intent.Job, Attempt: a.ID, Started: a.Started, State: a.State}
+		name := DisplayName(a.Intent.Model)
+		t := TaskUsage{originalName: a.Intent.Model, RequestNumber: a.RequestNumber, mode: a.Intent.Mode, recipient: a.Intent.Recipient, Reason: a.Reason, step: a.Intent.Step, approval: a.Intent.Approval, result: a.Intent.Result, Job: a.Intent.Job, Attempt: a.ID, Started: a.Started, State: a.State}
 		t.Model = name
 		t.Totals.add(a)
 		result.Tasks = append(result.Tasks, t)

@@ -43,6 +43,12 @@ type ModelJob struct {
 	Model string `json:"model"`
 }
 
+// 只转换交付副本。核对旧任务、处理重交和保存修订仍用原始模型名。
+func (j ModelJob) forView() ModelJob {
+	j.Model = model.DisplayName(j.Model)
+	return j
+}
+
 // ModelJobs 只读查询进度，用量每次从原尝试重算。
 type ModelJobs struct {
 	// Head 给用户针对当前修订撤销单次批准。
@@ -210,7 +216,7 @@ func (a *App) listModelJobs(ctx context.Context) (ModelJobs, error) {
 	v := ModelJobs{Head: h, Simulation: true}
 	for _, r := range list {
 		if r.Recipient.Mode == a.mode() {
-			v.Jobs = append(v.Jobs, r.Job)
+			v.Jobs = append(v.Jobs, r.Job.forView())
 		}
 	}
 	v.Usage, err = a.modelHistory(ctx, list, nil, model.Recipient{})
@@ -329,5 +335,5 @@ func (a *App) SubmitModel(ctx context.Context, c ModelSubmission) (ModelJob, err
 		a.notifyWorker()
 		return nil
 	})
-	return job, err
+	return job.forView(), err
 }

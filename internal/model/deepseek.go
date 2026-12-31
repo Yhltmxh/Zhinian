@@ -27,7 +27,7 @@ func secretAlias(name string) bool {
 func (c Profiles) selectable() bool {
 	offline := func(p Profile) bool {
 		u, err := url.Parse(p.Endpoint)
-		return err == nil && strings.HasSuffix(u.Hostname(), ".invalid") && p.Provider != "DeepSeek" && !secretAlias(p.Account) && !secretAlias(p.Name) && !secretAlias(p.Provider)
+		return err == nil && strings.HasSuffix(u.Hostname(), ".invalid") && p.Provider != "DeepSeek" && !secretAlias(p.Account) && DisplayName(p.Name) == p.Name && !secretAlias(p.Provider)
 	}
 	if c.Global.DeepSeek() {
 		return c.Dictionary == nil || c.Dictionary.DeepSeek()

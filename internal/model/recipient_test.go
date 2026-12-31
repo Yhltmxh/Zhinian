@@ -95,7 +95,7 @@ func TestRecipientBindsAllOptions(t *testing.T) {
 }
 
 func TestOldAliasesReadOnlyRevision(t *testing.T) {
-	for _, field := range []string{"global", "dictionary", "provider", "model"} {
+	for _, field := range []string{"global", "dictionary", "provider", "model", "reserved"} {
 		t.Run(field, func(t *testing.T) {
 			d := open(t, t.TempDir())
 			c := command()
@@ -108,6 +108,8 @@ func TestOldAliasesReadOnlyRevision(t *testing.T) {
 				c.Profiles.Global.Provider = "Bearer 旧示例"
 			case "model":
 				c.Profiles.Global.Name = "sk-sample"
+			case "reserved":
+				c.Profiles.Global.Name = DisplayName("sk-sample")
 			}
 			if !c.valid() {
 				t.Fatal("这个样本不符合旧版语法")

@@ -275,6 +275,7 @@ func TestOldChatAliasesMaskedAfterReconciliation(t *testing.T) {
 	}
 	// 模拟旧格式中尚未接管的签收。原接收方指纹在任务内保持不变，只有交付的别名需隐藏。
 	r.Recipient.Profile.Account, r.Recipient.Profile.Provider = "SK-测试组", "Bearer 合成"
+	r.Recipient.Profile.Name, r.Job.Model = "sk-sample", "sk-sample"
 	if _, err = a.saveChatJob(r, "not_sent"); err != nil {
 		t.Fatal(err)
 	}
@@ -282,7 +283,12 @@ func TestOldChatAliasesMaskedAfterReconciliation(t *testing.T) {
 	if err != nil || len(view.Turns) != 1 || view.Turns[0].Question != "旧版签收问题" || a.ConfirmDelivery(ctx, view) != nil {
 		t.Fatal("无法交付旧会话", err)
 	}
-	ensureOmitted(t, view, "SK-测试组", "Bearer 合成")
+	ensureOmitted(t, view, "SK-测试组", "Bearer 合成", "sk-sample")
+	panel, err := a.ListChatJobs(ctx)
+	if err != nil || len(panel.Jobs) != 1 || panel.Jobs[0].Task.Model != view.Turns[0].Recipient.Profile.Name || view.Turns[0].Task.Model != panel.Jobs[0].Task.Model {
+		t.Fatal("任务的模型展示名和历史不一致", err)
+	}
+	ensureOmitted(t, panel, "sk-sample")
 	if original, e := a.readChatJob(j.ID); e != nil || original.Recipient != r.Recipient {
 		t.Fatal("交付时改写了历史", e)
 	}
