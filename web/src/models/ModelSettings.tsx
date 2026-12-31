@@ -268,8 +268,8 @@ export function ModelSettings({ token, expire, verified }: Props) {
         <span className="tag">仅本机模拟</span>
       </div>
       <p>
-        可在「词表」用选中的标题和标签预览请求。不会探测端点、调用模型或产生用量记录。费用由
-        API 平台管理。
+        可在「词表」用选中的标题和标签预览请求。不会探测端点或调用模型。隔离试用只统计离线任务的模拟
+        Token 用量。费用由 API 平台管理。
       </p>
       {notice && (
         <p role="status" className="notice">

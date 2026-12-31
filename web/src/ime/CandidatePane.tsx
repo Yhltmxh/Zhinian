@@ -43,7 +43,7 @@ function moveSelection(event: KeyboardEvent<HTMLTextAreaElement>) {
   );
 }
 
-/** 从标题原文圈选或选完整标签。仅在指定试用实例显示固定回答入口。 */
+/** 接手任务直接进入同一套审阅操作。手动圈选和直接查看固定回答只在选材时提供。 */
 export function CandidatePane(
   props: ReviewScope & {
     /** 只有当前工作台里的同一份草稿可接收本批建议。 */ draft: DraftActions | null;
@@ -75,126 +75,131 @@ export function CandidatePane(
       ? { start: 1, end: Array.from(current.text).length }
       : range;
 
-  return (
-    <div className="ime-picker">
-      <fieldset disabled={pending}>
-        <legend>本地挑词</legend>
-        <div className="row">
-          <label>
-            挑词来源
-            <select
-              aria-label="挑词来源"
-              value={source}
-              onChange={(e) => {
-                const index = Number(e.currentTarget.value);
-                setSource(index);
-                setKind(
-                  selection.items[index]?.kind === "tag" ? "phrase" : "word",
-                );
-                setRange(null);
-                state.clear();
-              }}
-            >
-              {selection.items.map((item, i) => (
-                <option value={i} key={item.id}>
-                  {item.kind === "title" ? "标题" : "标签"} · {item.text}
-                  {selection.items.some(
-                    (o, j) =>
-                      i !== j && o.kind === item.kind && o.text === item.text,
-                  )
-                    ? " · 第 " + (i + 1) + " 项"
-                    : ""}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
-            加入哪张表
-            <select
-              aria-label="加入哪张表"
-              value={kind}
-              onChange={(e) => {
-                setKind(e.currentTarget.value === "word" ? "word" : "phrase");
-                state.clear();
-              }}
-            >
-              <option value="word">个人词库</option>
-              <option value="phrase">快捷短语</option>
-            </select>
-          </label>
-        </div>
-        {current.kind === "title" ? (
-          <label>
-            从标题中选择原文
-            <textarea
-              readOnly
-              rows={2}
-              aria-label="从标题中选择原文"
-              value={current.text}
-              onKeyDown={moveSelection}
-              onSelect={(e) => {
-                const input = e.currentTarget;
-                setRange(
-                  codePoints(
-                    input.value,
-                    input.selectionStart,
-                    input.selectionEnd,
-                  ),
-                );
-              }}
-            />
-            <small>
-              {slice
-                ? "已选「" +
-                  Array.from(current.text)
-                    .slice(slice.start - 1, slice.end)
-                    .join("") +
-                  "」"
-                : "拖选连续文字，或按住 Shift 用方向键选择。"}
-            </small>
-          </label>
-        ) : (
-          <p>标签按完整原文选用。</p>
-        )}
-        <div className="row">
-          <button
-            disabled={!slice}
-            onClick={() => {
-              if (slice)
-                inspect({
-                  mode: "local",
-                  selection: { ...selection.selection, fields: [currentField] },
-                  pick: { kind, ...slice },
-                  against,
-                });
+  const picker = props.initial ? null : (
+    <fieldset disabled={pending}>
+      <legend>本地挑词</legend>
+      <div className="row">
+        <label>
+          挑词来源
+          <select
+            aria-label="挑词来源"
+            value={source}
+            onChange={(e) => {
+              const index = Number(e.currentTarget.value);
+              setSource(index);
+              setKind(
+                selection.items[index]?.kind === "tag" ? "phrase" : "word",
+              );
+              setRange(null);
+              state.clear();
             }}
           >
-            本地挑词
-          </button>
-          {selection.simulation && (
-            <>
-              <button
-                onClick={() =>
-                  inspect({
-                    mode: "sample",
-                    selection: selection.selection,
-                    against,
-                  })
-                }
-              >
-                查看模拟建议
-              </button>
-              <small>隔离试用 · 固定回答，未调用模型</small>
-            </>
-          )}
-        </div>
-      </fieldset>
+            {selection.items.map((item, i) => (
+              <option value={i} key={item.id}>
+                {item.kind === "title" ? "标题" : "标签"} · {item.text}
+                {selection.items.some(
+                  (o, j) =>
+                    i !== j && o.kind === item.kind && o.text === item.text,
+                )
+                  ? " · 第 " + (i + 1) + " 项"
+                  : ""}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          加入哪张表
+          <select
+            aria-label="加入哪张表"
+            value={kind}
+            onChange={(e) => {
+              setKind(e.currentTarget.value === "word" ? "word" : "phrase");
+              state.clear();
+            }}
+          >
+            <option value="word">个人词库</option>
+            <option value="phrase">快捷短语</option>
+          </select>
+        </label>
+      </div>
+      {current.kind === "title" ? (
+        <label>
+          从标题中选择原文
+          <textarea
+            readOnly
+            rows={2}
+            aria-label="从标题中选择原文"
+            value={current.text}
+            onKeyDown={moveSelection}
+            onSelect={(e) => {
+              const input = e.currentTarget;
+              setRange(
+                codePoints(
+                  input.value,
+                  input.selectionStart,
+                  input.selectionEnd,
+                ),
+              );
+            }}
+          />
+          <small>
+            {slice
+              ? "已选「" +
+                Array.from(current.text)
+                  .slice(slice.start - 1, slice.end)
+                  .join("") +
+                "」"
+              : "拖选连续文字，或按住 Shift 用方向键选择。"}
+          </small>
+        </label>
+      ) : (
+        <p>标签按完整原文选用。</p>
+      )}
+      <div className="row">
+        <button
+          disabled={!slice}
+          onClick={() => {
+            if (slice)
+              inspect({
+                mode: "local",
+                selection: { ...selection.selection, fields: [currentField] },
+                pick: { kind, ...slice },
+                against,
+              });
+          }}
+        >
+          本地挑词
+        </button>
+        {selection.simulation && (
+          <>
+            <button
+              onClick={() =>
+                inspect({
+                  mode: "sample",
+                  selection: selection.selection,
+                  against,
+                })
+              }
+            >
+              查看模拟建议
+            </button>
+            <small>隔离试用 · 固定回答，未调用模型</small>
+          </>
+        )}
+      </div>
+    </fieldset>
+  );
+  return (
+    <div className="ime-picker">
+      {picker}
       {shown ? (
         <section className="ime-candidates" aria-label="待审词条">
           <h3 ref={result} tabIndex={-1}>
-            {shown.review.mode === "sample"
-              ? "模拟建议 · 固定回答"
-              : "本地挑词 · 待审"}{" "}
+            {shown.review.mode === "offline"
+              ? "离线模拟建议 · 固定回答"
+              : shown.review.mode === "sample"
+                ? "模拟建议 · 固定回答"
+                : "本地挑词 · 待审"}{" "}
             {shown.review.items.length > 0
               ? " · " + shown.review.items.length + " 项"
               : ""}

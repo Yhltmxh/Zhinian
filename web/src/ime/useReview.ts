@@ -27,6 +27,7 @@ export interface ReviewScope {
   /** 本次选材和许可编号。 */ selection: Awaited<
     ReturnType<typeof previewNote>
   >;
+  /** 通过任务号接手时，首次查询已核对同批选择与候选。 */ initial?: Pending;
   /** 与选材共用失效通知。 */ access: ReturnType<typeof usePermissions>;
   /** 未配对时清空工作台。 */ expire: () => void;
   /** 只对照当前版本的选用项。 */ list: History | null;
@@ -54,18 +55,29 @@ function pickedFields(
 
 /** 轮询只复核原批次，不提交保存、阅读或审阅决定。原件失联仍按主库规则登记保护。 */
 export function useReview(
-  { token, selection, access, expire, list, visible, recheck }: ReviewScope,
+  {
+    token,
+    selection,
+    access,
+    expire,
+    list,
+    visible,
+    recheck,
+    initial,
+  }: ReviewScope,
   source: number,
 ) {
   const action = useAction(expire);
   const { status, watch } = access;
-  const [batch, setBatch] = useState<Pending | null>(null);
-  const [codes, setCodes] = useState<string[]>([]);
+  const [batch, setBatch] = useState<Pending | null>(initial ?? null);
+  const [codes, setCodes] = useState<string[]>(
+    () => initial?.review.items.map((v) => v.code) ?? [],
+  );
   const [error, setError] = useState("");
   const [uncertain, setUncertain] = useState(false);
   const result = useRef<HTMLHeadingElement>(null);
   // 只在本次操作展示结果时移动一次焦点。推迟到下一帧可能抢走用户刚聚焦的按钮。
-  const focusResult = useRef(false);
+  const focusResult = useRef(!!initial);
   useLayoutEffect(() => {
     if (focusResult.current && result.current) {
       focusResult.current = false;
@@ -108,9 +120,14 @@ export function useReview(
       query.against.read !== read;
     const local =
       stale && !review.saved && !review.interrupted && query.mode === "local";
+    // 从任务直接接手时没有选材面板代查原件，未保存的回答也要核对来源是否发生变化。
+    const offline = query.mode === "offline";
+    const current = batch.current(checked, query.selection.read);
+    // 任务或权限清单中断会使本批的核对失效。读权仍在时先对原件做一次即时复查。
+    const resume = offline && !current;
     if (
       !local &&
-      (!review.read || stale || !batch.current(checked, query.selection.read))
+      ((!review.read && !offline) || stale || (!offline && !current))
     )
       return;
     const q = { ...reviewInput(query), against: { version: revision, read } };
@@ -142,14 +159,21 @@ export function useReview(
           return;
         }
         if (local) setBatch({ query: q, review: next, current: valid });
-        else timer = window.setTimeout(verify, 2000);
+        else if (resume) {
+          // 原件、版本和审阅修订全部对上后再显示本页的未完成改码，轮询本身不提交改码。
+          setBatch((current) =>
+            current && current === batch
+              ? { ...current, current: valid }
+              : current,
+          );
+        } else timer = window.setTimeout(verify, 2000);
       } catch (err) {
         if (controller.signal.aborted) return;
         if (err instanceof SessionExpired) return expire();
         setUncertain(true);
       }
     }
-    timer = window.setTimeout(verify, local ? 0 : 2000);
+    timer = window.setTimeout(verify, local || resume ? 0 : 2000);
     return () => {
       controller.abort();
       window.clearTimeout(timer);
@@ -187,7 +211,7 @@ export function useReview(
     (!sources.verified ||
       uncertain ||
       stale ||
-      (shown.review.saved &&
+      ((shown.review.saved || shown.query.mode === "offline") &&
         !shown.current(status, shown.query.selection.read)));
   const changed =
     !!shown &&

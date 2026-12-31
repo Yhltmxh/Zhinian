@@ -1,9 +1,10 @@
-/** 只在本批预览下记录一次模拟决定。离页、关闭或超时均不自动批准或重发。 */
-import { useState } from "react";
+/** 演示批准与单次离线任务分别由用户确认。离页、关闭或超时均不自动批准或重发。 */
+import { useEffect, useState } from "react";
 import type { useAction } from "../action.ts";
 import { Rejected, request } from "../api.ts";
 import type { Materials } from "../ime/notes.ts";
 import { decision, receipt } from "../permissions.ts";
+import { modelJob } from "./jobs.ts";
 import type { preview } from "./options.ts";
 
 /** 每次打开预览独立确认，切换预览时父组件卸载此表单。 */
@@ -22,7 +23,7 @@ interface Props {
   /** 明确拒绝时撤下失效的选材。 */ reject: (err: unknown) => void;
 }
 
-/** 只回传模拟标志、原预览和原选材的依据，不能替换成后来刷新出的修订。 */
+/** 只回传用户确认的决定、原预览和原选材依据。刷新出的新修订不能替代原确认。 */
 export function Approval({
   token,
   action,
@@ -34,19 +35,79 @@ export function Approval({
   reject,
 }: Props) {
   const [agreed, setAgreed] = useState(false);
-  function approve() {
-    if (!agreed || view.approved) return;
-    if (cutoff * 1000 <= Date.now()) {
+  const [sendOnce, setSendOnce] = useState(false);
+  const [allowRetry, setAllowRetry] = useState(false);
+  const [ended, setEnded] = useState(false);
+  useEffect(() => {
+    if (!view.approved || !view.offline || !cutoff) return;
+    const timer = window.setTimeout(
+      () => setEnded(true),
+      Math.max(0, cutoff * 1000 - Date.now()),
+    );
+    return () => window.clearTimeout(timer);
+  }, [view.approved, view.offline, cutoff]);
+  function command() {
+    if (view.ticket.expires * 1000 <= Date.now()) {
       reject(new Rejected("预览已过期，请重新预览。"));
       return;
     }
-    const cmd = {
+    return {
       ...decision(view.head),
       selection,
       scope: view.scope,
       ticket: view.ticket,
       simulation: true,
     };
+  }
+  const ready =
+    !!view.existing ||
+    (!view.pending && sendOnce && (!view.retry || allowRetry));
+  function submit() {
+    if (!view.offline || !ready) return;
+    const cmd = command();
+    if (!cmd) return;
+    const { existing } = view;
+    // 复用也须带回原预览。已有结果失效时后台拒绝此次命令，不得转成一次新批准。
+    action.submit(
+      async (signal) => {
+        const reply = modelJob(
+          await request(
+            "/api/ime/model-jobs",
+            token,
+            {
+              ...cmd,
+              ...(existing
+                ? { dispatch: false, reuse: existing }
+                : { dispatch: true }),
+              ...(view.retry ? { retry: view.retry } : {}),
+            },
+            AbortSignal.any([signal, AbortSignal.timeout(8000)]),
+          ),
+          {
+            model: view.recipient.profile.name,
+            ...(existing ? { existing } : {}),
+          },
+        );
+        return reply;
+      },
+      (job) =>
+        decided(
+          (existing ? "已复用原任务" : "已确认离线任务") +
+            " #" +
+            job.id.slice(-8) +
+            "。请在「离线词条任务」核对进度。",
+        ),
+      (err) => {
+        if (err instanceof Rejected) reject(err);
+        else
+          decided("未收到有效任务回执，未自动重发。请先核对「离线词条任务」。");
+      },
+    );
+  }
+  function approve() {
+    if (!agreed || view.approved) return;
+    const cmd = command();
+    if (!cmd) return;
     action.submit(
       async (signal) =>
         receipt(
@@ -78,13 +139,74 @@ export function Approval({
   return (
     <>
       <p>
-        自预览起最多 15 分钟，至{" "}
-        {new Date(cutoff * 1000).toLocaleString("zh-CN", { hour12: false })}{" "}
+        本次预览{view.offline && "及新批准的离线派发"}自预览起最多 15 分钟，至{" "}
+        <time dateTime={new Date(view.ticket.expires * 1000).toISOString()}>
+          {new Date(view.ticket.expires * 1000).toLocaleString("zh-CN", {
+            hour12: false,
+          })}
+        </time>{" "}
         或后台退出时结束。模拟批准不能派发。
       </p>
-      {view.approved ? (
+      {view.offline && (
+        <div className="model-dispatch">
+          <h4>离线词条任务 · 固定回答</h4>
+          {view.existing ? (
+            <p>
+              本批已有回答 #{view.existing.slice(-8)}
+              。按当前许可复用，不再派发。
+            </p>
+          ) : view.pending ? (
+            <p>相关任务的送达情况尚未核清。已暂停新派发，请核对原任务。</p>
+          ) : (
+            <>
+              <p>
+                只在本机模拟一次传输并统计模拟
+                Token。关页后后台继续，保存词表和导出仍须单独确认。批准会停止尚未发布的词表导出。
+              </p>
+              {view.retry && (
+                <label className="ime-choice">
+                  <input
+                    type="checkbox"
+                    checked={allowRetry}
+                    disabled={action.pending}
+                    onChange={(e) => setAllowRetry(e.currentTarget.checked)}
+                  />
+                  此前处理失败或服务限流。我已核实可能重复调用，仍要另批一次
+                </label>
+              )}
+              <label className="ime-choice">
+                <input
+                  type="checkbox"
+                  checked={sendOnce}
+                  disabled={action.pending}
+                  onChange={(e) => setSendOnce(e.currentTarget.checked)}
+                />
+                我已核对本批范围，允许本机模拟派发一次
+              </label>
+            </>
+          )}
+          {(view.existing || !view.pending) && (
+            <button
+              type="button"
+              className="primary"
+              disabled={action.pending || !ready}
+              onClick={submit}
+            >
+              {view.existing ? "核对并复用原任务" : "批准并提交离线任务"}
+            </button>
+          )}
+        </div>
+      )}
+      {view.offline && <h4>仅演示批准 · 不创建任务</h4>}
+      {view.approved && (ended || !cutoff) ? (
+        <p>原模拟批准已结束，重新预览后可再次演示。</p>
+      ) : view.approved ? (
         <p>
-          本批已有模拟批准 #{view.approved.slice(-8)}。
+          本批已有模拟批准 #{view.approved.slice(-8)}。原批准截止于{" "}
+          <time dateTime={new Date(cutoff * 1000).toISOString()}>
+            {new Date(cutoff * 1000).toLocaleString("zh-CN", { hour12: false })}
+          </time>{" "}
+          或后台退出时。
           <a href="#settings">到设置撤销</a>
         </p>
       ) : (
@@ -110,7 +232,7 @@ export function Approval({
         {!view.approved && (
           <button
             type="button"
-            className="primary"
+            className={view.offline ? undefined : "primary"}
             disabled={action.pending || !agreed}
             onClick={approve}
           >

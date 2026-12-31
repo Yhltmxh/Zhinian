@@ -115,7 +115,10 @@ export function Grants({ token, status, action, refresh }: GrantsProps) {
                     {(g.action === "simulate" || g.action === "offline") &&
                       g.expires && (
                         <small>
-                          不能派发。请在词表重新预览以核对范围。后台退出或{" "}
+                          {g.action === "offline"
+                            ? "仅限本次离线任务。"
+                            : "不能派发。"}
+                          请在词表重新预览以核对范围。后台退出或{" "}
                           {new Date(g.expires * 1000).toLocaleString("zh-CN", {
                             hour12: false,
                           })}{" "}

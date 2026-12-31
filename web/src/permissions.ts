@@ -13,7 +13,7 @@ export interface Head {
 export interface Grant {
   /** 对应一次明确授权，撤销时按此编号定位。 */
   id: string;
-  /** 临时接收、永久保存、本机阅读、单次词表导出或本机模拟批准。 */
+  /** 临时接收、永久保存、本机阅读、单次词表导出、演示批准或独立离线派发。 */
   action: "collect" | "store" | "read" | "export" | "simulate" | "offline";
   /** 已识别的数据源。 */
   source:
@@ -30,7 +30,7 @@ export interface Grant {
   count: number;
   /** 保存和读取按词表版本授权，导出标记本次输出版本。 */
   imeVersion?: number;
-  /** 仅模拟批准设截止时刻，以 Unix 秒计。 */
+  /** 演示批准与离线派发设截止时刻，以 Unix 秒计。 */
   expires?: number;
   /** 当初确认的时刻。 */
   time: string;

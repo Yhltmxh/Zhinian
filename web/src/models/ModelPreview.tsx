@@ -54,9 +54,11 @@ function Request({
   const openButton = useRef<HTMLButtonElement>(null);
   const [ended, setEnded] = useState(false);
   // 新预览不能续期旧批准。同一修订下仍可能因到期、回拨撤下记录。
-  const cutoff = view?.approved
+  const previous = view?.approved
     ? (status.grants.find((g) => g.id === view.approved)?.expires ?? 0)
     : view?.ticket.expires;
+  // 演示记录到期时只撤下该记录，新离线预览仍按自己的票据结束。
+  const cutoff = view?.offline ? view.ticket.expires : previous;
   useEffect(() => {
     if (cutoff === undefined) return;
     const timer = window.setTimeout(
@@ -155,13 +157,13 @@ function Request({
               </li>
             ))}
           </ul>
-          <p>使用临时合成凭据。未连接服务，不记录 Token 用量。</p>
+          <p>使用临时合成凭据。预览不连接服务，不记录 Token 用量。</p>
           <Approval
             token={token}
             action={approval}
             selection={choice.selection}
             view={view}
-            cutoff={cutoff}
+            cutoff={previous ?? 0}
             decided={decided}
             reject={reject}
             close={() => {
