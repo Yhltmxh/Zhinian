@@ -155,8 +155,9 @@ export function useLookup(
   function capture(read: string) {
     const match = { job: "", session, read, generation: generation.current };
     const prior = saved.current;
+    // 首版未保存时仍可能已有单独获准阅读的待审候选。
     const ref = data
-      ? data.status === "ok"
+      ? data.status === "ok" || data.status === "absent"
         ? focus
         : ""
       : hintFocus(prior, match);

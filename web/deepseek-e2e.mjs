@@ -484,7 +484,7 @@ async function candidateFlow(c) {
   await submit.click();
   await page.getByText(/理解为把短码改成 pgdb/u).waitFor();
   await count(1);
-  step("回到原候选核对，不能切换到冲突的已保存词条");
+  step("回到原候选核对，不自动入表或切换目标");
   await button(page, "确认理解并在本机核对").click();
   await button(result, "保存待办并核对差异").waitFor();
   assert.match(await result.innerText(), /PostgreSQL.*pgdb/u);
@@ -498,9 +498,9 @@ async function candidateFlow(c) {
 async function wordsFlow(c, name) {
   const { page, step, count, posts, target } = c;
   await settings(c, true);
-  step("建立第一版，授权合成主库的两个字段");
+  step("授权合成主库的两个字段");
   await link(page, "词表").click();
-  await firstVersion(page);
+  if (name !== "unversioned") await firstVersion(page);
   await begin(page);
   await button(page, "预览模型请求").click();
   const view = region(page, "模型请求预览");
@@ -607,6 +607,11 @@ async function wordsFlow(c, name) {
       await list.getByText(/短码重复/u).waitFor();
       assert.match(await heading.innerText(), /2 项/u);
       assert.equal(await list.getByRole("article").count(), 2);
+    } else if (name === "unversioned") {
+      await list.getByText(/尚未保存第一版/u).waitFor();
+      await list.getByRole("article").nth(1).waitFor();
+      assert.equal(await list.getByRole("article").count(), 2);
+      assert.ok((await list.innerText()).includes("PostgreSQL"));
     } else if (name === "empty") {
       await list.getByText("本次没有建议。", { exact: true }).waitFor();
       assert.equal(await list.getByRole("article").count(), 0);
@@ -641,7 +646,10 @@ async function wordsFlow(c, name) {
     }
   }
   assert.equal(posts.filter((p) => p === submitWords).length, 1);
-  assert.equal(posts.filter((p) => p === "/api/ime/save").length, 1);
+  assert.equal(
+    posts.filter((p) => p === "/api/ime/save").length,
+    name === "unversioned" ? 0 : 1,
+  );
   assert.equal((await readdir(target)).length, 0);
   await count(1);
   if (name === "words") return saveVersion(c);
@@ -852,6 +860,7 @@ export async function checkDeepSeek(browser, part = "all") {
       "words",
       "edges",
       "visibility",
+      "unversioned",
       "other",
       "cross",
       "stop",
@@ -884,6 +893,13 @@ export async function checkDeepSeek(browser, part = "all") {
           wordsFlow(c, "visibility"),
         );
         await workbench(browser, launch, "candidate", candidateFlow);
+      });
+    if (part === "all" || part === "unversioned")
+      await withSample(exe, async (launch) => {
+        await workbench(browser, launch, "visibility", (c) =>
+          wordsFlow(c, "unversioned"),
+        );
+        await workbench(browser, launch, "first-candidate", candidateFlow);
       });
     if (part === "all" || part === "edges") {
       for (const name of ["empty", "decline"])

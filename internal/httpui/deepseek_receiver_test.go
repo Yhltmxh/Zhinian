@@ -51,7 +51,7 @@ func sampleResponse(name string) localAnswer {
 		return localAnswer{1, 101, 11, askSystem, []string{walk}, receivedWalk}
 	case "second":
 		return localAnswer{2, 123, 19, askSystem, []string{walk, receivedWalk, askB}, ride}
-	case "intent", "candidate":
+	case "intent", "candidate", "first-candidate":
 		return localAnswer{3, 143, 23, intentSystem, []string{codeRequest}, codeAnswer}
 	case "words", "decline", "visibility":
 		return localAnswer{4, 173, 47, wordsSystem, []string{noteSelection}, noteAnswer}

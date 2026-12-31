@@ -132,7 +132,7 @@ export async function withSample(executable, run) {
           target,
           root,
         });
-        if (fields || sample === "candidate")
+        if (fields || sample === "candidate" || sample === "first-candidate")
           assert.ok((await readFile(src, "utf8")) === note);
         return result;
       } finally {
