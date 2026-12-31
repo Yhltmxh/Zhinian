@@ -235,7 +235,25 @@ export function modelJobs(value: unknown) {
     return invalid();
   const jobs = value.jobs.map((v: unknown) => modelJob(v));
   const { usage, simulation, gap } = value;
+  return {
+    simulation,
+    gap,
+    jobs,
+    usage: verifyUsage(usage, jobs, simulation, gap, matches),
+    head: { identity: value.head.identity, revision: value.head.revision },
+  };
+}
+
+/** 由用途所属页面核对终态。汇总和尝试只从同一次查询重算。 */
+export function verifyUsage<T extends { id: string; model: string }>(
+  usage: unknown,
+  jobs: T[],
+  simulation: boolean,
+  gap: boolean,
+  consistent: (job: T, state: string | undefined) => boolean,
+) {
   if (
+    !record(usage) ||
     Object.keys(usage).length !== 4 ||
     usage.simulation !== simulation ||
     !Array.isArray(usage.tasks) ||
@@ -253,7 +271,7 @@ export function modelJobs(value: unknown) {
   if (
     byID.size !== jobs.length ||
     attempts.size !== tasks.length ||
-    (!gap && jobs.some((j) => !matches(j, attempts.get(j.id)))) ||
+    (!gap && jobs.some((j) => !consistent(j, attempts.get(j.id)))) ||
     new Set(tasks.map((t) => t.attempt)).size !== tasks.length ||
     tasks.some((t) => byID.get(t.job)?.model !== t.model) ||
     new Set(models.map((g) => g.model)).size !== models.length ||
@@ -270,13 +288,7 @@ export function modelJobs(value: unknown) {
     if (!rows.length) return invalid();
     checkTotals(rows, g.totals);
   }
-  return {
-    simulation,
-    gap,
-    jobs,
-    usage: { all, tasks, models },
-    head: { identity: value.head.identity, revision: value.head.revision },
-  };
+  return { all, tasks, models };
 }
 
 /** 只取任务的原件引用，字段文字另查获准的本批材料。 */

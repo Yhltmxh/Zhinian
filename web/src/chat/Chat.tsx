@@ -1,0 +1,271 @@
+/** 对话的保存、读取和本轮发送分别决定。页面只按会话编号定位，绝不从最近一条猜测。 */
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { request, invalid, feedback } from "../api.ts";
+import { decision, digest, receipt } from "../permissions.ts";
+import { useVisibleQuery } from "../useVisibleQuery.ts";
+import { useAction } from "../action.ts";
+import { sessions, conversation } from "./records.ts";
+import { Room } from "./Room.tsx";
+
+/** 切页只处理本页未提交的输入，已签收轮次留给后台。 */
+interface Props {
+  /** 当次配对。 */ token: string;
+  /** 会话结束后清空页面。 */ expire: () => void;
+  /** 仅上报是否有草稿。 */ onDirty: (dirty: boolean) => void;
+}
+const list = {
+  path: "/api/chat/sessions",
+  parse: sessions,
+  channel: "zhinian-permissions",
+  interval: 4000,
+  timeout: "核对会话超时，请刷新。",
+};
+
+function title(s: { id: string; created: string }) {
+  return (
+    new Date(s.created).toLocaleString("zh-CN", { hour12: false }) +
+    " · " +
+    s.id.slice(0, 8)
+  );
+}
+
+/** 合成实例内的会话入口。无读权会话始终与可打开的历史分列。 */
+export function Chat({ token, expire, onDirty }: Props) {
+  const [id, select] = useState("");
+  const action = useAction(expire);
+  const [message, warn] = useState("");
+  const recent = useRef(0);
+  function update(next: number) {
+    recent.current = Math.max(recent.current, next);
+  }
+  function failed(err: unknown) {
+    warn(feedback(err) + " 请核对最新会话列表。");
+    refresh();
+  }
+  const { data, error, refresh } = useVisibleQuery(token, expire, list);
+  const dirty = useRef(false);
+  const mark = useCallback(
+    (value: boolean) => {
+      dirty.current = value;
+      onDirty(value);
+    },
+    [onDirty],
+  );
+  useEffect(() => {
+    function closing(e: BeforeUnloadEvent) {
+      if (dirty.current) {
+        e.preventDefault();
+        e.returnValue = true;
+      }
+    }
+    window.addEventListener("beforeunload", closing);
+    return () => window.removeEventListener("beforeunload", closing);
+  }, []);
+  const rows = (data?.sessions ?? []).toSorted(
+    (a, b) => Date.parse(b.created) - Date.parse(a.created),
+  );
+  const active = rows.find((s) => s.id === id);
+  const source = useMemo(
+    () => ({
+      path: "/api/chat/turns",
+      lookup: { session: id },
+      parse: (v: unknown) => conversation(v, id),
+      channel: list.channel,
+      interval: (v: ReturnType<typeof conversation> | null) =>
+        v?.turns.some(
+          (t) => t.task.state === "queued" || t.task.state === "running",
+        )
+          ? 600
+          : 3000,
+      timeout: "核对本轮进度超时，请刷新。",
+    }),
+    [id],
+  );
+  const result = useVisibleQuery(token, expire, source, !!active?.read);
+  const view =
+    result.data?.session.read === active?.read &&
+    result.data?.session.store === active?.store
+      ? result.data
+      : null;
+  function changed() {
+    refresh();
+    if (typeof BroadcastChannel !== "undefined") {
+      const bus = new BroadcastChannel(list.channel);
+      bus.postMessage("refresh");
+      bus.close();
+    }
+  }
+  function choose(next: string) {
+    mark(false);
+    select(next);
+  }
+  function discard() {
+    return (
+      !dirty.current ||
+      window.confirm("切换将丢弃本页未提交的草稿，仍要继续吗？")
+    );
+  }
+  function create() {
+    if (!data || !discard()) return;
+    warn("");
+    const c = decision({
+      ...data.head,
+      revision: Math.max(recent.current, data.head.revision),
+    });
+    action.submit(
+      async (signal) => {
+        const key = await request("/api/chat/new", token, c, signal);
+        return digest(key) ? key : invalid();
+      },
+      (key) => {
+        choose(key);
+        changed();
+      },
+      failed,
+    );
+  }
+  function open(key: string) {
+    if (!data || !discard()) return;
+    warn("");
+    const c = {
+      ...decision({
+        ...data.head,
+        revision: Math.max(recent.current, data.head.revision),
+      }),
+      session: key,
+    };
+    action.submit(
+      async (signal) => {
+        const r = await receipt(
+          await request("/api/chat/read", token, c, signal),
+          c,
+        );
+        if (r.revoked) return invalid();
+      },
+      () => {
+        choose(key);
+        changed();
+      },
+      failed,
+    );
+  }
+  return (
+    <section className="chat-page">
+      <div className="section-title">
+        <h1>对话</h1>
+        <button className="quiet" onClick={refresh}>
+          刷新会话
+        </button>
+      </div>
+      {error && <p role="alert">{error}</p>}
+      {data && !data.simulation ? (
+        <section className="panel">
+          <h2>离线试用</h2>
+          <p>
+            请在独立临时目录用 <code>-ime-demo</code> 启动，再到
+            <a href="#settings">设置</a>保存离线示例。当前实例未启用模拟问答。
+          </p>
+        </section>
+      ) : (
+        <div className="chat-layout">
+          <aside className="panel chat-sessions">
+            <h2>本机会话</h2>
+            <p>
+              提交后在本机保存问题、所选轮次和模拟回答。仅用合成材料，可在设置中撤销许可。
+            </p>
+            <button
+              className="primary"
+              disabled={!data || action.pending}
+              onClick={create}
+            >
+              新建并允许本机保存
+            </button>
+            {message && <p role="alert">{message}</p>}
+            {action.pending && (
+              <button
+                onClick={() => {
+                  action.stopWaiting();
+                  warn("已停止等待，请核对最新许可和会话。");
+                  refresh();
+                }}
+              >
+                停止等待
+              </button>
+            )}
+            <h3>可读会话</h3>
+            {rows
+              .filter((s) => s.read)
+              .map((s) => (
+                <div key={s.id}>
+                  <button
+                    disabled={action.pending}
+                    aria-current={s.id === id ? "true" : undefined}
+                    onClick={() => {
+                      if (s.id !== id && discard()) choose(s.id);
+                    }}
+                  >
+                    打开会话 {title(s)}
+                  </button>
+                  <small>
+                    阅读许可 #{s.read.slice(-8)}{" "}
+                    {s.store ? "· 保存许可 #" + s.store.slice(-8) : "· 已停存"}
+                  </small>
+                </div>
+              ))}
+            {!rows.some((s) => s.read) && <small>还没有可读的会话。</small>}
+            {rows.some((s) => !s.read) && (
+              <>
+                <h3>待读取许可</h3>
+                <p>授权后可以查看这段会话的历史和后续轮次。</p>
+                {rows
+                  .filter((s) => !s.read)
+                  .map((s) => (
+                    <div key={s.id}>
+                      <small>
+                        {title(s)} · 保存许可 #{s.store.slice(-8)}
+                      </small>
+                      <button
+                        disabled={action.pending}
+                        onClick={() => open(s.id)}
+                      >
+                        允许读取并打开
+                      </button>
+                    </div>
+                  ))}
+              </>
+            )}
+          </aside>
+          <div className="chat-main">
+            <div className="row spread">
+              <span className="tag">离线模拟 · 不连接外部服务</span>
+              <a href="#settings">模型与许可设置</a>
+            </div>
+            {result.error && <p role="alert">{result.error}</p>}
+            {id ? (
+              <fieldset className="chat-field" disabled={action.pending}>
+                <Room
+                  key={id}
+                  update={update}
+                  token={token}
+                  expire={expire}
+                  view={view}
+                  mark={mark}
+                  refresh={changed}
+                />
+              </fieldset>
+            ) : (
+              <section className="panel chat-start">
+                <h2>试试连续追问</h2>
+                <p>
+                  先在设置中填入并保存离线示例。新建会话，允许在本机读取后，输入第一问。
+                </p>
+                <p>本次活动 A 是步行，B 是骑车。请只回复收到</p>
+                <p>收到回答后，勾选这轮问答，再问「刚才的 B 是什么？」</p>
+              </section>
+            )}
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}

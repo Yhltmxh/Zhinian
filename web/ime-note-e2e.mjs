@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { chromium } from "playwright";
+import { chatFlow } from "./chat-e2e.mjs";
 
 const noteText =
   "---\ntitle: 重庆银行接口联调\ntags:\n  - PostgreSQL\n  - 内部样本\n---\n# 正文标题\n\n这段正文和 #正文标记 不参与挑词。\n";
@@ -2200,8 +2201,15 @@ export async function checkModelFlow(browser, executable) {
   console.log("模型设置、词典覆盖、请求预览、模拟批准、撤销和回执恢复通过");
 }
 
+/** 使用相同的合成启动参数、隔离浏览器与外发拦截。 */
+export async function checkChat(browser, executable) {
+  await instance(browser, executable, chatFlow, true);
+  console.log("多轮离线问答、预览和切换会话通过");
+}
+
 /** 普通实例只提供本地挑词，模拟回答限独立启动的试用副本。 */
 export async function checkNotes(browser, executable) {
+  await checkChat(browser, executable);
   await checkModelFlow(browser, executable);
   for (const test of [
     heldEdit,

@@ -200,6 +200,26 @@ export async function request(
     // 正文只发字节，避免 multipart 表单一并传入文件名。
     init.body = body.file;
   } else if (body !== undefined) {
+    if (path === "/api/chat/preview" || path === "/api/chat/send") {
+      if (
+        !record(body) ||
+        !grantID(body.intake) ||
+        typeof body.session !== "string" ||
+        !/^[a-f0-9]{64}$/u.test(body.session)
+      )
+        return invalid();
+      headers["X-Zhinian-Upload"] = body.intake;
+      headers["X-Zhinian-Chat"] = body.session;
+      if (path === "/api/chat/send") {
+        if (
+          !record(body.ticket) ||
+          typeof body.ticket.seal !== "string" ||
+          !/^[a-f0-9]{64}$/u.test(body.ticket.seal)
+        )
+          return invalid();
+        headers["X-Zhinian-Preview"] = body.ticket.seal;
+      }
+    }
     headers["Content-Type"] = "application/json";
     init.method = "POST";
     init.body = JSON.stringify(body);
@@ -216,6 +236,18 @@ export async function request(
       throw new RequestError("刚刚申请过配对码，请等 5 秒再试。");
     if (res.status === 503 && path === "/api/ticket")
       throw new RequestError("无法显示新配对码，请检查知年启动窗口。");
+    if (path.startsWith("/api/chat/")) {
+      if (res.status === 413)
+        throw new Rejected("超出本轮容量。请缩短问题或减少勾选的上文。");
+      if (res.status === 400)
+        throw new Rejected("请核对本轮输入，并在设置里保存离线示例模型。");
+      if (res.status === 409 || res.status === 410)
+        throw new Rejected(
+          "会话、预览或设置已变化。请核对已有轮次后重新预览。",
+        );
+      if (res.status === 403)
+        throw new Rejected("许可已失效。请重新核对本机会话和本轮批准。");
+    }
     if (path === "/api/ime/candidates" && res.status === 400)
       throw new InvalidCandidate(
         "候选不符合规则，请核对拼音或短码和选词范围。",
