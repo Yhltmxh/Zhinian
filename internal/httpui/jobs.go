@@ -14,7 +14,10 @@ import (
 func (s *Server) command(w http.ResponseWriter, r *http.Request, dst any) bool {
 	limit := int64(4096)
 	switch dst.(type) {
-	case *app.IMEMaterials, *app.IMECandidateQuery:
+	case *app.IMESourceCheck:
+		// 本页临时票是整表输入的子集，允许的字节数不超过一次词表预览。
+		limit = app.MaxIMEBytes
+	case *app.IMEMaterials, *app.IMECandidateQuery, *app.IMEResultPermit, *app.IMEReview:
 		// 标题和至多 64 个标签各带字段与用途编号。
 		limit = 16 << 10
 	case *app.SampleQuery:
@@ -57,6 +60,12 @@ func (s *Server) command(w http.ResponseWriter, r *http.Request, dst any) bool {
 			}
 		}
 		required = []string{"selection", "mode", "against"}
+	case *app.IMEResultPermit:
+		required = []string{"selection", "mode", "id", "requestKey"}
+	case *app.IMEReview:
+		required = []string{"selection", "mode", "id", "read", "store", "item", "revision", "choice", "requestKey"}
+	case *app.IMESourceCheck:
+		required = []string{"versions", "tickets"}
 	case *app.IMEPrepare:
 		required = []string{"base"}
 	case *app.IMESave:
@@ -90,7 +99,7 @@ func (s *Server) command(w http.ResponseWriter, r *http.Request, dst any) bool {
 		}
 	}
 	switch dst.(type) {
-	case *app.IMEFieldPermit, *app.IMEPrepare, *app.IMESave, *app.IMERead, *app.IMEExportQuery, *app.IMEExportCommand, *app.BackupCommand, *app.ReviewBackupCommand, *app.Decision, *app.ImportCommand, *app.ReadCommand, *app.RevokeCommand, *app.UploadCommand, *app.DirectoryCommand, *app.CategoryCommand, *app.RestrictCommand, *app.RemoveRuleCommand, *app.SampleQuery:
+	case *app.IMEFieldPermit, *app.IMEResultPermit, *app.IMEPrepare, *app.IMESave, *app.IMERead, *app.IMEExportQuery, *app.IMEExportCommand, *app.BackupCommand, *app.ReviewBackupCommand, *app.Decision, *app.ImportCommand, *app.ReadCommand, *app.RevokeCommand, *app.UploadCommand, *app.DirectoryCommand, *app.CategoryCommand, *app.RestrictCommand, *app.RemoveRuleCommand, *app.SampleQuery:
 		// 修订 0 也必须明确提交，不能把漏传当成同意首次授权。
 		if fields["expectedRevision"] == nil || fields["expectedIdentity"] == nil {
 			fail(w, 400, "invalid")

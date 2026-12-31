@@ -58,6 +58,35 @@ func (s *Server) ime(w http.ResponseWriter, r *http.Request) {
 		}
 		v, err := s.App.IMECandidates(ctx, q)
 		s.sendReading(w, r, v, err)
+	case "/api/ime/save-result":
+		var c app.IMEResultPermit
+		if !s.command(w, r, &c) {
+			return
+		}
+		receipt, err := s.App.SaveIMEResult(ctx, c)
+		businessReply(w, 200, receipt, err)
+	case "/api/ime/read-result":
+		var c app.IMEResultPermit
+		if !s.command(w, r, &c) {
+			return
+		}
+		receipt, err := s.App.AllowIMEResult(ctx, c)
+		businessReply(w, 200, receipt, err)
+	case "/api/ime/review":
+		var c app.IMEReview
+		if !s.command(w, r, &c) {
+			return
+		}
+		receipt, err := s.App.ReviewIME(ctx, c)
+		businessReply(w, 200, receipt, err)
+	case "/api/ime/check-sources":
+		var q app.IMESourceCheck
+		if !s.command(w, r, &q) {
+			return
+		}
+		// 只回本次核实的修订，不交付版本内容、建议或任何凭据。
+		head, err := s.App.CheckIMESources(ctx, q)
+		businessReply(w, 200, head, err)
 	case "/api/ime/materials":
 		var q app.IMEMaterials
 		if !s.command(w, r, &q) {
