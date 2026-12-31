@@ -5,6 +5,7 @@ import {
   extendedExport,
 } from "./export-fixture.mjs";
 import { checkIME } from "./ime-e2e.mjs";
+import { checkDeepSeek } from "./deepseek-e2e.mjs";
 import { chromium } from "playwright";
 import { checkMessageFocus } from "./message-focus-e2e.mjs";
 import { checkBackupReview } from "./backup-review-e2e.mjs";
@@ -1822,6 +1823,8 @@ try {
   // 避免先等待整套词表流程导致首次登录时票据已到期。
   stage = "隔离词表工作台";
   await checkIME(browser, executable);
+  stage = "本机 HTTPS 工作台与 Go 接手";
+  await checkDeepSeek(browser);
 } catch (error) {
   console.error("浏览器验证失败", stage, error.name);
   process.exitCode = 1;

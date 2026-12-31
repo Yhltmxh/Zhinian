@@ -1,0 +1,837 @@
+/** 以工作台实际点击签收。只在隔离目录观察合成内容，诊断限于阶段、行号和计数。 */
+import assert from "node:assert/strict";
+import { readFile, readdir } from "node:fs/promises";
+import { join } from "node:path";
+import { chromium } from "playwright";
+import { withSample, withTestProgram } from "./deepseek-trial.mjs";
+import { firstVersion, begin, signAndRead } from "./ime-note-e2e.mjs";
+
+const role = (page, type, name) => page.getByRole(type, { name, exact: true });
+const button = (p, s) => role(p, "button", s);
+const link = (p, s) => role(p, "link", s);
+const label = (p, s) => p.getByLabel(s, { exact: true });
+const region = (p, s) => role(p, "region", s);
+const preview = (p) => button(p, "允许接收并预览");
+const ask = (p) => label(p, "本轮输入");
+const answer = (p, text) =>
+  region(p, "当前会话").getByText(text, { exact: true });
+const walk = "本次活动 A 是步行，B 是骑车。请只回复收到";
+const askB = "刚才的 B 是什么？";
+const ride = "B 是骑车，A 是步行。";
+const goQuestion = "合成路线里，甲是轮船，乙是缆车。";
+const goReply = "已记下这两种交通方式。";
+const goNext = "乙是怎么走的？";
+const goLast = "乙乘缆车。";
+const prohibited =
+  /ZHINIAN-OFFLINE-|Bearer |NEVER_KEEP_TRACE|reasoning_content|Authorization|合成正文标记/iu;
+const sensitive =
+  /知年评估|重庆|PostgreSQL|内部样本|znpg|pgdb|骑车|轮船|缆车|合成全局|合成词典/u;
+
+// 同源以外全部拦截。短码只在当前配对使用，断言失败不打印响应和原文。
+async function workbench(browser, launch, sample, run, n = 1) {
+  return launch(sample, async (driver) => {
+    let phase = "配对",
+      bad = false;
+    const step = (name) => {
+      phase = name;
+    };
+    const context = await browser.newContext({
+      locale: "zh-CN",
+      serviceWorkers: "block",
+    });
+    const posts = [],
+      errors = [],
+      inspections = [],
+      inspected = new WeakSet();
+    function inspect(raw) {
+      if (prohibited.test(raw) || sensitive.test(raw) || raw.includes(root))
+        bad = true;
+    }
+    const { base, pin, counts, root } = driver;
+    const count = async (expected) =>
+      assert.deepEqual(await counts(), [expected, expected, expected]);
+    try {
+      await context.route("**/*", (route) => {
+        const r = route.request();
+        const u = new URL(r.url());
+        if (u.origin !== base) {
+          bad = true;
+          return route.abort();
+        }
+        return route.continue();
+      });
+      // 页面为模拟回执丢失单独拦截请求时，仍应从浏览器实际发出的请求计数。
+      context.on("request", (r) => {
+        const u = new URL(r.url());
+        if (r.method() === "POST") {
+          posts.push(u.pathname);
+          const raw = r.postData() ?? "";
+          if (prohibited.test(raw)) bad = true;
+          if (
+            u.pathname === "/api/chat/send" &&
+            /知年评估|znpg|focus|合成编号|内部样本|PostgreSQL/u.test(raw)
+          )
+            bad = true;
+          if (u.pathname === "/api/ime/model-jobs" && sensitive.test(raw))
+            bad = true;
+        }
+      });
+      await context.addInitScript(() => {
+        const send = BroadcastChannel.prototype.postMessage;
+        BroadcastChannel.prototype.postMessage = function (message) {
+          if (message !== "refresh") window.badSignal = true;
+          return send.call(this, message);
+        };
+      });
+      context.on("response", (response) => {
+        const path = new URL(response.url()).pathname;
+        if (!path.startsWith("/api/")) return;
+        if (!response.ok()) errors.push(response.status());
+        if (inspected.has(response.request())) return;
+        if (
+          response.ok() &&
+          !/^\/api\/(messages|settings\/credentials|chat\/jobs|ime\/model-jobs|jobs)$/u.test(
+            path,
+          )
+        )
+          return;
+        inspections.push(
+          response.text().then(inspect, () => {
+            if (
+              !response.request().failure() &&
+              !response.frame().page().isClosed()
+            )
+              bad = true;
+          }),
+        );
+      });
+      let next = 0,
+        renewed = "";
+      async function pair(again = false) {
+        const page = await context.newPage();
+        page.setDefaultTimeout(10000);
+        page.on("pageerror", () => {
+          bad = true;
+        });
+        page.on("console", (m) => {
+          if (
+            prohibited.test(m.text()) ||
+            sensitive.test(m.text()) ||
+            m.text().includes(root)
+          )
+            bad = true;
+        });
+        await page.goto(base);
+        if (again) {
+          await page.waitForTimeout(Math.max(0, next - Date.now()));
+          await button(page, "获取新配对码").click();
+          await page.getByText(/新配对码已显示/u).waitFor();
+          next = Date.now() + 5100;
+        }
+        const code = await pin((value) => {
+          renewed = value;
+        });
+        if (again) assert.ok(renewed === code);
+        await label(page, "配对码").fill(code);
+        await button(page, "进入工作台").click();
+        await link(page, "对话").waitFor();
+        return page;
+      }
+      const result = await run({
+        ...driver,
+        step,
+        count,
+        pair,
+        page: await pair(),
+        posts,
+        // 延迟旧提交时直接检查实际拒绝回包。再原样交付页面，避免第二次读取同一请求流。
+        async deliver(route) {
+          const res = await route.fetch({ maxRedirects: 0, timeout: 5000 });
+          inspect(await res.text());
+          inspected.add(route.request());
+          await route.fulfill({ response: res });
+          return res.status();
+        },
+      });
+      step("Go 重查本机结果、用量与独立发布");
+      await driver.verify();
+      await count(n);
+      step("日志、跨页广播、浏览器存储和两代暂存");
+      for (const p of context.pages()) {
+        assert.ok(
+          await p.evaluate(
+            async () =>
+              !window.badSignal &&
+              !localStorage.length &&
+              !sessionStorage.length &&
+              !(await indexedDB.databases()).length &&
+              !(await caches.keys()).length,
+          ),
+        );
+        assert.ok(!prohibited.test(await p.locator("body").innerText()));
+      }
+      step("核对接口响应");
+      const finished = Promise.withResolvers();
+      const limit = setTimeout(
+        () => finished.reject(new Error("响应读取未结束")),
+        5000,
+      );
+      try {
+        await Promise.race([Promise.all(inspections), finished.promise]);
+      } finally {
+        clearTimeout(limit);
+      }
+      assert.ok(!bad);
+      step("静态文件");
+      await verifyFiles(root);
+      return result;
+    } catch (e) {
+      const line = /deepseek-e2e\.mjs:(\d+):/u.exec(e.stack ?? "")?.[1];
+      console.error(
+        "本机联测失败",
+        sample,
+        phase,
+        e.name,
+        line ?? "",
+        errors.slice(-3),
+      );
+      throw new Error("本机工作台检查未通过");
+    } finally {
+      await context.close();
+    }
+  });
+}
+
+async function verifyFiles(root) {
+  const path = join(root, "data", "private");
+  for (const file of await readdir(path, {
+    recursive: true,
+    withFileTypes: true,
+  })) {
+    if (!file.isFile()) continue;
+    const bytes = await readFile(join(file.parentPath, file.name));
+    const raw = bytes.toString("utf8");
+    assert.ok(!prohibited.test(raw));
+    if (
+      /[/\\](attempts|backups|messages|model-jobs|chat-jobs)[/\\]?/u.test(
+        file.parentPath,
+      )
+    ) {
+      // 两类签收必须固定接收方。只在配置的别名字段承认本次合成账号，其他位置仍逐字检查。
+      const check = /[/\\](model-jobs|chat-jobs)[/\\]/u.test(file.parentPath)
+        ? raw.replaceAll(/"account":"合成(?:全局|词典)"/gu, "")
+        : raw;
+      assert.ok(!sensitive.test(check));
+      assert.ok(!raw.includes('"response":'));
+    }
+  }
+}
+
+async function settings(
+  { page, step, count },
+  dictionary = false,
+  existing = false,
+) {
+  step("配置普通和词典选项，零请求");
+  await link(page, "设置").click();
+  const s = region(page, "模型 API 设置");
+  await s.getByText(/离线验证 · 本机 HTTPS/u).waitFor();
+  if (!existing) {
+    await button(s, "编辑模型设置").click();
+    const global = role(s, "group", "全局默认");
+    await global.getByLabel("账号标识").fill("合成全局");
+    assert.equal(
+      await global.getByLabel("模型标识").inputValue(),
+      "deepseek-flash",
+    );
+    if (dictionary) {
+      await label(s, "词典使用专用设置").check();
+      const group = role(s, "group", "词典专用");
+      await group.getByLabel("账号标识").fill("合成词典");
+      await group.getByLabel("模型标识").selectOption("deepseek-v4-pro");
+    }
+    await button(s, "保存模型设置").click();
+    await s.getByText(/已保存模型设置/u).waitFor();
+  }
+  const keys = region(page, "本机合成凭据");
+  const slot = region(keys, dictionary ? "词典专用" : "全局默认");
+  await slot.getByText("未配置", { exact: true }).waitFor();
+  await button(slot, "仅本次运行").click();
+  await slot.locator(".tag").filter({ hasText: "仅本次运行" }).waitFor();
+  assert.equal(await button(keys, "在本机保存").count(), 0);
+  await count(0);
+}
+
+async function session(page, reopen = false) {
+  await link(page, "对话").click();
+  if (reopen) await page.getByRole("button", { name: /^打开会话 /u }).click();
+  else {
+    await button(page, "新建并允许本机保存").click();
+    await button(page, "允许读取并打开").click();
+  }
+  await ask(page).waitFor();
+  await page
+    .getByText("离线验证 · 本机 HTTPS 接收端", { exact: true })
+    .waitFor();
+}
+
+async function decision(p, stage) {
+  const send = label(p, "允许将预览内容发送到本机接收端一次");
+  const keep = label(p, "允许在本机暂存" + stage);
+  const submit = button(
+    p,
+    stage === "本批词条建议" ? "批准并提交离线任务" : "批准并发送到本机",
+  );
+  await submit.waitFor();
+  assert.ok(
+    !(await send.isChecked()) &&
+      !(await keep.isChecked()) &&
+      (await submit.isDisabled()),
+  );
+  await keep.check();
+  assert.ok(await submit.isDisabled());
+  await keep.uncheck();
+  await send.check();
+  assert.ok(await submit.isDisabled());
+  await keep.check();
+  assert.ok(await submit.isEnabled());
+  return submit;
+}
+
+async function chatSubmit(c, text, selected = [], intent = false) {
+  const { page, count, step } = c;
+  step("本轮完整预览及两项单独批准");
+  await ask(page).fill(text);
+  if (intent) await button(page, "请模型理解本句").click();
+  if (selected.length) await label(page, "选第 1 轮作上文").check();
+  await preview(page).click();
+  const review = region(page, "本轮发送预览");
+  await review.waitFor();
+  const items = await review.locator("li p").allTextContents();
+  assert.equal(items.length, selected.length + 2);
+  assert.ok(items.slice(1).every((m, i) => m === [...selected, text][i]));
+  assert.ok(!/知年评估|znpg|重庆|PostgreSQL/u.test(await review.innerText()));
+  assert.ok(
+    (await review.innerText()).includes(
+      intent ? "deepseek-v4-pro" : "deepseek-flash",
+    ),
+  );
+  await count(0);
+  const submit = await decision(page, intent ? "本句意图建议" : "本轮回答");
+  await count(0);
+  return submit;
+}
+
+async function talk(c, two = false) {
+  const { page, step, count } = c;
+  if (two) {
+    step("重启后不依赖凭据读取原答");
+    await session(page, true);
+    await answer(page, "收到").waitFor();
+    await count(0);
+  }
+  await settings(c, false, two);
+  await session(page, two);
+  if (two) await answer(page, "收到").waitFor();
+  if (!two) {
+    step("窄窗修改输入后撤下两项勾选");
+    await page.setViewportSize({ width: 375, height: 820 });
+    await chatSubmit(c, walk + "。");
+    assert.ok(
+      await page.evaluate(() => document.body.scrollWidth <= innerWidth),
+    );
+    await ask(page).fill(walk);
+    assert.equal(await button(page, "批准并发送到本机").count(), 0);
+  }
+  const submit = await chatSubmit(
+    c,
+    two ? askB : walk,
+    two ? [walk, "收到"] : [],
+  );
+  step(two ? "第二问只带所选完整一轮" : "首问实收");
+  await submit.click();
+  await answer(page, two ? ride : "收到").waitFor();
+  await count(1);
+  const last = region(page, "当前会话").getByRole("article").last();
+  await last.locator("summary").click();
+  await last
+    .getByText(
+      two ? /输入 123 Token.*输出 19 Token/u : /输入 101 Token.*输出 11 Token/u,
+    )
+    .waitFor();
+  assert.ok((await last.innerText()).includes(two ? "142 Token" : "112 Token"));
+  assert.equal(c.posts.filter((p) => p === "/api/chat/send").length, 1);
+}
+
+async function intentFlow(c, other = false) {
+  const { page, step, count, posts, pair, target } = c;
+  await settings(c, true);
+  step("先在词表建立第一版");
+  await link(page, "词表").click();
+  await firstVersion(page);
+  await session(page);
+  step("本机唯一引用");
+  const result = region(page, "词典查询结果");
+  await ask(page).fill("查短码 znpg");
+  await button(page, "允许接收并在本机核对").click();
+  await result.getByText("知年评估", { exact: true }).waitFor();
+  assert.equal(await result.getByRole("article").count(), 1);
+  assert.equal(
+    await button(result, "已指向此条").getAttribute("aria-pressed"),
+    "true",
+  );
+  await count(0);
+  const submit = await chatSubmit(
+    c,
+    other
+      ? "刚那条的简码我想换一个，就用 pgdb 吧"
+      : "麻烦把刚查到的那条短码换成 pgdb",
+    [],
+    true,
+  );
+  step("只按本句理解，确认前无本机操作");
+  await submit.click();
+  await page.getByText(/理解为把短码改成 pgdb/u).waitFor();
+  assert.equal(await label(page, "选第 1 轮作上文").count(), 0);
+  await count(1);
+  assert.equal(posts.filter((p) => p === "/api/chat/dictionary").length, 1);
+  assert.ok(!posts.includes("/api/chat/change"));
+  step("不重选或补查，按原引用重新核对");
+  await button(page, "确认理解并在本机核对").click();
+  await button(result, "保存待办并核对差异").waitFor();
+  assert.ok(/知年评估.*pgdb/u.test(await result.innerText()));
+  assert.equal(posts.filter((p) => p === "/api/chat/dictionary").length, 2);
+  await button(result, "保存待办并核对差异").click();
+  const work = region(page, "词典修改待办");
+  await work
+    .getByText(/原行.*知年评估.*znpg/u)
+    .first()
+    .waitFor();
+  await work
+    .getByText(/拟改为.*知年评估.*pgdb/u)
+    .first()
+    .waitFor();
+  assert.equal(posts.filter((p) => p === "/api/ime/save").length, 1);
+  step("确认保存前核对唯一区别");
+  await button(work, "核对整表并准备保存").click();
+  await button(work, "确认保存新版").waitFor();
+  const next = await pair(true);
+  await link(next, "词表").click();
+  await button(next, "打开第 1 版").waitFor();
+  assert.equal(await button(next, "打开第 2 版").count(), 0);
+  if (other) {
+    await page.route(
+      c.base + "/api/ime/save",
+      async (route) => {
+        const response = await route.fetch({ maxRedirects: 0 });
+        assert.ok(response.ok());
+        await route.abort();
+      },
+      { times: 1 },
+    );
+  }
+  await button(work, "确认保存新版").click();
+  await work
+    .getByText(/已保存第 2 版/u)
+    .first()
+    .waitFor();
+  step("另准读取，两页同版，没有导出");
+  await button(work, "允许读取第 2 版并复查").click();
+  await result
+    .getByText(/知年评估.*pgdb/u)
+    .first()
+    .waitFor();
+  await button(next, "打开第 2 版").click();
+  await button(next, "快捷短语").click();
+  assert.equal(await label(next, "第 1 行短码").inputValue(), "pgdb");
+  assert.equal(await label(next, "第 1 行短语").inputValue(), "知年评估");
+  assert.equal(posts.filter((p) => p === "/api/chat/send").length, 1);
+  assert.equal(posts.filter((p) => p === "/api/ime/save").length, 2);
+  assert.ok(!posts.includes("/api/ime/exports"));
+  assert.equal((await readdir(target)).length, 0);
+}
+
+const corrected = "chong qing yin hang";
+const submitWords = "/api/ime/model-jobs";
+
+// 分开验证暂存、正式保存和读取。未批准阅读前，页面连候选数量也不应知道。
+async function wordsFlow(c, name) {
+  const { page, step, count, posts, target } = c;
+  await settings(c, true);
+  step("建立第一版，授权合成主库的两个字段");
+  await link(page, "词表").click();
+  await firstVersion(page);
+  await begin(page);
+  await button(page, "预览模型请求").click();
+  const view = region(page, "模型请求预览");
+  await view.waitFor();
+  const fields = await view.locator("li bdi").allTextContents();
+  assert.ok(
+    fields.length === 2 &&
+      fields[0] === "重庆银行接口联调" &&
+      fields[1] === "PostgreSQL",
+  );
+  assert.ok(
+    !/知年评估|znpg|内部样本|合成编号|合成正文标记/u.test(
+      await view.innerText(),
+    ),
+  );
+  assert.ok((await view.innerText()).includes("deepseek-v4-pro"));
+  assert.equal(await button(view, "模拟批准本批").count(), 0);
+  const send = await decision(view, "本批词条建议");
+  await count(0);
+  step("单次签收，另行接手不读取建议");
+  const received = page.waitForResponse(
+    (r) => r.url().endsWith(submitWords) && r.request().method() === "POST",
+  );
+  await send.press("Enter");
+  assert.equal((await received).status(), 202);
+  const jobs = region(page, "离线词条任务");
+  await button(jobs, "接手审阅").waitFor();
+  const summary = await jobs.innerText();
+  assert.ok(summary.includes(name === "empty" ? "167 Token" : "220 Token"));
+  assert.ok(!sensitive.test(summary));
+  await count(1);
+  await button(jobs, "接手审阅").click();
+  const list = region(jobs, "待审词条");
+  const decline = button(list, "不保存，清除本批暂存");
+  const save = button(list, "允许保存本批结果");
+  await save.waitFor();
+  await decline.waitFor();
+  const hidden = async () => {
+    assert.ok(
+      !/重庆|PostgreSQL|znpg|zhong|没有建议|\d+ 项/u.test(
+        await list.innerText(),
+      ),
+    );
+    assert.equal(await list.getByRole("article").count(), 0);
+  };
+  await hidden();
+  assert.ok((await list.innerText()).includes("原回答只暂存至"));
+  if (name === "decline") {
+    step("拒存后清理两代，只保留用量");
+    await decline.click();
+    await jobs.getByText(/本批未保存，已清除暂存回答/u).waitFor();
+    assert.equal(await list.count(), 0);
+    assert.equal(await button(jobs, "接手审阅").count(), 0);
+    assert.ok(!posts.includes("/api/ime/save-result"));
+  } else {
+    step("先保存，再另准阅读");
+    await save.press("Enter");
+    await button(list, "允许读取本批结果").waitFor();
+    await hidden();
+    assert.equal(await decline.count(), 0);
+    assert.ok(!(await list.innerText()).includes("原回答只暂存至"));
+    await button(list, "允许读取本批结果").click();
+    assert.equal(posts.filter((p) => p === "/api/ime/save-result").length, 1);
+    if (name === "empty") {
+      await list.getByText("本次没有建议。", { exact: true }).waitFor();
+      assert.equal(await list.getByRole("article").count(), 0);
+    } else {
+      step("核实各自出处和原建议，多音字纠音与解决重码");
+      await list.getByText(/短码重复/u).waitFor();
+      const origin = await list.innerText();
+      assert.ok(
+        /多音字/u.test(origin) &&
+          origin.includes("重庆银行接口联调") &&
+          origin.includes("PostgreSQL"),
+      );
+      const pinyin = label(list, "候选 1 拼音"),
+        code = label(list, "候选 2 短码");
+      assert.ok(
+        (await pinyin.inputValue()) === "zhong qing yin xing" &&
+          (await code.inputValue()) === "znpg",
+      );
+      const first = button(list, "加入候选 1 到草稿"),
+        second = button(list, "加入候选 2 到草稿");
+      assert.ok(await second.isDisabled());
+      await pinyin.fill(corrected);
+      await code.fill("pgsql");
+      assert.ok((await first.isDisabled()) && (await second.isDisabled()));
+      await button(list, "重新核对").click();
+      await list.getByText("未发现冲突", { exact: true }).nth(1).waitFor();
+      // 每次加入草稿都会立即复查出处。等复查重新启用按钮后，再用键盘加入下一项。
+      await first.and(list.locator(":enabled")).press("Enter");
+      await button(list, "撤回候选 1").waitFor();
+      await second.and(list.locator(":enabled")).press("Enter");
+      await button(list, "撤回候选 2").waitFor();
+    }
+  }
+  assert.equal(posts.filter((p) => p === submitWords).length, 1);
+  assert.equal(posts.filter((p) => p === "/api/ime/save").length, 1);
+  assert.equal((await readdir(target)).length, 0);
+  await count(1);
+  if (name === "words") return saveVersion(c);
+}
+
+async function manual(c) {
+  const { page, step } = c;
+  step("独立手填同一版本作对照");
+  await link(page, "词表").click();
+  await firstVersion(page);
+  await label(page, "词语").fill("重庆银行");
+  await label(page, "拼音").fill(corrected);
+  await label(page, "拼音").press("Enter");
+  await button(page, "快捷短语").click();
+  await label(page, "短语").fill("PostgreSQL");
+  await label(page, "短码").fill("pgsql");
+  await label(page, "短码").press("Enter");
+  return saveVersion(c);
+}
+
+async function saveVersion({ page, posts, step, target }) {
+  step("只采用两行，核对后另准保存第二版");
+  await button(page, "允许临时接收并预览").click();
+  await page
+    .locator(".ime-output .ime-diff")
+    .getByText(/新增 2.*修改 0.*移除 0.*未变 1/u)
+    .waitFor();
+  assert.equal(posts.filter((p) => p === "/api/ime/save").length, 1);
+  await button(page, "允许保存为第 2 版").click();
+  await page.getByText(/已保存第 2 版/u).waitFor();
+  assert.equal(posts.filter((p) => p === "/api/ime/save").length, 2);
+  assert.equal((await readdir(target)).length, 0);
+  await button(page, "允许读取并打开第 2 版").click();
+  await button(page, "打开第 2 版").waitFor();
+  step("单独确认发布，输出目录只有第二版的两张表");
+  const result = await signAndRead(page, target, 2);
+  assert.equal(posts.filter((p) => p === "/api/ime/exports").length, 1);
+  assert.ok(
+    result.files[0]
+      .toString()
+      .endsWith("...\n重庆银行\tchong qing yin hang\t100\n"),
+  );
+  assert.ok(result.files[1].toString().includes("\nPostgreSQL\tpgsql\t1\n"));
+  assert.ok(result.files[1].toString().includes("\n知年评估\tznpg\t1\n"));
+  return result.files;
+}
+
+async function compareWords(browser, exe) {
+  const suggested = await withSample(exe, (launch) =>
+    workbench(browser, launch, "words", (c) => wordsFlow(c, "words")),
+  );
+  const baseline = await withSample(exe, (launch) =>
+    workbench(browser, launch, "manual", manual, 0),
+  );
+  assert.ok(
+    suggested.length === 2 &&
+      suggested.every((file, i) => file.equals(baseline[i])),
+  );
+  console.log(
+    "笔记建议通过，接管与实收各 1 次，220 Token。各发布 1 批，两表与手填逐字节相同",
+    ...suggested.map((f) => f.length),
+  );
+}
+
+const sendPath = "/api/chat/send";
+async function onWire(c) {
+  const end = Date.now() + 9000;
+  while (Date.now() < end) {
+    const n = await c.counts();
+    if (n[2] === 1) return c.count(1);
+    assert.ok(n.every((v) => v <= 1));
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  throw new Error("未能核实服务实收");
+}
+
+// 接收端持有回答。等浏览器确实关页或查回停止后才放开，避免用响应速度猜测中断位置。
+async function interrupt(c, how) {
+  const { page, step, pair, count, posts } = c;
+  await settings(c);
+  await session(page);
+  const submit = await chatSubmit(c, goQuestion);
+  if (how === "lost") {
+    step("丢失签收回执，只按原任务查回");
+    await page.route(
+      c.base + sendPath,
+      async (route) => {
+        const result = await route.fetch({ maxRedirects: 0 });
+        assert.equal(result.status(), 202);
+        await route.abort();
+      },
+      { times: 1 },
+    );
+    await submit.click();
+    await page.getByText(/已查回本轮签收，未再次发送/u).waitFor();
+    await answer(page, goReply).waitFor();
+  } else {
+    step("工作台实收签收回执，服务暂不回包");
+    const reply = page.waitForResponse(c.base + sendPath);
+    await submit.click();
+    assert.equal((await reply).status(), 202);
+    if (how === "close") {
+      await page.close();
+      step("关页后后台独立完成，重配对再读原答");
+      await onWire(c);
+      c.release();
+      const next = await pair(true);
+      await session(next, true);
+      await answer(next, goReply).waitFor();
+    } else {
+      step("已送达后停止，只记录一次用量不明");
+      await onWire(c);
+      const turns = region(page, "当前会话");
+      await button(turns, "停止").click();
+      await turns.getByText("送达不明，已阻止重发", { exact: true }).waitFor();
+      c.release();
+      assert.equal(await answer(page, goReply).count(), 0);
+      assert.equal(posts.filter((p) => p === "/api/chat/cancel").length, 1);
+    }
+  }
+  assert.equal(posts.filter((p) => p === sendPath).length, 1);
+  await count(1);
+}
+
+// 让第一页的旧提交真正到达后端。两页均独立确认，只有当前修订可以签收。
+async function simultaneous(c) {
+  const { page, step, pair, posts } = c;
+  await settings(c);
+  await session(page);
+  const submit = await chatSubmit(c, goQuestion);
+  const held = Promise.withResolvers();
+  await page.route(c.base + sendPath, (r) => held.resolve(r), { times: 1 });
+  step("第一页提交停在请求送出前");
+  const timeout = setTimeout(
+    () => held.reject(new Error("没有发出请求")),
+    9000,
+  );
+  let route;
+  try {
+    await Promise.all([submit.click(), held.promise]);
+    route = await held.promise;
+  } finally {
+    clearTimeout(timeout);
+  }
+  try {
+    step("第二页重新配对");
+    const other = await pair(true);
+    step("第二页读取会话");
+    await session(other, true);
+    const fresh = await chatSubmit({ ...c, page: other }, goQuestion);
+    step("另一页的当前修订先被签收");
+    const [accepted] = await Promise.all([
+      other.waitForResponse(c.base + sendPath),
+      fresh.click(),
+    ]);
+    assert.equal(accepted.status(), 202);
+    await answer(other, goReply).waitFor();
+  } catch (e) {
+    await route.abort();
+    throw e;
+  }
+  step("旧修订迟到被拒，仍可读原答");
+  assert.ok([403, 409].includes(await c.deliver(route)));
+  await answer(page, goReply).waitFor();
+  assert.equal(posts.filter((p) => p === sendPath).length, 2);
+}
+
+async function openGo(c, n) {
+  c.step("按原会话从工作台核对 Go 入口的回答");
+  await session(c.page, true);
+  await answer(c.page, goReply).waitFor();
+  if (n === 2) await answer(c.page, goLast).waitFor();
+  assert.equal(
+    await region(c.page, "当前会话").getByRole("article").count(),
+    n,
+  );
+  assert.ok(!c.posts.includes(sendPath));
+}
+
+async function cross(browser, exe) {
+  await withSample(exe, async (launch) => {
+    await workbench(browser, launch, "close", (c) => interrupt(c, "close"));
+    await workbench(browser, launch, "finish-go", (c) => openGo(c, 2));
+  });
+  await withSample(exe, async (launch) => {
+    await workbench(browser, launch, "start-go", (c) => openGo(c, 1));
+    await workbench(browser, launch, "continue", async (c) => {
+      await settings(c, false, true);
+      await openGo(c, 1);
+      const submit = await chatSubmit(c, goNext, [goQuestion, goReply]);
+      c.step("Go 签收的首轮由工作台续问");
+      await submit.click();
+      await answer(c.page, goLast).waitFor();
+      assert.equal(c.posts.filter((p) => p === sendPath).length, 1);
+    });
+    await workbench(browser, launch, "check-go", (c) => openGo(c, 2), 0);
+  });
+  console.log("双向接手通过，各两轮，重开均未新增请求");
+}
+
+/** 四次正常请求各自核对，反例与换入口另计。 */
+export async function checkDeepSeek(browser, part = "all") {
+  assert.ok(
+    [
+      "all",
+      "talk",
+      "intent",
+      "words",
+      "edges",
+      "other",
+      "cross",
+      "stop",
+      "race",
+    ].includes(part),
+  );
+  await withTestProgram(async (exe) => {
+    if (part === "all" || part === "talk")
+      await withSample(exe, async (launch) => {
+        await workbench(browser, launch, "first", (c) => talk(c));
+        await workbench(browser, launch, "second", (c) => talk(c, true));
+        console.log("本机问答通过，接管与实收各 2 次，两轮分别 112、142 Token");
+      });
+    if (part === "all" || part === "intent") {
+      await withSample(exe, (launch) =>
+        workbench(browser, launch, "intent", (c) => intentFlow(c)),
+      );
+      console.log(
+        "本机意图通过，接管与实收各 1 次，166 Token。两页同为第二版，零导出",
+      );
+    }
+    if (part === "all" || part === "words") await compareWords(browser, exe);
+    if (part === "all")
+      console.log(
+        "四次正常样本合计输入 540、输出 100、共 640 Token，以下复验单独计数",
+      );
+    if (part === "all" || part === "edges") {
+      for (const name of ["empty", "decline"])
+        await withSample(exe, (launch) =>
+          workbench(browser, launch, name, (c) => wordsFlow(c, name)),
+        );
+    }
+    if (part === "all" || part === "other")
+      await withSample(exe, (launch) =>
+        workbench(browser, launch, "other", (c) => intentFlow(c, true)),
+      );
+    if (part === "all" || part === "cross") await cross(browser, exe);
+    if (part === "all" || part === "stop")
+      for (const name of ["lost", "cancel"])
+        await withSample(exe, (launch) =>
+          workbench(browser, launch, name, (c) => interrupt(c, name)),
+        );
+    if (part === "all" || part === "race")
+      await withSample(exe, (launch) =>
+        workbench(browser, launch, "lost", simultaneous),
+      );
+    if (part === "all")
+      console.log(
+        "空列表、拒存、另一说法、双向接手、丢回执、停止与双页旧修订通过",
+      );
+  });
+}
+if (import.meta.main) {
+  const browser = await chromium.launch();
+  try {
+    await checkDeepSeek(browser, process.argv[2]);
+  } catch (e) {
+    console.error(
+      "联测中止",
+      e.name,
+      /deepseek-(?:trial|e2e)\.mjs:(\d+)/u.exec(e.stack ?? "")?.[1] ?? "",
+    );
+    process.exitCode = 1;
+  } finally {
+    await browser.close();
+  }
+}

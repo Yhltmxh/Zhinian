@@ -214,7 +214,8 @@ async function instance(
   }
 }
 
-async function begin(page) {
+/** 从合成主库只选样本标题和标签，不提交正文。 */
+export async function begin(page) {
   await button(page, "从笔记整理").press("Enter");
   await button(page, "允许读取主库并列出笔记").click();
   await page.getByLabel("选择主库笔记").selectOption({ label: "合成编号.md" });
@@ -358,7 +359,8 @@ const reviewList = (page) =>
   page.getByRole("region", { name: "待审词条", exact: true });
 const phonetics = "chong qing yin hang";
 
-async function firstVersion(page, open = true) {
+/** 手填合成基准版，按需要另行申请读取。 */
+export async function firstVersion(page, open = true) {
   await button(page, "快捷短语").click();
   await labeled(page, "短语").fill("知年评估");
   await labeled(page, "短码").fill("znpg");
@@ -529,7 +531,8 @@ async function trialFiles(root, job) {
   );
 }
 
-async function signAndRead(page, target, n, last = "") {
+/** 对照独立目录的发布次数，返回获准导出的两张表。 */
+export async function signAndRead(page, target, n, last = "") {
   await labeled(page, "历史版本").selectOption(String(n));
   await button(page, (last ? "回退导出第 " : "导出第 ") + n + " 版").click();
   await labeled(page, "部署基准").selectOption(last || "first");
