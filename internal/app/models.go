@@ -53,8 +53,8 @@ func (a *App) SetModelSettings(ctx context.Context, c ModelChange) (model.Settin
 		return model.Settings{}, ErrDenied
 	}
 	v, err := model.Save(ctx, a.data, c)
-	if f := a.inFlight; err == nil && f.cancel != nil && f.recipient.Mode != "" && v.Revision != f.recipient.Revision {
-		f.cancel()
+	if f := a.inFlight; err == nil && f.stopTransport != nil && v.Revision != f.recipient.Revision {
+		f.stopTransport()
 	}
 	return v, modelError(err)
 }

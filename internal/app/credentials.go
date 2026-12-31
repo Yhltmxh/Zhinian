@@ -136,8 +136,8 @@ func (a *App) ChangeModelKey(ctx context.Context, c KeyChange) (ModelAccess, err
 	}
 	_, err = model.SetKey(ctx, a.data, c, input)
 	// 本机保护或落盘失败时旧槽也可能已停用。仅中断涉及此槽的在途等待。
-	if f := a.inFlight; f.cancel != nil && f.recipient.Mode != "" && f.recipient.Override == (c.Slot == "dictionary") && f.recipient.KeyVersion == c.Expected {
-		f.cancel()
+	if f := a.inFlight; f.stopTransport != nil && f.recipient.Override == (c.Slot == "dictionary") && f.recipient.KeyVersion == c.Expected {
+		f.stopTransport()
 	}
 	if err != nil {
 		return ModelAccess{}, modelError(err)

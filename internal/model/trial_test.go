@@ -410,10 +410,10 @@ func TestDeepSeekUnknownRequestNumber(t *testing.T) {
 	}
 }
 
-// 在传输已经交付完整响应、登记回执尚未取锁时撤权。三种用途都须按仍有的本机权利结算。
+// 在传输已经交付完整响应、登记回执尚未取锁时撤权或更换设置、凭据。三种用途都须按仍有的本机权利结算。
 func TestDeepSeekCompleteBeforeTransportStop(t *testing.T) {
 	for i, step := range []string{"ask", "intent", "words"} {
-		for _, drop := range []string{"dispatch", "stage", "task"} {
+		for _, drop := range []string{"dispatch", "stage", "task", "settings", "memory", "remove"} {
 			t.Run(step+"/"+drop, func(t *testing.T) {
 				d := open(t, t.TempDir())
 				tr := testTrial(t, nil)
@@ -429,6 +429,27 @@ func TestDeepSeekCompleteBeforeTransportStop(t *testing.T) {
 						return
 					}
 					arrived = true
+					if drop == "settings" {
+						c := Change{RequestKey: strings.Repeat("d", 32), ExpectedRevision: 1, Profiles: Profiles{Global: deepProfile()}}
+						c.Profiles.Global.OutputTokens++
+						if _, e := Save(task, d, c); e != nil {
+							t.Fatal(e)
+						}
+						stop()
+						return
+					}
+					if drop == "memory" || drop == "remove" {
+						c := KeyChange{Revision: 1, Slot: "global", Expected: q.Recipient.KeyVersion, Action: drop}
+						var input local.KeyInput
+						if drop == "memory" {
+							input = local.TrialKey()
+						}
+						if _, e := SetKey(task, d, c, input); e != nil {
+							t.Fatal(e)
+						}
+						stop()
+						return
+					}
 					if drop == "task" {
 						cancelTask()
 						return
@@ -458,9 +479,9 @@ func TestDeepSeekCompleteBeforeTransportStop(t *testing.T) {
 				if e != nil || a.usage().counts() != (reading{120, 30, 150}) {
 					t.Fatal("中止后丢失可信用量", e)
 				}
-				if drop == "dispatch" {
+				if drop != "task" && drop != "stage" {
 					if !out.Staged || !out.Matches("只交付此答") || a.Response != "只交付此答" {
-						t.Fatal("仅撤派发却抹掉了已收完整回答")
+						t.Fatal("仅停止传输却抹掉了已收完整回答")
 					}
 					if err := ClearResponse(d, q.Job, q.Approval, out); err != nil {
 						t.Fatal(err)

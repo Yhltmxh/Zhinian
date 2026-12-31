@@ -12,7 +12,7 @@ import (
 // 用于撤销在途等待。接管后的取消不代表服务没有收到，仍按原尝试保留用量。
 type modelFlight struct {
 	approval string
-	// recipient 用于在设置或凭据失效后尽力取消对应尝试。
+	// recipient 用于在设置或凭据失效后只中断对应传输。
 	recipient model.Recipient
 	// chatRead 与 chatStore 在单轮问答有效期间用于响应会话撤权。
 	chatRead, chatStore string

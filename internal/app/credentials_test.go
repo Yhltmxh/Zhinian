@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -376,4 +377,62 @@ func TestOldChatCompletedUsageAfterRestart(t *testing.T) {
 		t.Fatal("历史模型名展示不一致")
 	}
 	ensureOmitted(t, []any{v, panel}, "SK-测试组", "sk-sample")
+}
+
+// 网络已经交付的响应仍由原任务按本机许可核对。变更设置和凭据只应停止相应传输。
+func TestIsolatedKeyStopsOnlyTransport(t *testing.T) {
+	for _, slot := range []string{"global", "dictionary"} {
+		for _, change := range []string{"memory", "remove", "settings", "other"} {
+			t.Run(slot+"/"+change, func(t *testing.T) {
+				ctx := t.Context()
+				s := &trialReplies{}
+				a, tr := testIsolated(t, t.TempDir(), s, true)
+				defer closeApp(t, a)
+				r, err := a.resolveModel(slot == "dictionary", false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				work, stop := context.WithCancel(ctx)
+				defer stop()
+				a.mu.Lock()
+				wait := a.startFlight(work, modelFlight{recipient: r, cancel: stop})
+				a.mu.Unlock()
+				if change == "settings" {
+					c := deepChange()
+					c.RequestKey, c.ExpectedRevision = strings.Repeat("b", 32), r.Revision
+					c.Profiles.Global.OutputTokens++
+					_, err = a.SetModelSettings(ctx, c)
+				} else {
+					c := KeyChange{Slot: slot, Revision: r.Revision, Expected: r.KeyVersion, Action: change}
+					if change == "other" {
+						v, e := a.ModelAccess(ctx)
+						if e != nil {
+							t.Fatal(e)
+						}
+						c.Action = "memory"
+						if slot == "dictionary" {
+							c.Slot, c.Expected = "global", v.Keys.Global.Version
+						} else {
+							c.Slot, c.Expected = "dictionary", v.Keys.Dictionary.Version
+						}
+					}
+					_, err = a.ChangeModelKey(ctx, c)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if (wait.Err() == nil) != (change == "other") {
+					t.Fatal("未按接收方停止旧传输")
+				}
+				if work.Err() != nil {
+					t.Fatal("改设置或换钥中断了本机回执交接")
+				}
+				stop()
+				if wait.Err() == nil {
+					t.Fatal("停止整个任务后传输仍在")
+				}
+				s.check(t, tr, 0)
+			})
+		}
+	}
 }
