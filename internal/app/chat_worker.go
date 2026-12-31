@@ -125,7 +125,7 @@ func (a *App) restoreChat(ctx context.Context, r chatRecord) (model.Request, cha
 	if err != nil {
 		return model.Request{}, chat.Turn{}, err
 	}
-	q := ChatQuery{Session: s.ID, Revision: r.Seq - 1, Input: t.Input}
+	q := ChatQuery{Intake: r.Intake, Session: s.ID, Revision: r.Seq - 1, Input: t.Input}
 	req, err := a.chatRequest(ctx, q, s, jobs[:r.Seq-1], r.Recipient)
 	if err != nil {
 		return model.Request{}, chat.Turn{}, err

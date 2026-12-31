@@ -194,6 +194,9 @@ func (p *Policy) status(d decisions) Status {
 			}
 		}
 		count := len(c.Records)
+		if c.Action == Collect {
+			count = 0
+		}
 		if c.Action == Read {
 			if c.Source == "ime" {
 				result.imeLatestRead = max(result.imeLatestRead, c.IMEVersion)

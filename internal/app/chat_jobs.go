@@ -17,6 +17,8 @@ import (
 
 // ChatQuery 只接受会话身份、修订和用户原句，角色与历史正文均从本机重建。
 type ChatQuery struct {
+	// Intake 是只给本会话一次本机预览的临时接收号。
+	Intake string `json:"intake"`
 	// Session 在当前实例的读取和保存许可均须有效。
 	Session string `json:"session"`
 	// Revision 等于已签收的轮数，拒绝旧页另起分支。
@@ -68,6 +70,8 @@ type chatRecord struct {
 	Job ModelJob `json:"job"`
 	// Session 绑定所属本机会话。
 	Session string `json:"session"`
+	// Intake 只保留原接收号供重建核对，不能据此再接收一句。
+	Intake string `json:"intake"`
 	// Seq 是会话内从一开始的连续序号。
 	Seq uint64 `json:"seq"`
 	// Step 标识此次用途，不能更换。
@@ -104,7 +108,7 @@ func (r chatRecord) valid() bool {
 			return false
 		}
 	}
-	for _, g := range []string{r.Read, r.Store, r.Job.Approval} {
+	for _, g := range []string{r.Read, r.Store, r.Job.Approval, r.Intake} {
 		if !grantName.MatchString(g) {
 			return false
 		}
@@ -213,12 +217,24 @@ func (a *App) chatRequest(ctx context.Context, q ChatQuery, s ChatSession, prior
 func (a *App) PreviewChat(ctx context.Context, q ChatQuery) (ChatPreview, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if err := a.canChat(); err != nil {
+		return ChatPreview{}, err
+	}
+	release, err := a.policy.Acquire(ctx, policy.Access{Grant: q.Intake, Source: "chat", Collection: "offline", Action: policy.Collect, Record: q.Session})
+	if err != nil {
+		return ChatPreview{}, permissionError(err)
+	}
+	release()
 	v, _, _, err := a.previewChat(ctx, q, nil)
 	return v, err
 }
 
 func (a *App) previewChat(ctx context.Context, q ChatQuery, ticket *policy.PreviewSeal) (v ChatPreview, req model.Request, plan policy.ModelPlan, err error) {
 	if err = a.canChat(); err != nil {
+		return
+	}
+	if _, e := a.policy.Selection(q.Intake); e != nil {
+		err = permissionError(e)
 		return
 	}
 	s, e := a.policy.Status()
@@ -322,11 +338,12 @@ func (a *App) SubmitChat(ctx context.Context, c ChatSubmission) (ModelJob, error
 	rec := chatRecord{
 		Job:     ModelJob{ID: id, Approval: grant.ID, Model: v.Recipient.Profile.Name, Created: time.Now().UTC()},
 		Session: c.Session, Read: req.Dialogue.Read, Store: req.Dialogue.Store, Recipient: v.Recipient, Step: plan.Step(), Seq: c.Revision + 1,
-		Schema: 1, Evidence: plan.Evidence()[0], Command: cmd, Input: chatDigest(c.Input), Scope: v.Scope, Result: result}
+		Schema: 1, Intake: c.Intake, Evidence: plan.Evidence()[0], Command: cmd, Input: chatDigest(c.Input), Scope: v.Scope, Result: result}
 	saved, err := a.saveChatJob(rec, "queued")
 	if err != nil {
 		return ModelJob{}, err
 	}
+	a.policy.EndSelection(c.Intake)
 	a.notifyWorker()
 	return saved.Job, nil
 }

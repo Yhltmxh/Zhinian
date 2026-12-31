@@ -237,3 +237,25 @@ func chatError(err error) error {
 
 // ErrChatLength 表示需要缩短本轮或减少上文。不能自动截断。
 var ErrChatLength = errors.New("请缩短问题或减少上文")
+
+// AllowChatInput 在当前进程内允许本机临时接收本会话的一条原句。
+// 预览领取一次，到期、重启或撤销后不能再提交。不会记录原句或派发。
+func (a *App) AllowChatInput(ctx context.Context, c ChatRead) (policy.Receipt, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if err := a.canChat(); err != nil {
+		return policy.Receipt{}, err
+	}
+	s, err := a.policy.Status()
+	if err != nil {
+		return policy.Receipt{}, permissionError(err)
+	}
+	session := chatSession(s, c.Session)
+	if session.Read == "" || session.Store == "" {
+		return policy.Receipt{}, ErrDenied
+	}
+	cmd := c.command(policy.Collect)
+	cmd.Source, cmd.Collection, cmd.Records = "chat", "offline", []string{c.Session}
+	r, _, err := a.policy.Decide(ctx, cmd)
+	return r, permissionError(err)
+}

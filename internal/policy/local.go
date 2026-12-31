@@ -219,7 +219,7 @@ func (c LocalCommand) valid() bool {
 	}
 	// 会话在两库外按模式隔离。存储与阅读分开决定，均不能给发送授权。
 	if c.Source == "chat" {
-		return (c.Action == Store || c.Action == Read) && c.Collection == "offline" && c.Grant == "" && c.Intake == "" && len(c.Records) == 1 && versionPattern.MatchString(c.Records[0])
+		return (c.Action == Collect || c.Action == Store || c.Action == Read) && c.Collection == "offline" && c.Grant == "" && c.Intake == "" && len(c.Records) == 1 && versionPattern.MatchString(c.Records[0])
 	}
 	// 词表不加入归档 KnownSource。保存限定到一次已消费的接收，读取另核对应版本。
 	if c.Source == "ime" {
@@ -656,7 +656,8 @@ func (p *Policy) authorize(ctx context.Context, want Access) error {
 				continue
 			}
 			window := p.collect[id]
-			if want.Record != "" || window.used || !p.now().Before(window.until) || d.revoked(id) {
+			// 会话的临时接收只覆盖指定会话的一句输入，不借用文件上传许可。
+			if (want.Source == "chat" && !slices.Equal(c.Records, []string{want.Record})) || (want.Source != "chat" && want.Record != "") || window.used || !p.now().Before(window.until) || d.revoked(id) {
 				return ErrDenied
 			}
 			window.used = true

@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -68,9 +69,20 @@ func TestChatRequiresExplicitAccessAndIsolatedMode(t *testing.T) {
 	}
 }
 
+func chatIntake(t *testing.T, a *App, id string) string {
+	t.Helper()
+	c := decide(t, a, "e")
+	c.RequestKey = fmt.Sprintf("a%031x", c.ExpectedRevision)
+	receipt, err := a.AllowChatInput(t.Context(), ChatRead{Decision: c, Session: id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return receipt.ID
+}
+
 func chatSend(t *testing.T, a *App, id, key, text string, n uint64, selected ...string) ChatSubmission {
 	t.Helper()
-	q := ChatQuery{Session: id, Revision: n, Input: chat.Input{Question: text, History: selected}}
+	q := ChatQuery{Intake: chatIntake(t, a, id), Session: id, Revision: n, Input: chat.Input{Question: text, History: selected}}
 	v, err := a.PreviewChat(t.Context(), q)
 	if err != nil || v.Recipient.Profile.Name != "demo-v1" || len(v.Messages) != 2+2*len(selected) || a.ConfirmDelivery(t.Context(), v) != nil {
 		t.Fatal("问答预览须使用全局模型和选定的完整轮次", err)
@@ -152,11 +164,11 @@ func TestChatNoForeignHistoryAndRevokedDelivery(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, id := range []string{one.ID, strings.Repeat("c", 64)} {
-		if _, err = a.PreviewChat(ctx, ChatQuery{Session: next, Input: chat.Input{Question: "换入上文", History: []string{id}}}); err == nil {
+		if _, err = a.PreviewChat(ctx, ChatQuery{Intake: chatIntake(t, a, next), Session: next, Input: chat.Input{Question: "换入上文", History: []string{id}}}); err == nil {
 			t.Error("不能跨会话或伪造历史")
 		}
 	}
-	v, err := a.PreviewChat(ctx, ChatQuery{Session: next, Input: chat.Input{Question: "只看本句"}})
+	v, err := a.PreviewChat(ctx, ChatQuery{Intake: chatIntake(t, a, next), Session: next, Input: chat.Input{Question: "只看本句"}})
 	if err != nil || len(v.Messages) != 2 {
 		t.Fatal("独立会话", err)
 	}
@@ -227,7 +239,7 @@ func TestChatStopsAndKeepsUnknownAcrossRestart(t *testing.T) {
 				if calls != 1 || v.Turns[0].Task.State != "unknown" {
 					t.Fatal("送达不明不能重发")
 				}
-				again, err := a.PreviewChat(ctx, ChatQuery{Session: id, Revision: 1, Input: c.Input})
+				again, err := a.PreviewChat(ctx, ChatQuery{Intake: chatIntake(t, a, id), Session: id, Revision: 1, Input: c.Input})
 				if err != nil || !again.Pending {
 					t.Fatal("换轮次不能绕过未决尝试", err)
 				}
@@ -291,7 +303,7 @@ func TestChatRecoveryUsesOnlyOriginalAttempt(t *testing.T) {
 				t.Fatal(err)
 			}
 			if cut == "missing" {
-				again, err := b.PreviewChat(ctx, ChatQuery{Session: id, Revision: 1, Input: cmd.Input})
+				again, err := b.PreviewChat(ctx, ChatQuery{Intake: chatIntake(t, b, id), Session: id, Revision: 1, Input: cmd.Input})
 				if err == nil && !again.Pending {
 					t.Fatal("已领取却缺尝试时不得再次派发相同问题")
 				}
@@ -350,5 +362,15 @@ func TestChatResumeRunningBeforeEarlierQueuedSession(t *testing.T) {
 	other, _ := b.readChatJob(queued.ID)
 	if old.Job.State != "paused" || other.Job.State != "not_sent" {
 		t.Fatal("不得重发或继续占用执行循环")
+	}
+}
+
+func TestChatPreviewNeedsTemporaryIntake(t *testing.T) {
+	a := chatDemo(t, t.TempDir())
+	id := setupChat(t, a)
+	ctx := t.Context()
+	q := ChatQuery{Session: id, Input: chat.Input{Question: "本机预览"}}
+	if _, err := a.PreviewChat(ctx, q); !errors.Is(err, ErrDenied) {
+		t.Fatal("会话保存和读取不能代替临时接收", err)
 	}
 }

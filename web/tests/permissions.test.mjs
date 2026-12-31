@@ -239,3 +239,24 @@ test("仅展示有界的词典模拟批准，不允许其他许可套用其限�
     assert.throws(() => read({ ...g, ...bad }));
   assert.throws(() => read({ ...grant, expires: g.expires }));
 });
+
+test("本机会话和问答派发的决定独立展示，不能借用笔记批准", () => {
+  const session = { ...grant, source: "chat", collection: "offline" };
+  const send = {
+    ...grant,
+    source: "chat-model",
+    collection: "chat.ask",
+    action: "offline",
+    expires: Math.floor(Date.parse(grant.time) / 1000) + 600,
+  };
+  for (const g of [session, { ...session, action: "read" }, send]) {
+    const v = permissions({ head, grants: [g] });
+    assert.match(sourceLabel(v.grants[0]), /会话|问答/u);
+  }
+  for (const g of [
+    { ...send, action: "simulate" },
+    { ...send, collection: "dictionary" },
+    { ...session, action: "offline" },
+  ])
+    assert.throws(() => permissions({ head, grants: [g] }));
+});
