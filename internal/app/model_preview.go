@@ -17,6 +17,10 @@ type ModelPreview struct {
 	Head policy.Head `json:"head"`
 	// Scope 由原件、模板与接收方共同确定，不能代替许可。
 	Scope string `json:"scope"`
+	// Ticket 是本机短时核对凭据，不能用于调用服务。
+	Ticket policy.PreviewSeal `json:"ticket"`
+	// Approved 只返回仍与当前清单完全一致的模拟决定号，否则为空。
+	Approved string `json:"approved"`
 	// Simulation 必须为真，表示没有传输或用量产生。
 	Simulation bool `json:"simulation"`
 	// Recipient 只含本批适用的接收方和模型选项。
@@ -28,15 +32,21 @@ type ModelPreview struct {
 	// 只在本机重读和重新判权，不能把选择号带到模型输入。
 	selection IMEMaterials
 	// 调用者换入最新修订或自行重算范围不能延长旧响应的有效期。
-	head  policy.Head
-	scope string
+	head   policy.Head
+	scope  string
+	ticket policy.PreviewSeal
 }
 
 // PreviewModel 根据用户亲选的引用重新读原件，不接受自填正文或模型参数。
 // 原件只读，固定失败会按 PinWordSource 登记失联，需重新选择。
 func (a *App) PreviewModel(ctx context.Context, q IMEMaterials) (ModelPreview, error) {
 	var out ModelPreview
-	err := a.withModelPlan(ctx, q, func(v ModelPreview, _ policy.WordPlan) error {
+	err := a.withModelPlan(ctx, q, func(v ModelPreview, plan policy.WordPlan) error {
+		ticket, approved, err := a.policy.PreviewWords(ctx, v.Head, plan, nil)
+		if err != nil {
+			return permissionError(err)
+		}
+		v.Ticket, v.ticket, v.Approved = ticket, ticket, approved
 		out = v
 		return nil
 	})
@@ -45,13 +55,18 @@ func (a *App) PreviewModel(ctx context.Context, q IMEMaterials) (ModelPreview, e
 
 // 编码期间配置或整份笔记都可能变化。重建时同样登记失联，复核全部字段后才移交给已配对页面。
 func (a *App) deliverModel(ctx context.Context, v ModelPreview) error {
-	if v.Head != v.head || v.Scope != v.scope {
+	if v.Head != v.head || v.Scope != v.scope || v.Ticket != v.ticket {
 		return ErrDenied
 	}
-	return a.withModelPlan(ctx, v.selection, func(current ModelPreview, _ policy.WordPlan) error {
+	return a.withModelPlan(ctx, v.selection, func(current ModelPreview, plan policy.WordPlan) error {
 		if current.Head != v.Head {
 			return ErrDenied
 		}
+		ticket, approved, err := a.policy.PreviewWords(ctx, current.Head, plan, &v.ticket)
+		if err != nil {
+			return permissionError(err)
+		}
+		current.Ticket, current.ticket, current.Approved = ticket, ticket, approved
 		if !reflect.DeepEqual(current, v) {
 			return ErrConflict
 		}
