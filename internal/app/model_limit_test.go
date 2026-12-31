@@ -2,10 +2,11 @@ package app
 
 import (
 	"context"
-	"github.com/Yhltmxh/Zhinian/internal/model"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/Yhltmxh/Zhinian/internal/model"
 )
 
 func TestOfflineLimitPausesSameService(t *testing.T) {
@@ -79,11 +80,15 @@ func TestOfflineLimitPausesSameService(t *testing.T) {
 	}
 	a.transfer = model.Fixed(exampleAnswer)
 	renewed := submitted(t, a, retry)
+	parallel := submitted(t, a, offlineDecision(t, a, choices["第三.md"]))
 	if err = a.runModels(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if v, err := a.ModelCandidates(ctx, ModelReview{Job: renewed.ID, Against: f.base}); err != nil || len(v.Items) != 2 {
 		t.Fatal("甲恢复后不能另批", err)
+	}
+	if v, err := a.ModelCandidates(ctx, ModelReview{Job: parallel.ID, Against: f.base}); err != nil || len(v.Items) != 2 {
+		t.Error("另一个已经核对相同限流的任务不应再次暂停", err)
 	}
 	if c := offlineDecision(t, a, choices["第三.md"]); c.Retry != "" {
 		t.Fatal("恢复后无关材料仍被旧限流阻断")

@@ -27,6 +27,8 @@ type Previous struct {
 	// Retry 非空时须提示可能重复调用，并将核对过的这组失败证据交给用户另批。
 	Retry string
 	limit string
+	// 同组限流刚由另一项解除时，已批准过该组限制的并发请求仍可继续。
+	resolvedRetry string
 }
 
 // freeze 已验证接收方是 HTTPS 端点。不同模型、账号别名或路径不能绕过同主机的服务暂停。
@@ -113,6 +115,8 @@ func scan(ctx context.Context, d *local.Data, c intent) (attempt, Previous, erro
 		if !resumed[key] {
 			prev.limit = key
 			failures.WriteString(key)
+		} else {
+			prev.resolvedRetry = hashBytes([]byte(failures.String() + key))
 		}
 	}
 	if failures.Len() > 0 {

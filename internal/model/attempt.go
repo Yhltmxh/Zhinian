@@ -224,7 +224,7 @@ func prepare(ctx context.Context, d *local.Data, c intent, grant permission) (at
 	if previous.Pending {
 		return attempt{}, false, ErrPending
 	}
-	if previous.Retry != grant.retry {
+	if previous.Retry != grant.retry && (previous.resolvedRetry == "" || previous.resolvedRetry != grant.retry) {
 		return attempt{}, false, ErrConflict
 	}
 	a, err := writeAttempt(d, attempt{Schema: 1, ID: attemptID(c.Job), Simulation: true, Started: time.Now().UTC(), Intent: c, Resumed: previous.limit, State: prepared})
