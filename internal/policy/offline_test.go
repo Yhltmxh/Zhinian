@@ -42,6 +42,10 @@ func TestOfflineApprovalBindsJobAndOriginal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if !permit.Current() {
+		release()
+		t.Fatal("交接前复核失败")
+	}
 	release()
 	if permit.Job != OfflineJob(c.ExpectedIdentity, c.RequestKey) || permit.Step != "dictionary.suggest" || permit.Scope != plan.Digest() || permit.Recipient != variant || permit.Approval != r.ID {
 		t.Fatal("许可与原决定不符")
@@ -90,7 +94,16 @@ func TestOfflineExpiryAndFieldRevocation(t *testing.T) {
 			t.Fatal(err)
 		}
 		if expire {
+			permit, release, err := p.AcquireOffline(ctx, r.ID, plan)
+			if err != nil {
+				t.Fatal(err)
+			}
 			p.now = func() time.Time { return time.Unix(ticket.Expires, 0) }
+			valid := permit.Current()
+			release()
+			if valid {
+				t.Fatal("交接时刻已到期")
+			}
 		} else {
 			approve(t, p, LocalCommand{Action: Revoke, Grant: plan.note.parts[0].read.Grant, ExpectedRevision: 3, RequestKey: strings.Repeat("4", 32)})
 		}

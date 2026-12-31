@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
+	"time"
 
 	"github.com/Yhltmxh/Zhinian/internal/local"
 )
@@ -22,6 +23,10 @@ const (
 	sending  = "sending"
 	unknown  = "unknown"
 	notSent  = "not_sent"
+	received = "received"
+	limited  = "limited"
+	rejected = "rejected"
+	invalid  = "invalid"
 )
 
 var (
@@ -102,6 +107,10 @@ type attempt struct {
 	Intent intent `json:"intent"`
 	// State 记录送达事实，不能据用量反推。
 	State string `json:"state"`
+	// Started 记录首次登记时间，查询时不随重启或补报改变。
+	Started time.Time `json:"started"`
+	// Answer 只允许完整离线回答的摘要。对应字节由随程序交付的固定样本保留。
+	Answer string `json:"answer,omitzero"`
 	// Tokens 只留三个读数，缺失时与已知为零分别处理。
 	Tokens   *reading `json:"tokens,omitzero"`
 	revision uint64
@@ -111,11 +120,21 @@ func attemptID(job string) string { return hashBytes([]byte("offline-attempt-v1\
 
 func (a attempt) valid() bool {
 	u := a.usage()
-	if u.Input < -2 || u.Output < -2 || u.Total < -3 || a.Tokens != nil && a.State != unknown {
+	if u.Input < -2 || u.Output < -2 || u.Total < -3 || a.Started.IsZero() {
 		return false
 	}
-	return a.Schema == 1 && a.Simulation && a.Intent.valid() && a.ID == attemptID(a.Intent.Job) &&
-		(a.State == prepared || a.State == sending || a.State == unknown || a.State == notSent)
+	if a.Schema != 1 || !a.Simulation || !a.Intent.valid() || a.ID != attemptID(a.Intent.Job) {
+		return false
+	}
+	switch a.State {
+	case prepared, sending, notSent:
+		return a.Tokens == nil && a.Answer == ""
+	case unknown, limited, rejected, invalid:
+		return a.Answer == ""
+	case received:
+		return digestPattern.MatchString(a.Answer)
+	}
+	return false
 }
 
 // 记录缺项、未知字段或改名都无法证明已有请求未送达。严格复核规范编码，禁止跳过损坏项另发。
@@ -193,7 +212,8 @@ func prepare(ctx context.Context, d *local.Data, c intent, grant permission) (at
 			prior = a
 		case a.Intent.Approval == c.Approval:
 			return attempt{}, false, ErrConflict
-		case a.State != notSent && c.overlaps(a.Intent):
+		case (a.State == prepared || a.State == sending || a.State == unknown) && c.overlaps(a.Intent),
+			a.State == received && a.Intent.Result == c.Result:
 			blocked = true
 		}
 	}
@@ -206,7 +226,7 @@ func prepare(ctx context.Context, d *local.Data, c intent, grant permission) (at
 	if blocked {
 		return attempt{}, false, ErrPending
 	}
-	a, err := writeAttempt(d, attempt{Schema: 1, ID: attemptID(c.Job), Simulation: true, Intent: c, State: prepared})
+	a, err := writeAttempt(d, attempt{Schema: 1, ID: attemptID(c.Job), Simulation: true, Started: time.Now().UTC(), Intent: c, State: prepared})
 	return a, err == nil, err
 }
 
@@ -219,8 +239,20 @@ func updateAttempt(d *local.Data, a attempt) (attempt, error) {
 	if err != nil {
 		return attempt{}, err
 	}
-	if a.revision != old.revision || !a.Intent.same(old.Intent) || !(old.State == prepared && (a.State == sending || a.State == notSent) || old.State == sending && a.State == unknown) {
+	if a.revision != old.revision || !a.Intent.same(old.Intent) || !a.Started.Equal(old.Started) || !transition(old.State, a.State) {
 		return attempt{}, ErrConflict
 	}
 	return writeAttempt(d, a)
+}
+
+func transition(from, to string) bool {
+	switch from {
+	case prepared:
+		return to == sending || to == notSent
+	case sending:
+		return to == unknown || to == received || to == limited || to == rejected || to == invalid
+	case received:
+		return to == invalid
+	}
+	return false
 }

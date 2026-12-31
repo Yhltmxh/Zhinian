@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Yhltmxh/Zhinian/internal/local"
 )
@@ -113,7 +114,7 @@ func supplement(d *local.Data, c intent, usage []byte) error {
 	if err != nil {
 		return err
 	}
-	if !a.Intent.same(c) || a.State != unknown {
+	if !a.Intent.same(c) || a.State == prepared || a.State == sending || a.State == notSent {
 		return ErrConflict
 	}
 	v := a.usage().merge(usageOf(usage))
@@ -200,6 +201,8 @@ type TaskUsage struct {
 	Job string `json:"job"`
 	// Attempt 用于核对同一送达事实。
 	Attempt string `json:"attempt"`
+	// Started 是原尝试登记时间，送达不明时供用户核对。
+	Started time.Time `json:"started"`
 	// State 描述传输证据，不能代替业务完成状态。
 	State string `json:"state"`
 	// ModelUsage 是单任务的读数，不应与模型汇总相加。
@@ -241,7 +244,7 @@ func UsageReport(ctx context.Context, d *local.Data) (Report, error) {
 			return Report{}, err
 		}
 		name := a.Intent.Model
-		t := TaskUsage{Job: a.Intent.Job, Attempt: a.ID, State: a.State}
+		t := TaskUsage{Job: a.Intent.Job, Attempt: a.ID, Started: a.Started, State: a.State}
 		t.Model = name
 		t.Totals.add(a)
 		result.Tasks = append(result.Tasks, t)

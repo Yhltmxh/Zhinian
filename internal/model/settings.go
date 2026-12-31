@@ -1,4 +1,4 @@
-// Package model 管理模型选项、本机请求预览、离线尝试和 Token 用量。当前只使用合成凭据，没有传输入口。
+// Package model 管理模型选项、本机请求预览、离线尝试和 Token 用量。当前只用合成凭据和离线传输替身。
 package model
 
 import (

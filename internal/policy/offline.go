@@ -28,7 +28,11 @@ type OfflinePermit struct {
 	// Recipient 固定选项和本次设置修订。
 	Recipient string
 	expires   int64
+	current   func() bool
 }
+
+// Current 只在持有原提交锁时调用。核账可能耗时，移交前再核截止时间及当前原件。
+func (p OfflinePermit) Current() bool { return p.current != nil && p.current() }
 
 // ApproveOffline 只接受本批预览明确提交的离线派发决定。重交核账不续期。
 func (p *Policy) ApproveOffline(ctx context.Context, c LocalCommand, plan WordPlan, scope string, ticket PreviewSeal) (Receipt, bool, error) {
@@ -46,6 +50,13 @@ func (p *Policy) AcquireOffline(ctx context.Context, grant string, plan WordPlan
 	if err != nil {
 		p.mu.Unlock()
 		return OfflinePermit{}, nil, err
+	}
+	permit.current = func() bool {
+		if !plan.note.current() {
+			return false
+		}
+		now := p.now()
+		return p.observeSimulation(now) && now.Unix() < permit.expires
 	}
 	return permit, p.mu.Unlock, nil
 }
