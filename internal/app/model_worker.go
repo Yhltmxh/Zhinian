@@ -18,6 +18,18 @@ type modelFlight struct {
 	chatRead, chatStore string
 	selection           IMEMaterials
 	cancel              context.CancelFunc
+	// stopTransport 仅中止网络等待，完整交给本机的回执仍按任务与暂存权限处理。
+	stopTransport context.CancelFunc
+}
+
+// 调用方持任务锁。原任务取消时会一并结束等待，单独撤派发只中止尚未完成的传输。
+func (a *App) startFlight(work context.Context, f modelFlight) context.Context {
+	wait := work
+	if a.trial != nil {
+		wait, f.stopTransport = context.WithCancel(work)
+	}
+	a.inFlight = f
+	return wait
 }
 
 func (f modelFlight) includes(grant string) bool {
@@ -111,10 +123,10 @@ func (a *App) processModel(ctx context.Context, r modelRecord) error {
 		}
 	}
 	work, cancel := context.WithCancel(ctx)
-	a.inFlight = modelFlight{recipient: r.Recipient, approval: r.Job.Approval, selection: r.Selection, cancel: cancel}
+	transport := a.startFlight(work, modelFlight{recipient: r.Recipient, approval: r.Job.Approval, selection: r.Selection, cancel: cancel})
 	a.mu.Unlock()
 
-	state, err := a.modelStep(ctx, work, &r, fresh)
+	state, err := a.modelStep(ctx, work, transport, &r, fresh)
 	cancel()
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -180,7 +192,7 @@ func (a *App) handoffModel(ctx context.Context, r modelRecord) (model.Wait, erro
 	return wait, err
 }
 
-func (a *App) modelStep(ctx, work context.Context, r *modelRecord, fresh bool) (string, error) {
+func (a *App) modelStep(ctx, work, transport context.Context, r *modelRecord, fresh bool) (string, error) {
 	var dispatchErr error
 	before := false
 	if fresh {
@@ -188,7 +200,7 @@ func (a *App) modelStep(ctx, work context.Context, r *modelRecord, fresh bool) (
 		before = err != nil
 		if err == nil {
 			// 即便已经撤销，仍由同一次接管收尾。等待实现可以尽力取消，不得自动重试。
-			_, err = wait(work)
+			_, err = wait(transport)
 		}
 		dispatchErr = err
 	}

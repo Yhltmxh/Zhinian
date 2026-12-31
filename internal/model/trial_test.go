@@ -409,3 +409,70 @@ func TestDeepSeekUnknownRequestNumber(t *testing.T) {
 		checkPrivateTrial(t, root, "ZHINIAN-OFFLINE-", "might-be-body")
 	}
 }
+
+// 在传输已经交付完整响应、登记回执尚未取锁时撤权。三种用途都须按仍有的本机权利结算。
+func TestDeepSeekCompleteBeforeTransportStop(t *testing.T) {
+	for i, step := range []string{"ask", "intent", "words"} {
+		for _, drop := range []string{"dispatch", "stage", "task"} {
+			t.Run(step+"/"+drop, func(t *testing.T) {
+				d := open(t, t.TempDir())
+				tr := testTrial(t, nil)
+				p, all := deepRequests(t, d, tr.Trial)
+				q, _ := approveDeep(t, p, all[i], "8")
+				task, cancelTask := context.WithCancel(t.Context())
+				defer cancelTask()
+				wire, stop := context.WithCancel(task)
+				defer stop()
+				arrived := false
+				wait, err := call(task, d, p, q, tr.Trial, func(point string) {
+					if point != "reply" {
+						return
+					}
+					arrived = true
+					if drop == "task" {
+						cancelTask()
+						return
+					}
+					grant := q.Approval
+					if drop == "stage" {
+						grant = policy.ResponseGrant(grant)
+					}
+					h, e := p.Head()
+					if e != nil {
+						t.Fatal(e)
+					}
+					if _, _, e = p.Decide(task, policy.LocalCommand{Action: policy.Revoke, Grant: grant, ExpectedIdentity: h.Identity, ExpectedRevision: h.Revision, RequestKey: strings.Repeat("c", 32)}); e != nil {
+						t.Fatal(e)
+					}
+					stop()
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				out, e := wait(wire)
+				if e != nil || !arrived || wire.Err() == nil {
+					t.Fatal("未在完整交接后中止传输等待", e)
+				}
+				tr.counts(t, 1)
+				a, e := readAttempt(d, attemptID(q.Job))
+				if e != nil || a.usage().counts() != (reading{120, 30, 150}) {
+					t.Fatal("中止后丢失可信用量", e)
+				}
+				if drop == "dispatch" {
+					if !out.Staged || !out.Matches("只交付此答") || a.Response != "只交付此答" {
+						t.Fatal("仅撤派发却抹掉了已收完整回答")
+					}
+					if err := ClearResponse(d, q.Job, q.Approval, out); err != nil {
+						t.Fatal(err)
+					}
+				} else if out.Staged || a.Response != "" || out.State != invalid {
+					t.Fatal("取消任务或撤销暂存后仍保存了回答")
+				}
+				if again, e := wait(task); e != nil || again != out {
+					t.Fatal("重复等待改变送达结果")
+				}
+				tr.counts(t, 1)
+			})
+		}
+	}
+}

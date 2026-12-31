@@ -108,7 +108,8 @@ func (s *Trial) accept(v delivery) func(context.Context) Reply {
 		}
 		raw, readErr := io.ReadAll(io.LimitReader(res.Body, maxCompletion+1))
 		closeErr := res.Body.Close()
-		if readErr != nil || closeErr != nil || len(raw) > maxCompletion || work.Err() != nil {
+		// 读满并正常关闭后到达的派发撤销不丢弃响应。连接超时、截断或超限仍按不明处理。
+		if readErr != nil || closeErr != nil || len(raw) > maxCompletion || work.Err() == context.DeadlineExceeded {
 			return unknownReply
 		}
 		reply := completionReply(res.StatusCode, res.Header.Get("Content-Type"), raw, v.recipient.Profile.Name)

@@ -175,7 +175,8 @@ func matchesTransport(send Transport, loopback bool, r Recipient) bool {
 	return valid && target == ""
 }
 
-// Wait 在提交锁和原件保护释放后执行。重复查询同一返回值，不再次请求。
+// Wait 在提交锁和原件保护释放后执行。隔离请求的等待上下文只控制网络传输。
+// 重复查询同一返回值，不再次请求。
 type Wait func(context.Context) (Outcome, error)
 
 // Outcome 是本机可核实的传输结果。仅凭送达成功不能交付候选。
@@ -199,12 +200,12 @@ func (a attempt) outcome() Outcome {
 }
 
 // Call 只同步移交已批准的一次离线请求。返回前登记尝试并落稳发送意图。
-// 错误可能发生在登记之后，需按原任务查账，禁止更换键或接收方重发。
+// 隔离请求须维持任务上下文至回执落稳。错误后按原任务查账，禁止更换键或接收方重发。
 func Call(ctx context.Context, d *local.Data, p *policy.Policy, q Request, send Transport) (Wait, error) {
 	return call(ctx, d, p, q, send, nil)
 }
 
-// checkpoint 仅供离线测试在已落稳的两个边界中断，不能替代交接复核。
+// checkpoint 仅供离线测试定位登记、发送意图和取得完整回执的边界，不能替代交接复核。
 func call(ctx context.Context, d *local.Data, p *policy.Policy, q Request, send Transport, checkpoint func(string)) (Wait, error) {
 	if !matchesTransport(send, q.loopback, q.Recipient) || p == nil || !p.BoundTo(d) {
 		return nil, ErrInvalid
@@ -262,7 +263,16 @@ func call(ctx context.Context, d *local.Data, p *policy.Policy, q Request, send 
 				reply = work(wait)
 				work = nil // 等待回执只需结果，勿让重复查询继续持有认证值。
 			}
-			out, failure = receive(wait, d, p, plan, a, reply)
+			if checkpoint != nil && reply.Finish == "stop" {
+				checkpoint("reply")
+			}
+			// 仅撤派发可以停止等待，但不能撤回完整回答的本机处理权。
+			// 会话、字段和暂存许可仍由 receive 在提交时重新核对。
+			receipt := wait
+			if a.Intent.Mode == "isolated" {
+				receipt = ctx
+			}
+			out, failure = receive(receipt, d, p, plan, a, reply)
 		})
 		return out, failure
 	}, nil

@@ -226,12 +226,12 @@ func (a *App) processChat(ctx context.Context, want chatRecord) error {
 			send = transfer
 			work, cancel = context.WithTimeout(ctx, 30*time.Second)
 		}
-		a.inFlight = modelFlight{recipient: r.Recipient, approval: r.Job.Approval, chatRead: r.Read, chatStore: r.Store, cancel: cancel}
+		transport := a.startFlight(work, modelFlight{recipient: r.Recipient, approval: r.Job.Approval, chatRead: r.Read, chatStore: r.Store, cancel: cancel})
 		a.mu.Unlock()
 		wait, e := model.Call(work, a.data, a.policy, req, send)
 		before = e != nil
 		if e == nil {
-			_, e = wait(work)
+			_, e = wait(transport)
 		}
 		cancel()
 		a.mu.Lock()
