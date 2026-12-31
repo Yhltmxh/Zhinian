@@ -44,6 +44,8 @@
 
 ### 从实现和失败路径验证约束
 
+**补查单次派发（2026 年 12 月 31 日）**　同一提交的 [`prepareCall` 实现](https://github.com/deepseek-ai/deepseek-harness/blob/a27af8b2726eccfcbdbffc1c79b5100248bb81bc/packages/llm/llm/src/index.ts)绑定选定的适配器，固定解析后的选项，对同一份已准备的调用拒绝二次派发。**调整采用**　知年把一次性派发限制放在 `model` 内。进程内标志无法判定崩溃前服务商是否已收到请求，重启后仍须查[尝试记录](../architecture.md#53-模型池预留与核账)。代价是送达不明时要等待核对。
+
 | 阅读依据与观察 | 知年取舍、理由与代价 |
 |---|---|
 | [docs/architecture.md](https://github.com/deepseek-ai/deepseek-harness/blob/a27af8b2726eccfcbdbffc1c79b5100248bb81bc/docs/architecture.md#L7-L13) 以 Cordis 统一挂载和撤销插件，[扩展表](https://github.com/deepseek-ai/deepseek-harness/blob/a27af8b2726eccfcbdbffc1c79b5100248bb81bc/docs/architecture.md#L137-L170)按能力指定入口。[B.2](https://github.com/deepseek-ai/deepseek-harness/blob/a27af8b2726eccfcbdbffc1c79b5100248bb81bc/docs/core-guidelines/backend.md#L86-L94) 面向独立注册项。[模型路由注册](https://github.com/deepseek-ai/deepseek-harness/blob/a27af8b2726eccfcbdbffc1c79b5100248bb81bc/packages/llm/llm/src/index.ts#L391-L408)在卸载时清掉所持路由 | **不采用**　全插件架构。个人单体用 ARCH-05 的编译期装配。新增来源需要重建发布包，换取可追踪的调用顺序、依赖和撤权路径 |
@@ -57,6 +59,8 @@
 [earendil-works/pi](https://github.com/earendil-works/pi) · `main` · [d5c6ac060b2949b62a0ff274da7e27fb10ed0cbb](https://github.com/earendil-works/pi/commit/d5c6ac060b2949b62a0ff274da7e27fb10ed0cbb) · 提交时间 2026-12-28 02:37:06 UTC
 
 ### 核心、适配与开发方法
+
+**补查中途调整与后续请求（2026 年 12 月 31 日）**　同一提交的 [Pi 运行循环](https://github.com/earendil-works/pi/blob/d5c6ac060b2949b62a0ff274da7e27fb10ed0cbb/packages/agent/src/agent-loop.ts)区分中途指示与本轮结束后的追加请求。[准备请求时收到新指示的用例](https://github.com/earendil-works/pi/blob/d5c6ac060b2949b62a0ff274da7e27fb10ed0cbb/packages/agent/test/agent-loop.test.ts)检查新增消息只进入下一次请求。**调整采用**　知年按[用户决定的影响范围](../ai-agent-design.md#用户中途改变主意时)处理。新增材料要另行核对，取消与撤权走原控制入口。代价是扩大范围要多一次确认，初期不建消息队列。
 
 | 阅读依据与观察 | 知年取舍、理由与代价 |
 |---|---|
