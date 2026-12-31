@@ -81,7 +81,7 @@ func (a *App) processModel(ctx context.Context, r modelRecord) error {
 	}
 	fresh := r.Job.State == "queued"
 	if fresh {
-		if err := a.checkModelHistory(ctx, r.Evidence); err != nil {
+		if err := a.checkModelHistory(ctx, r.Evidence, r.Recipient); err != nil {
 			// 不领取受缺口影响的排队任务。原记录恢复后才可按仍有效的批准办理。
 			a.mu.Unlock()
 			if errors.Is(err, ErrStorage) {
@@ -130,7 +130,7 @@ func (a *App) handoffModel(ctx context.Context, r modelRecord) (model.Wait, erro
 		if !a.sampleFields(in.fields) {
 			return ErrDenied
 		}
-		if err := a.checkModelHistory(ctx, r.Evidence); err != nil {
+		if err := a.checkModelHistory(ctx, r.Evidence, r.Recipient); err != nil {
 			return err
 		}
 		q := in.request(r.Recipient)

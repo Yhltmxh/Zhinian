@@ -153,7 +153,7 @@ func (a *App) modelPlan(ctx context.Context, in modelInput) (ModelPreview, polic
 		return ModelPreview{}, policy.WordPlan{}, permissionError(err)
 	}
 	if a.sampleFields(in.fields) {
-		if err := a.checkModelHistory(ctx, plan.Evidence()); err != nil {
+		if err := a.checkModelHistory(ctx, plan.Evidence(), recipient); err != nil {
 			return ModelPreview{}, policy.WordPlan{}, err
 		}
 		prior, err := request.Previous(ctx, a.data)

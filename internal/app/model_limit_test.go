@@ -56,6 +56,28 @@ func TestOfflineLimitPausesSameService(t *testing.T) {
 		counts[0]++
 		return func(context.Context) model.Reply { return model.Reply{Finish: "limit", Usage: `{"total_tokens":0}`} }
 	}
+	// 甲已返回限流。如尝试目录缺失，另篇笔记不能凭旧批准绕过暂停，乙仍独立办理。
+	record, err := a.readModel(first.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = a.processModel(ctx, record); err != nil {
+		t.Fatal(err)
+	}
+	original := filepath.Join(f.data, "private", "attempts", jobsPanel(t, a).Usage.Tasks[0].Attempt)
+	away := filepath.Join(f.data, "isolated")
+	if err = os.Rename(original, away); err != nil {
+		t.Fatal(err)
+	}
+	if err = a.runModels(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if counts != [2]int{1, 1} {
+		t.Fatal("甲的限流缺口应只阻止同服务派发", counts)
+	}
+	if err = os.Rename(away, original); err != nil {
+		t.Fatal(err)
+	}
 	if err := a.runModels(ctx); err != nil {
 		t.Fatal(err)
 	}

@@ -15,7 +15,7 @@ var errModelGap = errors.New("离线任务与尝试需要核对")
 
 // 在任务锁内核对两份独立事实。仅枚举尝试无法发现整项目录消失。
 // 未决任务或已完成的响应缺失时，换模型也不能把缺口解释成没有发送过。
-func (a *App) modelHistory(ctx context.Context, records []modelRecord, evidence []string) (model.Report, error) {
+func (a *App) modelHistory(ctx context.Context, records []modelRecord, evidence []string, recipient model.Recipient) (model.Report, error) {
 	report, err := model.UsageReport(ctx, a.data)
 	if err != nil {
 		return model.Report{}, modelError(err)
@@ -40,7 +40,12 @@ func (a *App) modelHistory(ctx context.Context, records []modelRecord, evidence 
 		default:
 			matches = state == r.Job.State
 		}
-		if !matches && (len(evidence) == 0 || slices.ContainsFunc(evidence, func(id string) bool { return slices.Contains(r.Evidence, id) })) {
+		if matches {
+			continue
+		}
+		// 限流覆盖整个服务。旧尝试缺失时，另一篇笔记也不能凭之前的批准继续发送。
+		if len(evidence) == 0 || (r.Job.State == "limited" && recipient.SameService(r.Recipient)) ||
+			slices.ContainsFunc(evidence, func(id string) bool { return slices.Contains(r.Evidence, id) }) {
 			return model.Report{}, errModelGap
 		}
 	}
@@ -50,12 +55,12 @@ func (a *App) modelHistory(ctx context.Context, records []modelRecord, evidence 
 	return report, nil
 }
 
-func (a *App) checkModelHistory(ctx context.Context, evidence []string) error {
+func (a *App) checkModelHistory(ctx context.Context, evidence []string, recipient model.Recipient) error {
 	records, err := a.modelRecords(ctx)
 	if err != nil {
 		return err
 	}
-	_, err = a.modelHistory(ctx, records, evidence)
+	_, err = a.modelHistory(ctx, records, evidence, recipient)
 	if errors.Is(err, errModelGap) {
 		return ErrStorage
 	}

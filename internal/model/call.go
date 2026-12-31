@@ -122,7 +122,7 @@ func call(ctx context.Context, d *local.Data, p *policy.Policy, q Request, send 
 	if err != nil {
 		return nil, err
 	}
-	c := intent{Job: q.Job, Step: q.Template.Step, Scope: plan.Digest(), Approval: q.Approval, Recipient: q.Recipient.Fingerprint(), Model: q.Recipient.Profile.Name, Service: q.service(), Request: hashBytes([]byte(body)), Result: result, Evidence: plan.Evidence()}
+	c := intent{Job: q.Job, Step: q.Template.Step, Scope: plan.Digest(), Approval: q.Approval, Recipient: q.Recipient.Fingerprint(), Model: q.Recipient.Profile.Name, Service: q.Recipient.service(), Request: hashBytes([]byte(body)), Result: result, Evidence: plan.Evidence()}
 	grant, release, err := p.AcquireOffline(ctx, q.Approval, plan)
 	if err != nil {
 		return nil, err

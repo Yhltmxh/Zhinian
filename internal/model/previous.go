@@ -32,12 +32,17 @@ type Previous struct {
 }
 
 // freeze 已验证接收方是 HTTPS 端点。不同模型、账号别名或路径不能绕过同主机的服务暂停。
-func (q Request) service() string {
-	u, err := url.Parse(q.Recipient.Profile.Endpoint)
+func (r Recipient) service() string {
+	u, err := url.Parse(r.Profile.Endpoint)
 	if err != nil {
 		return ""
 	}
 	return hashBytes([]byte(strings.ToLower(u.Hostname())))
+}
+
+// SameService 按派发时的限流范围比较两个已核准的接收方。缺失尝试时仍须核对原服务。
+func (r Recipient) SameService(other Recipient) bool {
+	return r.service() == other.service()
 }
 
 // Previous 用本次已固定的原件和选项查重，不登记和发送。
@@ -53,7 +58,7 @@ func (q Request) Previous(ctx context.Context, d *local.Data) (Previous, error) 
 	lock := d.CommitLock()
 	lock.Lock()
 	defer lock.Unlock()
-	_, prev, err := scan(ctx, d, intent{Result: result, Service: q.service(), Step: q.Template.Step, Evidence: plan.Evidence()})
+	_, prev, err := scan(ctx, d, intent{Result: result, Service: q.Recipient.service(), Step: q.Template.Step, Evidence: plan.Evidence()})
 	return prev, err
 }
 

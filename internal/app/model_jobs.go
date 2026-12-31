@@ -204,7 +204,7 @@ func (a *App) ListModelJobs(ctx context.Context) (ModelJobs, error) {
 	for _, r := range list {
 		v.Jobs = append(v.Jobs, r.Job)
 	}
-	v.Usage, err = a.modelHistory(ctx, list, nil)
+	v.Usage, err = a.modelHistory(ctx, list, nil, model.Recipient{})
 	if errors.Is(err, errModelGap) {
 		v.Gap = true
 		v.Usage = model.Report{Simulation: true}
