@@ -81,7 +81,7 @@ func (r modelRecord) valid() bool {
 	if r.Schema != 1 || !digestID.MatchString(j.ID) || !grantName.MatchString(j.Approval) || j.Created.IsZero() || !digestID.MatchString(r.Command) || !digestID.MatchString(r.Result) || r.Recipient.Revision == 0 || j.Model != r.Recipient.Profile.Name {
 		return false
 	}
-	if _, err := (model.Profiles{Global: r.Recipient.Profile}).ForDictionary(); err != nil {
+	if !r.Recipient.Valid() || r.Recipient.Mode == "local" {
 		return false
 	}
 	s := r.Selection
@@ -200,7 +200,7 @@ func (a *App) listModelJobs(ctx context.Context) (ModelJobs, error) {
 	if err != nil {
 		return ModelJobs{}, permissionError(err)
 	}
-	if !a.imeDemo {
+	if a.mode() == "local" {
 		return ModelJobs{Head: h}, nil
 	}
 	list, err := a.modelRecords(ctx)
@@ -209,7 +209,9 @@ func (a *App) listModelJobs(ctx context.Context) (ModelJobs, error) {
 	}
 	v := ModelJobs{Head: h, Simulation: true}
 	for _, r := range list {
-		v.Jobs = append(v.Jobs, r.Job)
+		if r.Recipient.Mode == a.mode() {
+			v.Jobs = append(v.Jobs, r.Job)
+		}
 	}
 	v.Usage, err = a.modelHistory(ctx, list, nil, model.Recipient{})
 	// 旧面板只列笔记任务。跨用途核对通过后再按步骤取同口径的任务与合计。

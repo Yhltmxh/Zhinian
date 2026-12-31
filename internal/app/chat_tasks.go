@@ -59,7 +59,7 @@ func (a *App) listChatJobs(ctx context.Context) (ChatJobs, error) {
 		return ChatJobs{}, permissionError(err)
 	}
 	out := ChatJobs{Head: s.Head, Simulation: a.imeDemo}
-	if !a.imeDemo {
+	if a.mode() == "local" {
 		return out, nil
 	}
 	words, err := a.modelRecords(ctx)
@@ -77,11 +77,14 @@ func (a *App) listChatJobs(ctx context.Context) (ChatJobs, error) {
 		return ChatJobs{}, err
 	}
 	for _, j := range jobs {
+		if j.Recipient.Mode != a.mode() {
+			continue
+		}
 		if j.Job.State == "paused" {
 			out.Gap = true
 		}
 		row := ChatActivity{Task: j.Job, Step: j.Step}
-		if chatSession(s, j.Session).Read != "" {
+		if a.chatSession(s, j.Session).Read != "" {
 			row.Session = j.Session
 		}
 		out.Jobs = append(out.Jobs, row)

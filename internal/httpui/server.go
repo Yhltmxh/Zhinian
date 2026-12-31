@@ -290,7 +290,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.ime(w, r)
 		return
 	}
-	if r.URL.Path == "/api/settings/models" {
+	if r.URL.Path == "/api/settings/models" || r.URL.Path == "/api/settings/credentials" {
 		s.models(w, r)
 		return
 	}

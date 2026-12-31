@@ -102,6 +102,9 @@ func (a *App) RequestStop(ctx context.Context) error {
 
 func (a *App) stopLocked() {
 	a.stopped = true
+	if a.prompt != nil {
+		a.prompt()
+	}
 	if a.scan != nil {
 		a.scan()
 	}

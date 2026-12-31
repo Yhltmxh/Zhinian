@@ -12,7 +12,7 @@ import (
 	"github.com/Yhltmxh/Zhinian/internal/policy"
 )
 
-// ModelPreview 展示唯一的本机演示范围。仅供用户核对，移交前须 ConfirmDelivery。
+// ModelPreview 展示一次本机请求范围。仅供用户核对，移交前须 ConfirmDelivery。
 type ModelPreview struct {
 	// Head 固定用户核对时的策略身份和修订。
 	Head policy.Head `json:"head"`
@@ -24,7 +24,7 @@ type ModelPreview struct {
 	Recorded string `json:"recorded"`
 	// Approved 只返回仍与当前清单完全一致的模拟决定号，否则为空。
 	Approved string `json:"approved"`
-	// Simulation 必须为真，表示没有传输或用量产生。
+	// Simulation 为真时沿用旧演示清单，不能向 DeepSeek 派发。
 	Simulation bool `json:"simulation"`
 	// Offline 仅隔离实例的合成选材允许另行提交离线任务。
 	Offline bool `json:"offline,omitzero"`
@@ -142,13 +142,13 @@ func (a *App) withModelPlan(ctx context.Context, q IMEMaterials, apply func(Mode
 
 // 只有预览、交付和新决定依赖当下设置。原回执的接收方只能取自当时的决定。
 func (a *App) modelPlan(ctx context.Context, in modelInput) (ModelPreview, policy.ModelPlan, error) {
-	recipient, err := a.simulation.Resolve(a.data)
+	recipient, err := a.resolveModel(true, true)
 	if err != nil {
 		return ModelPreview{}, policy.ModelPlan{}, modelError(err)
 	}
 	request := in.request(recipient)
-	v := ModelPreview{Head: in.status.Head, Simulation: true, Recipient: recipient, Template: request.Template, Fields: request.Fields, selection: in.selection}
-	plan, err := in.proof.Bind(v.Fields, v.Template, recipient.Fingerprint())
+	v := ModelPreview{Head: in.status.Head, Simulation: recipient.Mode == "", Recipient: recipient, Template: request.Template, Fields: request.Fields, selection: in.selection}
+	plan, err := request.Plan()
 	if err != nil {
 		return ModelPreview{}, policy.ModelPlan{}, permissionError(err)
 	}
@@ -171,6 +171,9 @@ func (a *App) modelPlan(ctx context.Context, in modelInput) (ModelPreview, polic
 // 在同一份固定原件上按原顺序取出选择项。队列执行时传签收时的选项，不能再次读取全局默认。
 func (in modelInput) request(r model.Recipient) model.Request {
 	q := model.Request{Recipient: r, Proof: in.proof, Template: distill.WordTemplate()}
+	if r.Mode != "" {
+		q.Template = distill.WordObjectTemplate()
+	}
 	for i, f := range in.fields {
 		q.Fields = append(q.Fields, policy.Fragment{Ref: "s" + strconv.Itoa(i+1), Field: f.Kind, Text: f.Text})
 	}

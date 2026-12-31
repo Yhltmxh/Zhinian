@@ -90,6 +90,8 @@ type LocalCommand struct {
 	Collection string `json:"collection,omitzero"`
 	// Records 绑定原文版本、库根身份、单项字段依据或整批词条结果指纹。采集与撤销时为空。
 	Records []string `json:"records,omitzero"`
+	// ChatMode 只在建立会话时固定运行模式。空值沿用原演示。
+	ChatMode string `json:"chatMode,omitzero"`
 	// WordInput 仅在批准词条结果时，另绑定这次选择和各个用途许可。不得混入稳定结果键。
 	WordInput string `json:"wordInput,omitzero"`
 	// Intake 是从预检发起永久保存时消费过的接收许可，重交不能更换清单。
@@ -186,6 +188,9 @@ func KnownSource(source, collection string) bool {
 }
 
 func (c LocalCommand) valid() bool {
+	if c.ChatMode != "" && (c.Source != "chat" || c.Action != Store || c.ChatMode != "local" && c.ChatMode != "isolated") {
+		return false
+	}
 	if !keyPattern.MatchString(c.RequestKey) || c.IMEVersion != 0 && c.Source != "ime" {
 		return false
 	}

@@ -75,7 +75,7 @@ func (a *App) modelHistory(ctx context.Context, records []modelRecord, evidence 
 	if len(attempts) > 0 {
 		return model.Report{}, ErrStorage
 	}
-	return report, nil
+	return report.ForMode(a.mode()), nil
 }
 
 func (a *App) checkModelHistory(ctx context.Context, evidence []string, recipient model.Recipient) error {

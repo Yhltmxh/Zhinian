@@ -62,7 +62,7 @@ func (a *App) CancelChat(ctx context.Context, c ModelCancellation) (ModelJob, er
 	if err != nil {
 		return ModelJob{}, err
 	}
-	if chatSession(s, r.Session).Read == "" {
+	if r.Recipient.Mode != a.mode() || a.chatSession(s, r.Session).Read == "" {
 		return ModelJob{}, ErrDenied
 	}
 	if r.Cancel != nil && *r.Cancel == c.CancelCommand {
@@ -98,7 +98,7 @@ func (a *App) runChats(ctx context.Context) error {
 	// 排队前的核账依赖所有中断项都已有明确结论，不能让会话号决定能否恢复。
 	for _, phase := range []string{"running", "paused", "restricted", "queued"} {
 		for _, r := range jobs {
-			if r.Job.State != phase || r.Job.Cancelled && phase == "restricted" {
+			if r.Recipient.Mode != a.mode() || r.Job.State != phase || r.Job.Cancelled && phase == "restricted" {
 				continue
 			}
 			if err := a.processChat(ctx, r); err != nil {
@@ -115,7 +115,7 @@ func (a *App) restoreChat(ctx context.Context, r chatRecord) (model.Request, cha
 	if err != nil {
 		return model.Request{}, chat.Turn{}, permissionError(err)
 	}
-	s := chatSession(status, r.Session)
+	s := a.chatSession(status, r.Session)
 	if s.Read != r.Read || s.Store != r.Store {
 		return model.Request{}, chat.Turn{}, ErrDenied
 	}
@@ -180,7 +180,7 @@ func (a *App) processChat(ctx context.Context, want chatRecord) error {
 			send = model.Fixed(chat.Simulate(*req.Dialogue))
 		}
 		work, cancel := context.WithTimeout(ctx, 30*time.Second)
-		a.inFlight = modelFlight{approval: r.Job.Approval, chatRead: r.Read, chatStore: r.Store, cancel: cancel}
+		a.inFlight = modelFlight{recipient: r.Recipient, approval: r.Job.Approval, chatRead: r.Read, chatStore: r.Store, cancel: cancel}
 		a.mu.Unlock()
 		wait, e := model.Call(work, a.data, a.policy, req, send)
 		before = e != nil
@@ -221,7 +221,7 @@ func (a *App) processChat(ctx context.Context, want chatRecord) error {
 			if e != nil {
 				return permissionError(e)
 			}
-			if read := chatSession(s, r.Session).Read; read != "" {
+			if read := a.chatSession(s, r.Session).Read; read != "" {
 				stored, e := a.openTurn(ctx, r, read)
 				if e != nil {
 					return e

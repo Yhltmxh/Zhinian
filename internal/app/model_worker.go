@@ -6,11 +6,14 @@ import (
 	"slices"
 
 	"github.com/Yhltmxh/Zhinian/internal/model"
+	"github.com/Yhltmxh/Zhinian/internal/policy"
 )
 
 // 用于撤销在途等待。接管后的取消不代表服务没有收到，仍按原尝试保留用量。
 type modelFlight struct {
 	approval string
+	// recipient 用于在设置或凭据失效后尽力取消对应尝试。
+	recipient model.Recipient
 	// chatRead 与 chatStore 在单轮问答有效期间用于响应会话撤权。
 	chatRead, chatStore string
 	selection           IMEMaterials
@@ -18,7 +21,7 @@ type modelFlight struct {
 }
 
 func (f modelFlight) includes(grant string) bool {
-	if grant == f.approval || grant == f.selection.Read || grant == f.chatRead || grant == f.chatStore {
+	if grant == f.approval || grant == policy.ResponseGrant(f.approval) || grant == f.selection.Read || grant == f.chatRead || grant == f.chatStore {
 		return true
 	}
 	for _, field := range f.selection.Fields {
@@ -52,6 +55,9 @@ func (a *App) runModels(ctx context.Context) error {
 		return err
 	}
 	for _, r := range slices.Backward(list) {
+		if r.Recipient.Mode != a.mode() {
+			continue
+		}
 		switch r.Job.State {
 		case "queued", "running", "unverified":
 		case "restricted":
@@ -98,7 +104,7 @@ func (a *App) processModel(ctx context.Context, r modelRecord) error {
 		}
 	}
 	work, cancel := context.WithCancel(ctx)
-	a.inFlight = modelFlight{approval: r.Job.Approval, selection: r.Selection, cancel: cancel}
+	a.inFlight = modelFlight{recipient: r.Recipient, approval: r.Job.Approval, selection: r.Selection, cancel: cancel}
 	a.mu.Unlock()
 
 	state, err := a.modelStep(ctx, work, r, fresh)

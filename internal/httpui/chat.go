@@ -36,11 +36,11 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.URL.Path {
 	case "/api/chat/new":
-		var c app.Decision
+		var c app.ChatStart
 		if !s.command(w, r, &c) {
 			return
 		}
-		id, err := s.App.NewChat(ctx, c)
+		id, err := s.App.StartChat(ctx, c)
 		businessReply(w, 200, id, err)
 	case "/api/chat/read", "/api/chat/input":
 		var c app.ChatRead

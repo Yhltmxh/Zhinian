@@ -102,7 +102,7 @@ type chatRecord struct {
 
 func (r chatRecord) valid() bool {
 	j := r.Job
-	if _, err := (model.Profiles{Global: r.Recipient.Profile}).ForDictionary(); err != nil {
+	if !r.Recipient.Valid() || r.Recipient.Mode == "local" {
 		return false
 	}
 	if r.Schema != 1 || r.Recipient.Revision == 0 || !digestID.MatchString(r.Evidence) || j.Created.IsZero() || j.Revision == 0 || j.Model == "" || j.Model != r.Recipient.Profile.Name || j.Cancelled != (r.Cancel != nil) || r.Seq == 0 || (r.Step != policy.Ask && r.Step != policy.Understand) || r.Step == policy.Ask && r.Recipient.Override {
@@ -225,7 +225,11 @@ func (a *App) chatRequest(ctx context.Context, q ChatQuery, s ChatSession, prior
 	var err error
 	available := r.Profile.ContextTokens - r.Profile.OutputTokens
 	if q.Step == policy.Understand {
-		x, err = chat.Understand(base, q.Input, available)
+		if r.Mode != "" {
+			x, err = chat.UnderstandObject(base, q.Input, available)
+		} else {
+			x, err = chat.Understand(base, q.Input, available)
+		}
 	} else {
 		x, err = chat.Compose(ctx, a.data, a.policy, base, q.Input, complete, available)
 	}
@@ -255,7 +259,7 @@ func (a *App) BeginChatBody(ctx context.Context, session, intake, seal string) e
 	if err != nil {
 		return permissionError(err)
 	}
-	current := chatSession(s, session)
+	current := a.chatSession(s, session)
 	if current.Store == "" || current.Read == "" {
 		return ErrDenied
 	}
@@ -312,21 +316,17 @@ func (a *App) previewChat(ctx context.Context, q ChatQuery, ticket *policy.Previ
 		err = e
 		return
 	}
-	resolve := a.simulation.ResolveChat
-	if q.Step == policy.Understand {
-		resolve = a.simulation.Resolve
-	}
-	r, e := resolve(a.data)
+	r, e := a.resolveModel(q.Step == policy.Understand, false)
 	if e != nil {
 		err = modelError(e)
 		return
 	}
 	q.History = slices.Clone(q.History)
-	req, err = a.chatRequest(ctx, q, chatSession(s, q.Session), jobs, r)
+	req, err = a.chatRequest(ctx, q, a.chatSession(s, q.Session), jobs, r)
 	if err != nil {
 		return
 	}
-	plan, e = req.Dialogue.Bind(r.Fingerprint())
+	plan, e = req.Plan()
 	if e != nil {
 		err = permissionError(e)
 		return
@@ -362,6 +362,9 @@ func (a *App) SubmitChat(ctx context.Context, c ChatSubmission) (ModelJob, error
 	if err := a.canChat(); err != nil {
 		return ModelJob{}, err
 	}
+	if !a.imeDemo {
+		return ModelJob{}, ErrDenied
+	}
 	id := policy.OfflineJob(c.ExpectedIdentity, c.RequestKey)
 	if id == "" || !c.Dispatch || !digestID.MatchString(c.Scope) {
 		return ModelJob{}, ErrInvalid
@@ -372,7 +375,7 @@ func (a *App) SubmitChat(ctx context.Context, c ChatSubmission) (ModelJob, error
 			return ModelJob{}, ErrConflict
 		}
 		s, e := a.policy.Status()
-		if e != nil || s.ReadGrant("chat", "offline", r.Session) == "" {
+		if e != nil || r.Recipient.Mode != a.mode() || a.chatSession(s, r.Session).Read == "" {
 			return ModelJob{}, ErrDenied
 		}
 		return r.Job, nil

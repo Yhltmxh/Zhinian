@@ -111,6 +111,8 @@ func (s *Server) command(w http.ResponseWriter, r *http.Request, dst any) bool {
 		required = []string{"revision", "from", "to"}
 	case *app.IMERef:
 		required = []string{"version", "read"}
+	case *app.KeyChange:
+		required = []string{"revision", "slot", "expected", "action"}
 	case *app.ModelChange:
 		// 漏传词典配置不能被当成主动改用全局接收方。只有显式 null 表示沿用。
 		var profiles map[string]jsontext.Value
@@ -138,7 +140,7 @@ func (s *Server) command(w http.ResponseWriter, r *http.Request, dst any) bool {
 		}
 	}
 	switch dst.(type) {
-	case *app.EditCommand, *app.EditPrepare, *app.ChatRead, *app.ChatSubmission, *app.ModelSubmission, *app.ModelApproval, *app.IMEFieldPermit, *app.IMEResultPermit, *app.IMEPrepare, *app.IMESave, *app.IMERead, *app.IMEExportQuery, *app.IMEExportCommand, *app.BackupCommand, *app.ReviewBackupCommand, *app.Decision, *app.ImportCommand, *app.ReadCommand, *app.RevokeCommand, *app.UploadCommand, *app.DirectoryCommand, *app.CategoryCommand, *app.RestrictCommand, *app.RemoveRuleCommand, *app.SampleQuery:
+	case *app.EditCommand, *app.EditPrepare, *app.ChatStart, *app.ChatRead, *app.ChatSubmission, *app.ModelSubmission, *app.ModelApproval, *app.IMEFieldPermit, *app.IMEResultPermit, *app.IMEPrepare, *app.IMESave, *app.IMERead, *app.IMEExportQuery, *app.IMEExportCommand, *app.BackupCommand, *app.ReviewBackupCommand, *app.Decision, *app.ImportCommand, *app.ReadCommand, *app.RevokeCommand, *app.UploadCommand, *app.DirectoryCommand, *app.CategoryCommand, *app.RestrictCommand, *app.RemoveRuleCommand, *app.SampleQuery:
 		// 修订 0 也必须明确提交，不能把漏传当成同意首次授权。
 		if fields["expectedRevision"] == nil || fields["expectedIdentity"] == nil {
 			fail(w, 400, "invalid")
@@ -230,6 +232,10 @@ func businessReply(w http.ResponseWriter, status int, value any, err error) {
 	switch {
 	case err == nil:
 		reply(w, status, value)
+	case errors.Is(err, app.ErrKeyInput):
+		fail(w, 400, "key_input")
+	case errors.Is(err, app.ErrKeyProtection):
+		fail(w, 409, "key_protection")
 	case errors.Is(err, app.ErrInvalid):
 		fail(w, 400, "invalid")
 	case errors.Is(err, app.ErrDenied):

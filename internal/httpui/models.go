@@ -13,10 +13,6 @@ func (s *Server) models(w http.ResponseWriter, r *http.Request) {
 		fail(w, 503, "unavailable")
 		return
 	}
-	var cmd app.ModelChange
-	if r.Method == http.MethodPost && !s.command(w, r, &cmd) {
-		return
-	}
 	end, ok := s.session(r)
 	if !ok {
 		fail(w, 401, "session_expired")
@@ -26,9 +22,23 @@ func (s *Server) models(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	var v any
 	var err error
-	if r.Method == http.MethodPost {
+	credentials := r.URL.Path == "/api/settings/credentials"
+	switch {
+	case credentials && r.Method == http.MethodPost:
+		var cmd app.KeyChange
+		if !s.command(w, r, &cmd) {
+			return
+		}
+		v, err = s.App.ChangeModelKey(ctx, cmd)
+	case credentials:
+		v, err = s.App.ModelAccess(ctx)
+	case r.Method == http.MethodPost:
+		var cmd app.ModelChange
+		if !s.command(w, r, &cmd) {
+			return
+		}
 		v, err = s.App.SetModelSettings(ctx, cmd)
-	} else {
+	default:
 		v, err = s.App.ModelSettings(ctx)
 	}
 	if !s.authenticated(r) {

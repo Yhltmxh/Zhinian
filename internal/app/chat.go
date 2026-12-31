@@ -32,8 +32,10 @@ type ChatSession struct {
 	Read string `json:"read"`
 }
 
-// Chats 在普通实例中只说明未开启试用。
+// Chats 只列此次运行模式的会话。缺少模型设置不影响本机访问。
 type Chats struct {
+	// Mode 是新建会话时必须核对的模式。旧版固定演示省略。
+	Mode string `json:"mode,omitzero"`
 	// Head 用于下一次保存或阅读决定。
 	Head policy.Head `json:"head"`
 	// Simulation 仅在显式开启离线试用时为真。
@@ -42,15 +44,32 @@ type Chats struct {
 	Sessions []ChatSession `json:"sessions"`
 }
 
-// NewChat 签发独立会话的本机保存许可，不包含阅读和派发。原键只查原决定。
+// ChatStart 绑定用户看到的运行模式，省略模式只适用于旧版演示。
+type ChatStart struct {
+	// Decision 签发本机保存许可。
+	Decision
+	// Mode 必须与本次启动的模式一致。
+	Mode string `json:"mode,omitzero"`
+}
+
+// NewChat 保留原固定演示入口，其他模式须在 StartChat 中明确指定。
 func (a *App) NewChat(ctx context.Context, c Decision) (string, error) {
+	return a.StartChat(ctx, ChatStart{Decision: c})
+}
+
+// StartChat 签发独立会话的本机保存许可，不含阅读和派发。原键只查原决定。
+func (a *App) StartChat(ctx context.Context, c ChatStart) (string, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if err := a.canChat(); err != nil {
 		return "", err
 	}
-	id := checksum([]byte("chat-offline-v1\x00" + c.ExpectedIdentity + "\x00" + c.RequestKey))
+	if c.Mode != a.mode() {
+		return "", ErrDenied
+	}
+	id := checksum([]byte(c.Mode + "chat-offline-v1\x00" + c.ExpectedIdentity + "\x00" + c.RequestKey))
 	cmd := c.command(policy.Store)
+	cmd.ChatMode = c.Mode
 	cmd.Source, cmd.Collection, cmd.Records = "chat", "offline", []string{id}
 	r, _, err := a.policy.Decide(ctx, cmd)
 	if err != nil {
@@ -65,9 +84,6 @@ func (a *App) NewChat(ctx context.Context, c Decision) (string, error) {
 func (a *App) canChat() error {
 	if a.stopped {
 		return ErrStopped
-	}
-	if !a.imeDemo {
-		return ErrDenied
 	}
 	if a.backup != "" {
 		return ErrBackingUp
@@ -86,7 +102,7 @@ func (a *App) AllowChatRead(ctx context.Context, c ChatRead) (policy.Receipt, er
 	if err != nil {
 		return policy.Receipt{}, permissionError(err)
 	}
-	if !slices.Contains(s.ChatSessions(), c.Session) {
+	if !s.ChatIn(c.Session, a.mode()) {
 		return policy.Receipt{}, ErrDenied
 	}
 	cmd := c.command(policy.Read)
@@ -110,21 +126,22 @@ func (a *App) listChats(ctx context.Context) (Chats, error) {
 	if err != nil {
 		return Chats{}, permissionError(err)
 	}
-	out := Chats{Head: s.Head, Simulation: a.imeDemo}
-	if a.imeDemo {
-		ids := s.ChatSessions()
-		slices.Sort(ids)
-		for _, id := range ids {
-			v := chatSession(s, id)
-			if v.Read != "" || v.Store != "" {
-				out.Sessions = append(out.Sessions, v)
-			}
+	out := Chats{Head: s.Head, Simulation: a.imeDemo, Mode: a.mode()}
+	ids := s.ChatSessions()
+	slices.Sort(ids)
+	for _, id := range ids {
+		v := a.chatSession(s, id)
+		if v.Read != "" || v.Store != "" {
+			out.Sessions = append(out.Sessions, v)
 		}
 	}
 	return out, ctx.Err()
 }
 
-func chatSession(s policy.Status, id string) ChatSession {
+func (a *App) chatSession(s policy.Status, id string) ChatSession {
+	if !s.ChatIn(id, a.mode()) {
+		return ChatSession{}
+	}
 	return ChatSession{ID: id, Created: s.ChatCreated(id), Store: s.ChatStore(id), Read: s.ReadGrant("chat", "offline", id)}
 }
 
@@ -171,8 +188,8 @@ func (a *App) chatTurns(ctx context.Context, id string) (ChatView, error) {
 	if err != nil {
 		return ChatView{}, permissionError(err)
 	}
-	session := chatSession(s, id)
-	if !a.imeDemo || session.Read == "" {
+	session := a.chatSession(s, id)
+	if session.Read == "" {
 		return ChatView{}, ErrDenied
 	}
 	jobs, err := a.chatRecords(ctx, id)
@@ -186,6 +203,9 @@ func (a *App) chatTurns(ctx context.Context, id string) (ChatView, error) {
 	out := ChatView{Head: s.Head, Session: session, Revision: uint64(len(jobs))}
 	selected := make(map[string]bool, len(jobs))
 	for _, r := range jobs {
+		if r.Recipient.Mode != a.mode() {
+			return ChatView{}, ErrStorage
+		}
 		turn, err := a.openTurn(ctx, r, session.Read)
 		if err != nil {
 			return ChatView{}, err
@@ -264,7 +284,7 @@ func (a *App) AllowChatInput(ctx context.Context, c ChatRead) (policy.Receipt, e
 	if err != nil {
 		return policy.Receipt{}, permissionError(err)
 	}
-	session := chatSession(s, c.Session)
+	session := a.chatSession(s, c.Session)
 	if session.Read == "" || session.Store == "" {
 		return policy.Receipt{}, ErrDenied
 	}

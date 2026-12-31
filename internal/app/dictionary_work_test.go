@@ -430,7 +430,7 @@ func TestDictionaryEditRestrictedOriginAtCommit(t *testing.T) {
 				}
 			case "session":
 				s, _ := a.policy.Status()
-				revokeIME(t, a, chatSession(s, id).Read)
+				revokeIME(t, a, a.chatSession(s, id).Read)
 			case "base":
 				revokeIME(t, a, f.base.Read)
 			case "review":
@@ -501,7 +501,7 @@ func TestDictionaryEditReceiptChecksReadAndStore(t *testing.T) {
 	cmd := editSave(t, a, editView(t, a, r))
 	commitRows(t, a, cmd)
 	s, _ := a.policy.Status()
-	session := chatSession(s, id)
+	session := a.chatSession(s, id)
 	revokeIME(t, a, session.Store)
 	if again, err := a.ChangeDictionary(ctx, c); err != nil || again != r {
 		t.Error("仅查回执无需继续写入许可", err)

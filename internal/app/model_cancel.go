@@ -35,6 +35,9 @@ func (a *App) CancelModel(ctx context.Context, c ModelCancellation) (ModelJob, e
 	if err != nil {
 		return ModelJob{}, err
 	}
+	if r.Recipient.Mode != a.mode() {
+		return ModelJob{}, ErrDenied
+	}
 	if r.Cancel != nil && *r.Cancel == c.CancelCommand {
 		return r.Job, nil
 	}

@@ -73,7 +73,7 @@ func (a *App) checkReviewScope(b imeBook, s reviewScope) error {
 	if err := a.policy.CheckLookup(s.session, s.Intake, false); err != nil {
 		return permissionError(err)
 	}
-	if chatSession(b.status, s.session).Read != s.Read || b.ref(b.revision()) != s.Origin.Against {
+	if a.chatSession(b.status, s.session).Read != s.Read || b.ref(b.revision()) != s.Origin.Against {
 		return ErrConflict
 	}
 	return nil
@@ -124,7 +124,7 @@ func (a *App) reviewReceipt(ctx context.Context, c DictionaryReview, hash string
 		return DictionaryReviewed{}, err
 	}
 	defer b.proof.close()
-	if chatSession(b.status, c.Session).Read == "" {
+	if a.chatSession(b.status, c.Session).Read == "" {
 		return DictionaryReviewed{}, ErrDenied
 	}
 	events, err := a.reviewLog()

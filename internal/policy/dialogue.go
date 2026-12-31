@@ -18,6 +18,12 @@ type Message struct {
 // ChatStore 返回该会话当前的保存许可，空值禁止追加。
 func (s Status) ChatStore(session string) string { return s.chatStores[session] }
 
+// ChatIn 只核实该模式下确有此会话，另需按用途核对读写许可。
+func (s Status) ChatIn(session, mode string) bool {
+	current, ok := s.chatModes[session]
+	return ok && current == mode
+}
+
 // ChatSessions 返回已建离线会话的标识，不授予消息读权。
 func (s Status) ChatSessions() []string {
 	var ids []string

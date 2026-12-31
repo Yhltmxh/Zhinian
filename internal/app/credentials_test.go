@@ -1,0 +1,208 @@
+package app
+
+import (
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/Yhltmxh/Zhinian/internal/chat"
+	"github.com/Yhltmxh/Zhinian/internal/ime"
+	"github.com/Yhltmxh/Zhinian/internal/local"
+	"github.com/Yhltmxh/Zhinian/internal/model"
+	"github.com/Yhltmxh/Zhinian/internal/policy"
+)
+
+func deepChange() ModelChange {
+	global := model.Profile{Provider: "DeepSeek", Account: "合成全局", Endpoint: "https://api.deepseek.com/chat/completions", Protocol: "chat-completions", Name: "deepseek-flash", ContextTokens: 65536, OutputTokens: 2048}
+	dict := global
+	dict.Name, dict.Account = "deepseek-v4-pro", "合成词典"
+	return ModelChange{RequestKey: strings.Repeat("e", 32), Profiles: model.Profiles{Global: global, Dictionary: &dict}}
+}
+
+func startSession(t *testing.T, a *App, mode string) string {
+	t.Helper()
+	id, err := a.StartChat(t.Context(), ChatStart{Decision: imeDecision(t, a), Mode: mode})
+	if err != nil {
+		t.Fatal("无法建立授权会话", err)
+	}
+	if _, err = a.ChatTurns(t.Context(), id); !errors.Is(err, ErrDenied) {
+		t.Fatal("保存不能替代阅读", err)
+	}
+	if _, err = a.AllowChatRead(t.Context(), ChatRead{Decision: imeDecision(t, a), Session: id}); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+func TestOrdinaryChatAndDictionaryWithoutSettings(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	a := openApp(t, dir)
+	id := startSession(t, a, "local")
+	if _, err := a.ChatTurns(ctx, id); err != nil {
+		t.Fatal("空白实例须能打开", err)
+	}
+	saveRows(t, a, IMERef{}, []ime.Row{{ID: strings.Repeat("1", 32), Kind: "phrase", Text: "知年评估", Code: "znpg", Selected: true}})
+	allowVersion(t, a, 1)
+	found := askDictionary(t, a, id, "查短码 znpg")
+	if len(found.Entries) != 1 {
+		t.Fatal("缺少本机词条")
+	}
+	q := followDictionary(t, a, id, found.Entries[0].Ref, "把它的短码改成 pgdb")
+	ref := startEdit(t, a, q, found.Entries[0].Ref)
+	v := editView(t, a, ref)
+	if _, err := a.SaveIME(ctx, editSave(t, a, v)); err != nil {
+		t.Fatal(err)
+	}
+	allowVersion(t, a, 2)
+	closeApp(t, a)
+	a = openApp(t, dir)
+	defer closeApp(t, a)
+	list, err := a.ListChats(ctx)
+	if err != nil || list.Simulation || list.Mode != "local" || len(list.Sessions) != 1 || list.Sessions[0].ID != id {
+		t.Fatal("重启后会话不完整", err)
+	}
+	if found = askDictionary(t, a, id, "查短码 pgdb"); found.Version != 2 || len(found.Entries) != 1 || found.Entries[0].Text != "知年评估" {
+		t.Fatal("本机修改后未读到新版")
+	}
+	if _, err = a.PreviewChat(ctx, ChatQuery{Session: id, Intake: chatIntake(t, a, id), Input: chat.Input{Question: "不配置模型"}}); err == nil {
+		t.Fatal("未设置时不能预览发送")
+	}
+	hiddenChat(t, NewIMEDemo(a.data), id)
+}
+
+func hiddenChat(t *testing.T, a *App, id string) {
+	t.Helper()
+	ctx := t.Context()
+	list, err := a.ListChats(ctx)
+	if err != nil || len(list.Sessions) != 0 {
+		t.Fatal("跨模式列出历史", err)
+	}
+	if _, err = a.ChatTurns(ctx, id); !errors.Is(err, ErrDenied) {
+		t.Fatal("跨模式读会话", err)
+	}
+	if _, err = a.AllowChatRead(ctx, ChatRead{Decision: imeDecision(t, a), Session: id}); !errors.Is(err, ErrDenied) {
+		t.Fatal("跨模式授予阅读", err)
+	}
+	for _, permit := range []func() error{
+		func() error {
+			_, e := a.AllowDictionaryInput(ctx, DictionaryAccess{Head: imeDecision(t, a).head(), Session: id})
+			return e
+		},
+		func() error {
+			_, e := a.AllowEditInput(ctx, DictionaryAccess{Head: imeDecision(t, a).head(), Session: id})
+			return e
+		},
+	} {
+		if !errors.Is(permit(), ErrDenied) {
+			t.Fatal("跨模式取得会话接收许可")
+		}
+	}
+}
+
+func TestOrdinaryDeepSeekPreviewsOnly(t *testing.T) {
+	f := noteFixture(t)
+	a, ctx := f.a, t.Context()
+	q := f.choose(t)
+	if _, err := a.SetModelSettings(ctx, deepChange()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := model.SetKey(ctx, a.data, model.KeyChange{Revision: 1, Slot: "global", Action: "memory"}, local.TrialKey()); err != nil {
+		t.Fatal(err)
+	}
+	access, err := a.ModelAccess(ctx)
+	if err != nil || access.Mode != "local" || access.Keys.Global.State != "memory" || access.Keys.Dictionary.State != "missing" {
+		t.Fatal("凭据状态或模式错误", err)
+	}
+	ensureOmitted(t, access, "ZHINIAN-OFFLINE-", "Bearer", "合成全局")
+	if _, err = a.PreviewModel(ctx, q); err == nil {
+		t.Fatal("词典缺钥时不能用全局账号")
+	}
+	if _, err = model.SetKey(ctx, a.data, model.KeyChange{Revision: 1, Slot: "dictionary", Action: "memory"}, local.TrialKey()); err != nil {
+		t.Fatal(err)
+	}
+	word, err := a.PreviewModel(ctx, q)
+	if err != nil || word.Offline || word.Recipient.Mode != "local" || !word.Recipient.Override || word.Template.Version != "2" || a.ConfirmDelivery(ctx, word) != nil {
+		t.Fatal("笔记预览使用的凭据或模板错误", err)
+	}
+	id := startSession(t, a, "local")
+	for _, step := range []string{policy.Ask, policy.Understand} {
+		query := ChatQuery{Session: id, Step: step, Intake: chatIntake(t, a, id), Input: chat.Input{Question: "请核对本机预览"}}
+		v, e := a.PreviewChat(ctx, query)
+		if e != nil || v.Recipient.Mode != "local" || v.Recipient.Override != (step == policy.Understand) || v.Recipient.KeyVersion == "" || a.ConfirmDelivery(ctx, v) != nil {
+			t.Fatal("普通实例预览错误", e)
+		}
+		if _, e = a.SubmitChat(ctx, ChatSubmission{ChatQuery: query, Decision: imeDecision(t, a), Scope: v.Scope, Ticket: v.Ticket, Dispatch: true}); !errors.Is(e, ErrDenied) {
+			t.Fatal("普通实例不得提交", e)
+		}
+	}
+	if calls, e := model.UsageReport(ctx, a.data); e != nil || calls.All.Count != 0 {
+		t.Fatal("普通实例发生尝试", e)
+	}
+}
+
+func isolatedApp(t *testing.T, d *local.Data, h http.Handler) (*App, *model.Trial) {
+	t.Helper()
+	srv := httptest.NewTLSServer(h)
+	t.Cleanup(srv.Close)
+	trial, err := model.NewTrial(srv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := NewIsolated(d, trial)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a, trial
+}
+
+func TestIsolatedKeysInvalidatePreviews(t *testing.T) {
+	ctx := t.Context()
+	normal := openApp(t, t.TempDir())
+	defer closeApp(t, normal)
+	if _, e := NewIsolated(normal.data, nil); e == nil {
+		t.Fatal("没有测试装配不能开启接收端")
+	}
+	a, wire := isolatedApp(t, normal.data, http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("设置或预览发出请求") }))
+	if _, e := a.SetModelSettings(ctx, modelChange()); e == nil {
+		t.Fatal("隔离模式不能保存演示地址")
+	}
+	if _, e := a.SetModelSettings(ctx, deepChange()); e != nil {
+		t.Fatal(e)
+	}
+	change := KeyChange{Revision: 1, Slot: "global", Action: "memory"}
+	first, e := a.ChangeModelKey(ctx, change)
+	if e != nil || first.Mode != "isolated" || first.Keys.Global.State != "memory" || first.Keys.Global.Version == "" {
+		t.Fatal("未启用隔离合成凭据", e)
+	}
+	if _, e = a.ChangeModelKey(ctx, change); !errors.Is(e, ErrConflict) {
+		t.Fatal("旧页面不能盖掉更新", e)
+	}
+	id := startSession(t, a, "isolated")
+	query := ChatQuery{Session: id, Intake: chatIntake(t, a, id), Input: chat.Input{Question: "只预览"}}
+	v, e := a.PreviewChat(ctx, query)
+	if e != nil || v.Recipient.Mode != "isolated" || v.Recipient.Target != wire.Target() || a.ConfirmDelivery(ctx, v) != nil {
+		t.Fatal("未绑定隔离接收端", e)
+	}
+	change.Expected = first.Keys.Global.Version
+	next, e := a.ChangeModelKey(ctx, change)
+	if e != nil || next.Keys.Global.Version == change.Expected || a.ConfirmDelivery(ctx, v) == nil {
+		t.Fatal("同名换钥旧预览未失效", e)
+	}
+	change.Expected, change.Action = next.Keys.Global.Version, "remove"
+	gone, e := a.ChangeModelKey(ctx, change)
+	if e != nil || gone.Keys.Global.State != "missing" || wire.Handoffs() != 0 {
+		t.Fatal("移除或传输次数错误", e)
+	}
+	if _, e = a.ChatTurns(ctx, id); e != nil {
+		t.Fatal("移除后应能重开会话", e)
+	}
+	hiddenChat(t, normal, id)
+	demo := NewIMEDemo(normal.data)
+	if _, e = demo.ChangeModelKey(ctx, change); !errors.Is(e, ErrDenied) {
+		t.Fatal("固定演示可操作凭据", e)
+	}
+	hiddenChat(t, demo, id)
+}

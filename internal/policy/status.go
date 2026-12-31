@@ -49,6 +49,8 @@ type Status struct {
 	// 只在进程内关联清单与阅读许可，不能把版本指纹序列化给页面。
 	// chatStores 保留被撤销的会话号，空许可只能查看仍获准的既有消息。
 	chatStores map[string]string
+	// chatModes 与保存决定同时恢复，不能根据当前设置猜测旧会话模式。
+	chatModes map[string]string
 	// chatCreated 用原保存决定定位会话，撤销保存后仍可按读权打开。
 	chatCreated map[string]time.Time
 	reads       map[string]string
@@ -111,7 +113,7 @@ func (p *Policy) Status() (Status, error) {
 
 // 当前修订内重建有效决定。单次备份由签收任务展示和撤销，不列作可继续使用的权限。
 func (p *Policy) status(d decisions) Status {
-	result := Status{chatCreated: make(map[string]time.Time), chatStores: make(map[string]string), Head: p.head(d), simulated: make(map[string]Grant), offline: make(map[string]OfflinePermit), reads: make(map[string]string), categories: make(map[string]string), imeStores: make(map[string]string), resultStores: make(map[string]string)}
+	result := Status{chatModes: make(map[string]string), chatCreated: make(map[string]time.Time), chatStores: make(map[string]string), Head: p.head(d), simulated: make(map[string]Grant), offline: make(map[string]OfflinePermit), reads: make(map[string]string), categories: make(map[string]string), imeStores: make(map[string]string), resultStores: make(map[string]string)}
 	result.responses = make(map[string]string)
 	result.usedKeys = make(map[string]bool, len(d.Entries))
 	resultOffset := map[string]int{}
@@ -201,6 +203,7 @@ func (p *Policy) status(d decisions) Status {
 			if _, seen := result.chatStores[c.Records[0]]; seen {
 				continue
 			}
+			result.chatModes[c.Records[0]] = c.ChatMode
 			result.chatCreated[c.Records[0]] = e.Time
 			result.chatStores[c.Records[0]] = ""
 			if !revoked[id] {
