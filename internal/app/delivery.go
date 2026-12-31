@@ -17,6 +17,9 @@ func (a *App) ConfirmDelivery(ctx context.Context, result any) error {
 	if v, ok := result.(IMECandidates); ok {
 		return a.deliverCandidates(ctx, v)
 	}
+	if v, ok := result.(ModelPreview); ok {
+		return a.deliverModel(ctx, v)
+	}
 	if v, ok := result.(IMEFields); ok {
 		return a.deliverFields(ctx, v)
 	}

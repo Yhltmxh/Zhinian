@@ -87,6 +87,13 @@ func (s *Server) ime(w http.ResponseWriter, r *http.Request) {
 		// 只回本次核实的修订，不交付版本内容、建议或任何凭据。
 		head, err := s.App.CheckIMESources(ctx, q)
 		businessReply(w, 200, head, err)
+	case "/api/ime/model-preview":
+		var q app.IMEMaterials
+		if !s.command(w, r, &q) {
+			return
+		}
+		v, err := s.App.PreviewModel(ctx, q)
+		s.sendReading(w, r, v, err)
 	case "/api/ime/materials":
 		var q app.IMEMaterials
 		if !s.command(w, r, &q) {
