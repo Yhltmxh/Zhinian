@@ -3,6 +3,8 @@ import { useEffect, useEffectEvent, useState } from "react";
 import { useAction } from "../action.ts";
 import {
   feedback,
+  count,
+  record,
   request,
   SessionExpired,
   Rejected,
@@ -19,11 +21,13 @@ import {
   type Field,
   type NoteRef,
 } from "./notes.ts";
+import type { DraftActions } from "./review.ts";
 import { CandidatePane } from "./CandidatePane.tsx";
 import { sameHead, type History } from "./versions.ts";
 
 /** 与同页版本、编辑和导出共用一次权限轮询。 */
 interface Props {
+  /** 当前版明确打开后，候选可以加入同一个编辑器。 */ draft: DraftActions | null;
   /** 仅在已配对页面使用。 */ token: string;
   /** 失联、撤权和跨页通知使旧响应失效。 */ access: ReturnType<
     typeof usePermissions
@@ -52,8 +56,8 @@ const retry = "请点「重新列出笔记」后再选择。";
 const stale = "笔记或许可已变化，或暂时无法核实。" + retry;
 
 /** 只由用户动作发出目录检查、授权和预览。后台轮询仅复核已打开的一篇。 */
-export function NotePicker({ token, access, expire, list }: Props) {
-  const { status, changed, watch } = access;
+export function NotePicker({ token, access, expire, list, draft }: Props) {
+  const { status, changed, watch, refresh } = access;
   const action = useAction(expire);
   const [open, setOpen] = useState(false);
   const [vault, setVault] = useState<Directory | null>();
@@ -116,11 +120,26 @@ export function NotePicker({ token, access, expire, list }: Props) {
           controller.signal,
           AbortSignal.timeout(3000),
         ]);
-        const items = noteFields(
-          await request("/api/ime/fields", token, choice.source, signal),
+        const raw = await request(
+          "/api/ime/fields",
+          token,
           choice.source,
-          status,
+          signal,
         );
+        if (controller.signal.aborted) return;
+        // 另一页或子面板的授权回执可能晚于字段查询。先隐藏，重查许可后仍须复核原件。
+        if (
+          record(raw) &&
+          record(raw.head) &&
+          raw.head.identity === status.head.identity &&
+          count(raw.head.revision) &&
+          raw.head.revision > status.head.revision
+        ) {
+          setVerified(null);
+          refresh();
+          return;
+        }
+        const items = noteFields(raw, choice.source, status);
         if (controller.signal.aborted || !valid(status, q.read)) return;
         const same =
           items.length === choice.options.length &&
@@ -172,6 +191,7 @@ export function NotePicker({ token, access, expire, list }: Props) {
     identity,
     revision,
     watch,
+    refresh,
     action.pending,
     verified,
     busy,
@@ -447,6 +467,7 @@ export function NotePicker({ token, access, expire, list }: Props) {
           token={token}
           access={access}
           expire={expire}
+          draft={draft}
           selection={choice.preview}
           visible={!!visible}
           list={list}

@@ -1,5 +1,6 @@
 /** 按行分组显示保存版差异。比较不会选定部署基准。 */
 import { useState } from "react";
+import { useSourceCheck } from "./useSourceCheck.ts";
 import { useAction } from "../action.ts";
 import { request, Rejected } from "../api.ts";
 import type { usePermissions } from "../usePermissions.ts";
@@ -106,6 +107,16 @@ export function Comparison({
     candidates.find((v) => v.version === choice) ??
     candidates.find((v) => v.version < target.version) ??
     candidates[0];
+  const sources = useSourceCheck(token, status, expire, {
+    versions:
+      changes && expanded
+        ? list.versions.filter(
+            (v) =>
+              v.linked &&
+              (v.version === origin?.version || v.version === target.version),
+          )
+        : [],
+  });
   if (!status || !origin) return null;
   const missing = !origin.read ? origin : !target.read ? target : null;
   const { revision } = list;
@@ -180,7 +191,12 @@ export function Comparison({
       </div>
       {missing && <p>比较需分别授权读取两版，读权包含排除行。</p>}
       {action.error && <p role="alert">{action.error}</p>}
-      {expanded && changes && <Difference changes={changes} />}
+      {sources.denied && (
+        <p role="alert">无法核实比较所需的笔记来源，请重新选择可读版本。</p>
+      )}
+      {expanded && changes && sources.verified && (
+        <Difference changes={changes} />
+      )}
     </details>
   );
 }

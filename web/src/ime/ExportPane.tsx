@@ -1,5 +1,6 @@
 /** 导出只接受已保存版本。本页核对目标、回执与部署口径，签收后由后台负责发布。 */
 import { useState, useRef, useEffect } from "react";
+import { useSourceCheck } from "./useSourceCheck.ts";
 import { useAction } from "../action.ts";
 import { feedback, Rejected } from "../api.ts";
 import { messagesChanged } from "../messages/useMessages.ts";
@@ -342,6 +343,10 @@ function Options(props: OptionsProps) {
           </button>
           {action.error && <p role="alert">{action.error}</p>}
         </>
+      ) : panel.blocked === "denied" ? (
+        <p role="alert">
+          无法核实上次导出的来源。请核对许可，或重建后另选独立空目录。
+        </p>
       ) : mode && !panel.blocked ? (
         <Review
           key={basis}
@@ -363,6 +368,7 @@ function Options(props: OptionsProps) {
 }
 
 function Review({
+  list,
   token,
   expire,
   scope,
@@ -377,11 +383,20 @@ function Review({
     value: ExportPreview;
     current: ReturnType<typeof permissions.watch>;
   } | null>(null);
+  const sources = useSourceCheck(token, status, expire, {
+    versions: list.versions.filter(
+      (v) =>
+        v.linked &&
+        [scope.output, scope.last, scope.baseline].some(
+          (r) => r?.version === v.version,
+        ),
+    ),
+  });
   const [keep, setKeep] = useState(false);
   const title = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
-    if (offer) title.current?.focus();
-  }, [offer]);
+    if (offer && sources.verified) title.current?.focus();
+  }, [offer, sources.verified]);
   function preview() {
     const current = permissions.watch();
     action.submit(
@@ -396,6 +411,25 @@ function Review({
       (value) => setOffer({ value, current }),
     );
   }
+  if (!sources.verified)
+    return sources.denied ? (
+      <>
+        <p role="alert">
+          无法核实导出所需的笔记来源，已撤下预览。请核对许可，或重建后另选独立空目录。
+        </p>
+        <button
+          onClick={() => {
+            setKeep(false);
+            setOffer(null);
+            sources.retry();
+          }}
+        >
+          重新核实来源
+        </button>
+      </>
+    ) : (
+      <p role="status">正在核实笔记来源…</p>
+    );
   if (!offer)
     return (
       <>

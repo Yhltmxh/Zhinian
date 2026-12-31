@@ -63,7 +63,11 @@ export function Tables({ value, rows, locate }: TableProps) {
           className="ime-warning"
         >
           <span>
-            第 {n.line} 行与第 {n.related} 行{reason[n.reason]}
+            第 {n.line} 行与第 {n.related} 行
+            {(n.reason === "shortcut" || n.reason === "cross") &&
+            (rows[n.line - 1]?.origin || rows[n.related - 1]?.origin)
+              ? "的编码冲突，涉及建议的行须换码或排除。"
+              : reason[n.reason]}
           </span>
           {locate &&
             [n.line, n.related].map((line) => (

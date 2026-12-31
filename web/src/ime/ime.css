@@ -179,10 +179,11 @@
     gap: 8px;
     border-top: 1px solid var(--line);
   }
-  .ime-line button {
+  .ime-line > button {
     grid-column: 2;
     grid-row: 1;
   }
+  .ime-line .ime-trace,
   .ime-line textarea,
   .ime-line [role="alert"] {
     grid-column: 1/-1;
@@ -396,15 +397,45 @@
 }
 .ime-candidate {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(12rem, 100%), 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 12px 20px;
   padding: 18px 0;
   border-top: 1px solid var(--line);
   overflow-wrap: anywhere;
+}
+@media (max-width: 760px) {
+  .ime-candidate {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+  }
 }
 .ime-candidate p {
   margin: 6px 0;
 }
 .ime-candidate > div {
   min-width: 0;
+}
+
+.ime-trace {
+  grid-column: 2 / -1;
+  overflow-wrap: anywhere;
+}
+.ime-trace small {
+  flex: 1 1 14rem;
+}
+.ime-candidate > .ime-origin,
+.ime-row-actions {
+  grid-column: 1 / -1;
+}
+.ime-review-access,
+.ime-rejected {
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+}
+.ime-review-access small {
+  margin-right: 16px;
+}
+.ime-rejected summary {
+  cursor: pointer;
+  color: var(--muted);
 }

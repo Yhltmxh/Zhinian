@@ -16,6 +16,7 @@ import {
   type Head,
   type Permissions,
 } from "../permissions.ts";
+import { parseRow, withOrigins } from "./rows.ts";
 import { parseTables, type Entry, type Preview } from "./preview.ts";
 
 /** 只标识版本与读权。缺少读权也可浏览版本号。 */
@@ -27,6 +28,7 @@ export interface VersionRef {
 /** 当前数据根下已经提交成功的版本。 */
 export interface Version extends VersionRef {
   /** 本机保存时刻，排序只按版本号。 */ saved: string;
+  /** 获准读取的版本含笔记出处，显示期间须另核来源。 */ linked?: true;
   /** 重建另存时单独提示，输出需要独立空目录。 */ rebuilt?: true;
 }
 
@@ -85,6 +87,7 @@ export function history(value: unknown, status: Permissions): History {
     if (
       !record(v) ||
       v.version !== version ||
+      ("linked" in v && (v.linked !== true || !v.read)) ||
       ("rebuilt" in v && (v.rebuilt !== true || version === 1)) ||
       !instant(v.saved) ||
       typeof v.read !== "string" ||
@@ -95,29 +98,11 @@ export function history(value: unknown, status: Permissions): History {
       version,
       read: v.read,
       saved: v.saved,
+      ...(v.linked === true ? { linked: true } : {}),
       ...(v.rebuilt === true ? { rebuilt: true } : {}),
     };
   });
   return { head: status.head, revision, versions };
-}
-
-/** 校验行的基本类型和标识，词表拼写与字节生成由后台负责。 */
-export function parseRow(v: unknown): Entry {
-  if (
-    !record(v) ||
-    typeof v.id !== "string" ||
-    !/^[0-9a-f]{32}$/.test(v.id) ||
-    (v.kind !== "word" && v.kind !== "phrase") ||
-    typeof v.selected !== "boolean" ||
-    typeof v.text !== "string" ||
-    typeof v.code !== "string" ||
-    !v.text ||
-    !v.code ||
-    /[\t\r\n\u0000]/u.test(v.text + v.code)
-  )
-    return invalid();
-  const { id, kind, selected, text, code } = v;
-  return { id, kind, selected, text, code };
 }
 
 /** 核对所选版、读权、行号及独立文件，后台不能借打开版本交付别人的回执。 */
@@ -140,7 +125,10 @@ export function opened(
     v.rows.length > 1000
   )
     return invalid();
-  const rows = v.rows.map(parseRow);
+  if ("linked" in ref && ref.linked === true && !("traces" in v))
+    return invalid();
+  const plain = v.rows.map(parseRow);
+  const rows = "traces" in v ? withOrigins(plain, v.traces) : plain;
   if (new Set(rows.map((row) => row.id)).size !== rows.length) return invalid();
   const tables = parseTables(v, rows);
   if (tables.errors.length) return invalid();
@@ -225,7 +213,7 @@ export async function readVersion(
   const data = await request("/api/ime/open", token, ref, signal);
   if (!current(latest, ref.read) || signal.aborted)
     throw new Rejected("本版权限已变化，请重新选择并打开。");
-  return opened(data, latest, ref, revision);
+  return opened(data, latest, { ...choice, ...ref }, revision);
 }
 
 /** 保存只引用已核对的预览。结果不明时按历史核对，不自动发送第二次。 */

@@ -16,15 +16,8 @@ import {
   type Permissions,
 } from "../permissions.ts";
 
-/** 编辑状态只保留在本页，ID 不随筛选、修改或排除改变。 */
-export interface Entry {
-  /** 临时新增时由本页随机生成。 */ id: string;
-  /** 决定适用的编码规则。 */ kind: "word" | "phrase";
-  /** 保留原始字符，校验失败不自动修剪。 */ text: string;
-  /** 分音节小写拼音或连续短码。 */ code: string;
-  /** 排除行仍要接受校验。 */ selected: boolean;
-}
-
+import { draftChanges, wireRows, type Entry, type Changes } from "./rows.ts";
+export type { Entry } from "./rows.ts";
 const errors = {
   phrase:
     "请填 1 至 256 个字符的单行文本，不以 # 开头，去除首尾空白、Tab 和控制符。",
@@ -59,6 +52,8 @@ export interface Preview {
   /** 预览对应的预期新版本号。 */ version: number;
   /** 与当前许可清单匹配后才展示。 */ grant: string;
   /** 到期后重新决定是否临时接收。 */ expires: string;
+  /** 编辑来源可读时由后台重算的选用项差异。 */ changes?: Changes;
+  /** 建议有冲突，不能使用手填保留选项。 */ blocked?: true;
   /** 有任一错误都不提供半份文件。 */ errors: Problem[];
   /** 未合并的重码提示。 */ notices: Conflict[];
   /** 选中的短语数。 */ phrases: number;
@@ -229,10 +224,29 @@ export function parsePreview(
   v: unknown,
   grant: string,
   rows: Entry[],
+  before?: Entry[],
 ): Preview {
   if (!record(v) || !grantID(grant) || v.grant !== grant || !instant(v.expires))
     return invalid();
-  return { grant, expires: v.expires, ...parseTables(v, rows) };
+  const tables = parseTables(v, rows);
+  const blocked = tables.notices.some(
+    (n) =>
+      (n.reason === "shortcut" || n.reason === "cross") &&
+      (!!rows[n.line - 1]?.origin || !!rows[n.related - 1]?.origin),
+  );
+  const compare = before !== undefined && !tables.errors.length;
+  if (
+    (blocked ? v.blocked !== true : "blocked" in v) ||
+    compare !== "changes" in v
+  )
+    return invalid();
+  return {
+    grant,
+    expires: v.expires,
+    ...tables,
+    ...(blocked ? { blocked: true } : {}),
+    ...(compare ? { changes: draftChanges(v.changes, before, rows) } : {}),
+  };
 }
 
 /** 保存前和读回时共用相同的版本、诊断与输出字节约束。 */
@@ -306,6 +320,7 @@ export async function previewBatch(
     /** 主动选择不读取任何旧行。 */ rebuildEmpty?: true;
   } = { base: 0 },
   remember?: (id: string) => void,
+  before?: Entry[],
 ) {
   const cmd = { ...decision(status.head), ...origin };
   if (remember) {
@@ -349,9 +364,15 @@ export async function previewBatch(
   )
     throw interrupted();
   const v = parsePreview(
-    await request("/api/ime/preview", token, { grant, rows }, signal),
+    await request(
+      "/api/ime/preview",
+      token,
+      { grant, rows: wireRows(rows) },
+      signal,
+    ),
     grant,
     rows,
+    before,
   );
   if (
     signal.aborted ||
