@@ -7,6 +7,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/Yhltmxh/Zhinian/internal/model"
 	"github.com/Yhltmxh/Zhinian/internal/policy"
@@ -38,6 +40,32 @@ func jobsPanel(t *testing.T, a *App) ModelJobs {
 	}
 	ensureOmitted(t, v, "重庆", "PostgreSQL", "znpg", "原文", "其他标记", "内部样本", "合成编号", "正文", "api_key", "cost", "completion_tokens")
 	return v
+}
+
+// 只有甲有一份固定回答。两行分别对应甲乙，两列分别统计同步接管和实收。
+func countOffline(t *testing.T, recipient model.Recipient, q IMEMaterials, j ModelJob, counts *[2][2]int) model.Transfer {
+	return func(r model.Recipient, body string, late func(string) error) func(context.Context) model.Reply {
+		i := 0
+		if r != recipient {
+			i = 1
+		}
+		counts[i][0]++
+		if i == 1 || counts[i][0] != 1 {
+			t.Fatal("乙或多余请求接管")
+		}
+		for _, marker := range []string{"其他标记", "合成编号", "内部样本", "正文", "别名", "znpg", j.Approval, j.ID, q.Note, q.Read, "NOT_EMAIL"} {
+			if strings.Contains(body, marker) {
+				t.Error("传入非选材料")
+			}
+		}
+		if strings.Count(body, "重庆银行接口联调") != 1 || strings.Count(body, "PostgreSQL") != 1 {
+			t.Error("缺少选材")
+		}
+		return func(context.Context) model.Reply {
+			counts[i][1]++
+			return model.Reply{Finish: "stop", Content: exampleAnswer, Usage: `{"prompt_tokens":120,"completion_tokens":30,"cost":"NOT_PRICE"}`}
+		}
+	}
 }
 
 func TestOfflineSubmitAndReuse(t *testing.T) {
@@ -94,28 +122,7 @@ func TestOfflineSubmitAndReuse(t *testing.T) {
 		t.Fatal("签收提前执行")
 	}
 	counts := [2][2]int{}
-	a.transfer = func(r model.Recipient, body string, late func(string) error) func(context.Context) model.Reply {
-		i := 0
-		if r != v.Recipient {
-			i = 1
-		}
-		counts[i][0]++
-		if i == 1 || counts[i][0] != 1 {
-			t.Error("乙或多余请求接管")
-		}
-		for _, marker := range []string{"其他标记", "合成编号", "内部样本", "正文", "别名", "znpg", j.Approval, j.ID, q.Note, q.Read, "NOT_EMAIL"} {
-			if strings.Contains(body, marker) {
-				t.Error("传入非选材料")
-			}
-		}
-		if strings.Count(body, "重庆银行接口联调") != 1 || strings.Count(body, "PostgreSQL") != 1 {
-			t.Error("缺少选材")
-		}
-		return func(context.Context) model.Reply {
-			counts[i][1]++
-			return model.Reply{Finish: "stop", Content: exampleAnswer, Usage: `{"prompt_tokens":120,"completion_tokens":30,"cost":"NOT_PRICE"}`}
-		}
-	}
+	a.transfer = countOffline(t, v.Recipient, q, j, &counts)
 	set := modelChange()
 	set.RequestKey = secondKey
 	set.ExpectedRevision = 1
@@ -219,6 +226,45 @@ func TestOfflineBeforeTransfer(t *testing.T) {
 			}
 			if _, err := a.ModelCandidates(t.Context(), ModelReview{Job: j.ID, Against: f.base}); err == nil {
 				t.Fatal("拒绝后能查候选")
+			}
+		})
+	}
+}
+
+// 用独立副本对照批准到期前一秒和截止时刻。排队后切换默认模型也不能续期。
+func TestOfflineQueuedDeadline(t *testing.T) {
+	for _, before := range []bool{true, false} {
+		synctest.Test(t, func(t *testing.T) {
+			f, q, v := setupModelPreview(t)
+			a := f.a
+			a.imeDemo = true
+			c := offlineDecision(t, a, q)
+			j := submitted(t, a, c)
+			set := modelChange()
+			set.RequestKey, set.ExpectedRevision, set.Profiles.Global.Name = secondKey, 1, "other"
+			if _, err := a.SetModelSettings(t.Context(), set); err != nil {
+				t.Fatal(err)
+			}
+			var counts [2][2]int
+			a.transfer = countOffline(t, v.Recipient, q, j, &counts)
+			delay := time.Until(time.Unix(c.Ticket.Expires, 0))
+			if before {
+				delay -= time.Second
+			}
+			time.Sleep(delay)
+			if err := a.runModels(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			panel := jobsPanel(t, a)
+			if len(panel.Jobs) != 1 || panel.Jobs[0].ID != j.ID || panel.Gap {
+				t.Fatal("没有查回原任务")
+			}
+			if before {
+				if counts != [2][2]int{{1, 1}, {0, 0}} || panel.Usage.All.Count != 1 || panel.Jobs[0].State != "waiting_review" {
+					t.Fatal("截止前未按原批准交接")
+				}
+			} else if counts != [2][2]int{} || len(panel.Usage.Tasks) != 0 || panel.Jobs[0].State != "not_sent" {
+				t.Fatal("到期时没有在登记和接管前停止")
 			}
 		})
 	}
