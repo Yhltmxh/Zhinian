@@ -71,7 +71,10 @@ func TestOfflineCallHardStop(t *testing.T) {
 			}
 			c := exec.CommandContext(t.Context(), exe, "-test.run=^TestOfflineCallHardStop$")
 			c.Dir = dir
-			c.Env = append(os.Environ(), "ZHINIAN_ATTEMPT_STOP="+x.at, "TMPDIR="+dir, "TEMP="+dir, "TMP="+dir, "LOCALAPPDATA="+dir)
+			c.Env = []string{"ZHINIAN_ATTEMPT_STOP=" + x.at}
+			for _, key := range []string{"TMPDIR", "TEMP", "TMP", "HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA"} {
+				c.Env = append(c.Env, key+"="+dir)
+			}
 			err = c.Run()
 			var exit *exec.ExitError
 			if !errors.As(err, &exit) || exit.ExitCode() != 74 {

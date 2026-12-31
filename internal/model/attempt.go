@@ -47,6 +47,8 @@ type intent struct {
 	Approval string `json:"approval"`
 	// Recipient 包括服务、账号、模型、技术上限及选项修订的指纹。
 	Recipient string `json:"recipient"`
+	// Service 固定模拟服务主机，用于暂停同一平台的后续请求，不按本地别名判断。
+	Service string `json:"service"`
 	// Model 是用户核对过的模型标识，汇总时不得改用最新设置。
 	Model string `json:"model"`
 	// Request 由调用入口从最终不可变载荷计算，不存请求正文。
@@ -71,7 +73,7 @@ func (c intent) valid() bool {
 	if !stepPattern.MatchString(c.Step) || !modelName.MatchString(c.Model) || len(c.Approval) != 65 || c.Approval[0] != 'G' || len(c.Evidence) == 0 || len(c.Evidence) > 130 {
 		return false
 	}
-	for _, v := range []string{c.Job, c.Scope, c.Approval[1:], c.Recipient, c.Request, c.Result} {
+	for _, v := range []string{c.Job, c.Scope, c.Approval[1:], c.Recipient, c.Service, c.Request, c.Result} {
 		if !digestPattern.MatchString(v) {
 			return false
 		}
@@ -117,6 +119,8 @@ type attempt struct {
 	Started time.Time `json:"started"`
 	// Answer 只允许完整离线回答的摘要。对应字节由随程序交付的固定样本保留。
 	Answer string `json:"answer,omitzero"`
+	// Resumed 仅在用户另批后记下所核对的服务限流记录，完整回答才可解除暂停。
+	Resumed string `json:"resumed,omitzero"`
 	// Failure 在明确失败时才生成，确保先于失败签发的批准不能作为重批。
 	Failure string `json:"failure,omitzero"`
 	// Tokens 只留三个读数，缺失时与已知为零分别处理。
@@ -129,6 +133,9 @@ func attemptID(job string) string { return hashBytes([]byte("offline-attempt-v1\
 func (a attempt) valid() bool {
 	u := a.usage()
 	if u.Input < -2 || u.Output < -2 || u.Total < -3 || a.Started.IsZero() {
+		return false
+	}
+	if a.Resumed != "" && (!digestPattern.MatchString(a.Resumed) || a.Intent.Retry == "") {
 		return false
 	}
 	if a.failed() && !digestPattern.MatchString(a.Failure) || !a.failed() && a.Failure != "" {
@@ -220,7 +227,7 @@ func prepare(ctx context.Context, d *local.Data, c intent, grant permission) (at
 	if previous.Retry != grant.retry {
 		return attempt{}, false, ErrConflict
 	}
-	a, err := writeAttempt(d, attempt{Schema: 1, ID: attemptID(c.Job), Simulation: true, Started: time.Now().UTC(), Intent: c, State: prepared})
+	a, err := writeAttempt(d, attempt{Schema: 1, ID: attemptID(c.Job), Simulation: true, Started: time.Now().UTC(), Intent: c, Resumed: previous.limit, State: prepared})
 	return a, err == nil, err
 }
 

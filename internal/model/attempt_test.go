@@ -15,7 +15,7 @@ import (
 func id(s string) string { return strings.Repeat(s, 64) }
 
 func firstIntent() intent {
-	return intent{Job: id("1"), Step: "dictionary.suggest", Scope: id("2"), Approval: "G" + id("3"), Recipient: id("4"), Model: "offline-test", Request: id("5"), Result: id("6"), Evidence: []string{id("7"), id("8")}}
+	return intent{Job: id("1"), Step: "dictionary.suggest", Scope: id("2"), Approval: "G" + id("3"), Recipient: id("4"), Service: id("f"), Model: "offline-test", Request: id("5"), Result: id("6"), Evidence: []string{id("7"), id("8")}}
 }
 
 func TestAttemptAtomicReplay(t *testing.T) {

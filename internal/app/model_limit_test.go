@@ -1,0 +1,91 @@
+package app
+
+import (
+	"context"
+	"github.com/Yhltmxh/Zhinian/internal/model"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestOfflineLimitPausesSameService(t *testing.T) {
+	f, q, _ := setupModelPreview(t)
+	a, ctx := f.a, t.Context()
+	a.imeDemo = true
+	for _, name := range []string{"第二.md", "第三.md"} {
+		if err := os.WriteFile(filepath.Join(filepath.Dir(f.file), name), []byte(dictionaryNote), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dirs, err := a.Directories(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	list, err := a.ListIMENotes(ctx, IMENoteList{ID: dirs.Vault.ID, Read: q.Read})
+	if err != nil {
+		t.Fatal(err)
+	}
+	choices := map[string]IMEMaterials{}
+	for _, item := range list.Items {
+		if item.Path != "第二.md" && item.Path != "第三.md" {
+			continue
+		}
+		next := f
+		next.note.Note = item.ID
+		choices[item.Path] = next.choose(t)
+	}
+	first := submitted(t, a, offlineDecision(t, a, q))
+	second := submitted(t, a, offlineDecision(t, a, choices["第二.md"]))
+	change := modelChange()
+	change.RequestKey = secondKey
+	change.ExpectedRevision = 1
+	change.Profiles.Global.Endpoint = "https://other.example.invalid/v1/chat/completions"
+	change.Profiles.Global.Provider = "平台乙"
+	change.Profiles.Global.Name = "model-b"
+	if _, err = a.SetModelSettings(ctx, change); err != nil {
+		t.Fatal(err)
+	}
+	third := submitted(t, a, offlineDecision(t, a, choices["第三.md"]))
+	var counts [2]int
+	a.transfer = func(r model.Recipient, _ string, _ func(string) error) func(context.Context) model.Reply {
+		if r.Profile.Name == "model-b" {
+			counts[1]++
+			return func(context.Context) model.Reply { return model.Reply{Finish: "stop", Content: exampleAnswer} }
+		}
+		counts[0]++
+		return func(context.Context) model.Reply { return model.Reply{Finish: "limit", Usage: `{"total_tokens":0}`} }
+	}
+	if err := a.runModels(ctx); err != nil {
+		t.Fatal(err)
+	}
+	panel := jobsPanel(t, a)
+	states := map[string]string{}
+	for _, j := range panel.Jobs {
+		states[j.ID] = j.State
+	}
+	if counts != [2]int{1, 1} || states[first.ID] != "limited" || states[second.ID] != "paused" || states[third.ID] != "waiting_review" || panel.Usage.All.Count != 2 {
+		t.Fatal("限流后未暂停同服务，或阻塞独立服务", counts, states[first.ID], states[second.ID], states[third.ID])
+	}
+	// 换回甲先核对本次限制。必须另批一次，且仅在取得完整应答后解除同服务暂停。
+	change = modelChange()
+	change.ExpectedRevision = 2
+	change.RequestKey = "abcdabcdabcdabcdabcdabcdabcdabcd"
+	if _, err = a.SetModelSettings(ctx, change); err != nil {
+		t.Fatal(err)
+	}
+	retry := offlineDecision(t, a, choices["第二.md"])
+	if retry.Retry == "" {
+		t.Fatal("甲恢复前未要求用户另批")
+	}
+	a.transfer = model.Fixed(exampleAnswer)
+	renewed := submitted(t, a, retry)
+	if err = a.runModels(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if v, err := a.ModelCandidates(ctx, ModelReview{Job: renewed.ID, Against: f.base}); err != nil || len(v.Items) != 2 {
+		t.Fatal("甲恢复后不能另批", err)
+	}
+	if c := offlineDecision(t, a, choices["第三.md"]); c.Retry != "" {
+		t.Fatal("恢复后无关材料仍被旧限流阻断")
+	}
+}

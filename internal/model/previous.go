@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"net/url"
 	"slices"
 	"strings"
 
@@ -25,6 +26,16 @@ type Previous struct {
 	Pending bool
 	// Retry 非空时须提示可能重复调用，并将核对过的这组失败证据交给用户另批。
 	Retry string
+	limit string
+}
+
+// freeze 已验证接收方是 HTTPS 端点。不同模型、账号别名或路径不能绕过同主机的服务暂停。
+func (q Request) service() string {
+	u, err := url.Parse(q.Recipient.Profile.Endpoint)
+	if err != nil {
+		return ""
+	}
+	return hashBytes([]byte(strings.ToLower(u.Hostname())))
 }
 
 // Previous 用本次已固定的原件和选项查重，不登记和发送。
@@ -40,7 +51,7 @@ func (q Request) Previous(ctx context.Context, d *local.Data) (Previous, error) 
 	lock := d.CommitLock()
 	lock.Lock()
 	defer lock.Unlock()
-	_, prev, err := scan(ctx, d, intent{Result: result, Step: q.Template.Step, Evidence: plan.Evidence()})
+	_, prev, err := scan(ctx, d, intent{Result: result, Service: q.service(), Step: q.Template.Step, Evidence: plan.Evidence()})
 	return prev, err
 }
 
@@ -57,7 +68,8 @@ func scan(ctx context.Context, d *local.Data, c intent) (attempt, Previous, erro
 	slices.Sort(ids)
 	var prior attempt
 	var prev Previous
-	var failures strings.Builder
+	var failures, limits strings.Builder
+	resumed := map[string]bool{}
 	for _, id := range ids {
 		if err := ctx.Err(); err != nil {
 			return attempt{}, Previous{}, err
@@ -65,6 +77,15 @@ func scan(ctx context.Context, d *local.Data, c intent) (attempt, Previous, erro
 		a, err := readAttempt(d, id)
 		if err != nil {
 			return attempt{}, Previous{}, err
+		}
+		if a.Intent.Service == c.Service {
+			if a.State == limited {
+				limits.WriteString(a.ID)
+				limits.WriteString(a.Failure)
+			}
+			if a.State == received && a.Resumed != "" {
+				resumed[a.Resumed] = true
+			}
 		}
 		switch {
 		case a.Intent.Job == c.Job:
@@ -84,6 +105,14 @@ func scan(ctx context.Context, d *local.Data, c intent) (attempt, Previous, erro
 				failures.WriteString(a.ID)
 				failures.WriteString(a.Failure)
 			}
+		}
+	}
+	if limits.Len() > 0 {
+		// 只解除用户核对过并已经恢复的那一组限流；新一次限流仍须再次确认。
+		key := hashBytes([]byte(limits.String()))
+		if !resumed[key] {
+			prev.limit = key
+			failures.WriteString(key)
 		}
 	}
 	if failures.Len() > 0 {
