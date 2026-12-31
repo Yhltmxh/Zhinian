@@ -285,7 +285,8 @@ function activity(v: unknown) {
 export function chatJobs(v: unknown) {
   if (
     !record(v) ||
-    Object.keys(v).length !== 10 ||
+    Object.keys(v).length !== ("cleanupPending" in v ? 11 : 10) ||
+    ("cleanupPending" in v && v.cleanupPending !== true) ||
     typeof v.gap !== "boolean" ||
     typeof v.simulation !== "boolean" ||
     !Array.isArray(v.jobs)
@@ -324,6 +325,7 @@ export function chatJobs(v: unknown) {
     head: head(v.head),
     simulation: v.simulation,
     gap: v.gap,
+    cleanupPending: v.cleanupPending === true,
     jobs,
     questions,
     intent,

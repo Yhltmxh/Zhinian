@@ -186,8 +186,10 @@ type Outcome struct {
 	// Result 是调用前确定的业务复用键。
 	Result string
 	// Staged 只说明该尝试尚有暂存。业务使用时仍须通过 ReadResponse。
-	Staged        bool
-	answer, scope string
+	Staged bool
+	// CleanupPending 仅在本次恢复发现未发布临时件无法安全清理时为真，不改变送达和用量。
+	CleanupPending bool
+	answer, scope  string
 }
 
 // Matches 只核对完整回答的摘要。调用方须从固定样本或原尝试的授权暂存取得字节。

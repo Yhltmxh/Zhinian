@@ -36,6 +36,15 @@ func (a *App) watchResponses(parent context.Context) func() {
 	}
 }
 
+// 单个临时件异常不阻断送达核账。唤醒独立清理循环，统一复核所有遗留项和提示。
+func (a *App) recoverResponse(job ModelJob, result string) (model.Outcome, error) {
+	out, err := model.Recover(a.data, job.ID, job.Approval, result)
+	if out.CleanupPending {
+		a.notifyCleanup()
+	}
+	return out, err
+}
+
 func (a *App) notifyCleanup() {
 	select {
 	case a.cleanup <- struct{}{}:
@@ -46,20 +55,28 @@ func (a *App) notifyCleanup() {
 // 新回执、拒存和撤权即时唤醒。最早到期时重查；异常或仍有暂存时也定期重核，避免错过换授。
 func (a *App) checkResponses(ctx context.Context) time.Duration {
 	refs, err := model.PendingResponses(ctx, a.data)
-	if err == nil && len(refs) == 0 {
-		return 0
-	}
+	pending := err != nil
 	next := time.Now().Add(20 * time.Second)
 	for _, ref := range refs {
 		if ctx.Err() != nil {
 			return 0
 		}
 		expires, e := a.checkResponse(ctx, ref)
-		if e == nil && expires > 0 {
+		if e != nil {
+			pending = true
+		} else if expires > 0 {
 			if deadline := time.Unix(expires, 0); deadline.Before(next) {
 				next = deadline
 			}
 		}
+	}
+	a.mu.Lock()
+	if ctx.Err() == nil {
+		a.cleanupPending = pending
+	}
+	a.mu.Unlock()
+	if !pending && len(refs) == 0 {
+		return 0
 	}
 	return max(time.Until(next), time.Millisecond)
 }

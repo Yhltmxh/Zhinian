@@ -77,11 +77,11 @@ func checkOutcome(d *local.Data, job, approval, result, action, detail string) (
 		return Outcome{}, ErrConflict
 	}
 	old := a.State
+	var cleanupPending bool
 	switch action {
 	case "recover":
-		if a.Intent.Mode == "isolated" && d.DiscardResponseWrites(id) != nil {
-			return Outcome{}, ErrStorage
-		}
+		// 临时件受损要独立报给清理循环，不能借它干预双槽已经证明的发送意图。
+		cleanupPending = a.Intent.Mode == "isolated" && d.DiscardResponseWrites(id) != nil
 		switch old {
 		case prepared:
 			a.State = notSent
@@ -134,5 +134,7 @@ func checkOutcome(d *local.Data, job, approval, result, action, detail string) (
 			return Outcome{}, err
 		}
 	}
-	return a.outcome(), nil
+	out := a.outcome()
+	out.CleanupPending = cleanupPending
+	return out, nil
 }

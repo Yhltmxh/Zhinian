@@ -116,6 +116,13 @@ test("三种用途按同一时点核账，不能漏项、重复或混入任务�
     models: [],
   };
   assert.equal(chatJobs(panel).overall.count, 0);
+  assert.equal(chatJobs(panel).cleanupPending, false);
+  assert.equal(
+    chatJobs({ ...panel, cleanupPending: true }).cleanupPending,
+    true,
+  );
+  for (const cleanupPending of [false, ".writing-response-", 1, {}, null])
+    assert.throws(() => chatJobs({ ...panel, cleanupPending }));
   const one = { known: "40", missing: 0, conflicts: 0, overflow: false };
   const missing = { ...z, missing: 1 };
   const total = {

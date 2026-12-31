@@ -118,7 +118,7 @@ func (a *App) settleWords(ctx context.Context, r *modelRecord, out model.Outcome
 
 // 提交结果后立即撤下两代暂存。调用方持任务锁，续办时不能因缺少读权而读取结果正文。
 func (a *App) releaseWords(r modelRecord) error {
-	out, err := model.Recover(a.data, r.Job.ID, r.Job.Approval, r.Result)
+	out, err := a.recoverResponse(r.Job, r.Result)
 	if err != nil || out.State != "received" {
 		return ErrStorage
 	}
@@ -163,7 +163,7 @@ func (a *App) checkWordStage(ctx context.Context, want modelRecord, sourceLost b
 	if err != nil || r.Job != want.Job {
 		return false, err
 	}
-	out, err := model.Recover(a.data, r.Job.ID, r.Job.Approval, r.Result)
+	out, err := a.recoverResponse(r.Job, r.Result)
 	if err != nil {
 		return false, modelError(err)
 	}

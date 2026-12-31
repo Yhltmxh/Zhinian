@@ -212,7 +212,7 @@ func (a *App) modelStep(ctx, work, transport context.Context, r *modelRecord, fr
 
 // 只把本次调用明确报告的接管前失败当作未发证据。等待完成后即使回执缺失也不能推断未发。
 func (a *App) settleModel(ctx context.Context, r *modelRecord, before bool, dispatchErr error) (string, error) {
-	outcome, err := model.Recover(a.data, r.Job.ID, r.Job.Approval, r.Result)
+	outcome, err := a.recoverResponse(r.Job, r.Result)
 	if err != nil {
 		return "", modelError(err)
 	}

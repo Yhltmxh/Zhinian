@@ -27,6 +27,8 @@ type ChatJobs struct {
 	Simulation bool `json:"simulation"`
 	// Gap 表示有任务缺少原尝试，仍可查进度，但不能将空汇总理解为零次。
 	Gap bool `json:"gap"`
+	// CleanupPending 提醒本机仍有无法安全清理的项目，不提供任何目录、任务或回答线索。
+	CleanupPending bool `json:"cleanupPending,omitzero"`
 	// Jobs 只含会话签收的轮次。
 	Jobs []ChatActivity `json:"jobs"`
 	// Questions 只计普通问答。
@@ -58,7 +60,7 @@ func (a *App) listChatJobs(ctx context.Context) (ChatJobs, error) {
 	if err != nil {
 		return ChatJobs{}, permissionError(err)
 	}
-	out := ChatJobs{Head: s.Head, Simulation: a.mode() != "local"}
+	out := ChatJobs{Head: s.Head, Simulation: a.mode() != "local", CleanupPending: a.cleanupPending}
 	if a.mode() == "local" {
 		return out, nil
 	}

@@ -251,7 +251,7 @@ func (a *App) processChat(ctx context.Context, want chatRecord) error {
 		}
 	}
 	// 重启见到 running 只核实原尝试。即使没有留下足够证据，也不从头执行。
-	out, err := model.Recover(a.data, r.Job.ID, r.Job.Approval, r.Result)
+	out, err := a.recoverResponse(r.Job, r.Result)
 	if err != nil {
 		return modelError(err)
 	}

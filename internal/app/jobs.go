@@ -90,6 +90,8 @@ type App struct {
 	wake          chan struct{}
 	// cleanup 只唤醒本机暂存核对。传输阻塞时不与任务唤醒争用同一条通知。
 	cleanup chan struct{}
+	// cleanupPending 只反映最近一次后台核对，不记录文件名或内容。
+	cleanupPending bool
 }
 
 // New 在已独占的数据目录上装配当前用户的业务入口。目录由启动方管理。

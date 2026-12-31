@@ -33,7 +33,12 @@ export function ChatTasks({
 }) {
   const { data, error, refresh } = useVisibleQuery(token, expire, source);
   const action = useAction(expire);
-  if (!data?.simulation) return error ? <p role="alert">{error}</p> : null;
+  const warning = data?.cleanupPending ? (
+    <p role="alert">
+      部分本机暂存文件无法安全清理，后台会继续核对。请检查存储状态，保留现场。
+    </p>
+  ) : null;
+  if (!data?.simulation) return error ? <p role="alert">{error}</p> : warning;
   function stop(t: Task) {
     const c = {
       job: t.id,
@@ -68,6 +73,7 @@ export function ChatTasks({
           核对模拟用量
         </button>
       </div>
+      {warning}
       {data.gap ? (
         <p role="alert">任务缺少原尝试记录。仅列进度，用量合计暂不可用。</p>
       ) : (
