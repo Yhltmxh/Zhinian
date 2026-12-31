@@ -2,7 +2,13 @@
 import { count, grantID, instant, invalid, nonempty, record } from "../api.ts";
 import { digest, type Head } from "../permissions.ts";
 import { profile } from "../models/options.ts";
-import { progress, verifyUsage } from "../models/jobs.ts";
+import {
+  progress,
+  verifyUsage,
+  checkOverall,
+  totals,
+  modelName,
+} from "../models/jobs.ts";
 import { sameHead } from "../ime/versions.ts";
 
 function head(v: unknown) {
@@ -38,13 +44,14 @@ export function sessions(v: unknown) {
   return { head: head(v.head), simulation: v.simulation, sessions: list };
 }
 
-function recipient(v: unknown) {
+function recipient(v: unknown, intent: boolean) {
   if (
     !record(v) ||
     Object.keys(v).length !== 3 ||
     !count(v.revision) ||
     !v.revision ||
-    v.override !== false ||
+    typeof v.override !== "boolean" ||
+    (!intent && v.override) ||
     !profile(v.profile)
   )
     return invalid();
@@ -120,21 +127,44 @@ function matches(task: ReturnType<typeof chatTask>, state: string | undefined) {
   }
 }
 
+function hint(v: unknown, text: string) {
+  if (!record(v)) return invalid();
+  if (
+    Object.keys(v).length === 1 &&
+    (v.action === "clarify" || v.action === "summary")
+  )
+    return { action: v.action, value: "" };
+  if (
+    Object.keys(v).length !== 2 ||
+    (v.action !== "find" && v.action !== "code") ||
+    !nonempty(v.value) ||
+    !text.includes(v.value)
+  )
+    return invalid();
+  return { action: v.action, value: v.value };
+}
 function turn(v: unknown, completed: string[]) {
   if (
     !record(v) ||
     !digest(v.job) ||
     !nonempty(v.question) ||
     !Array.isArray(v.history) ||
-    v.step !== "chat.ask" ||
-    Object.keys(v).length !== ("answer" in v ? 7 : 6)
+    (v.step !== "chat.ask" && v.step !== "dictionary.intent") ||
+    Object.keys(v).length !== ("answer" in v || "hint" in v ? 7 : 6)
   )
     return invalid();
-  const target = recipient(v.recipient);
+  const intent = v.step === "dictionary.intent";
+  const target = recipient(v.recipient, intent);
   const task = chatTask(v.task, target.profile.name, v.job);
   const answer = v.answer;
-  if (task.state === "completed" ? !nonempty(answer) : answer !== undefined)
+  const done = task.state === "completed";
+  if (
+    (done && !intent ? !nonempty(answer) : answer !== undefined) ||
+    (intent && v.history.length) ||
+    "hint" in v !== (done && intent)
+  )
     return invalid();
+  const proposal = intent && done ? hint(v.hint, v.question) : null;
   let last = -1;
   const history = v.history.map((id: unknown) => {
     if (!digest(id)) return invalid();
@@ -145,6 +175,7 @@ function turn(v: unknown, completed: string[]) {
   });
   if (nonempty(answer)) completed.push(v.job);
   return {
+    hint: proposal,
     job: v.job,
     question: v.question,
     answer: nonempty(answer) ? answer : "",
@@ -190,9 +221,13 @@ export function verifyPreview(
   expected: Head,
   text: string,
   selected: Pick<ReturnType<typeof turn>, "question" | "answer">[],
+  step: "chat.ask" | "dictionary.intent" = "chat.ask",
 ) {
   if (
     !record(v) ||
+    v.step !== step ||
+    Object.keys(v).length !== ("retry" in v ? 8 : 7) ||
+    (step === "dictionary.intent" && selected.length > 0) ||
     !sameHead(v.head, expected) ||
     !digest(v.scope) ||
     !record(v.ticket) ||
@@ -224,12 +259,81 @@ export function verifyPreview(
     return { role, content: m.content };
   });
   return {
+    step,
     head: expected,
     scope: v.scope,
     pending: v.pending,
     retry: digest(v.retry) ? v.retry : undefined,
     ticket: { seal: v.ticket.seal, expires: v.ticket.expires },
     messages,
-    recipient: recipient(v.recipient),
+    recipient: recipient(v.recipient, step === "dictionary.intent"),
+  };
+}
+
+function activity(v: unknown) {
+  if (
+    !record(v) ||
+    Object.keys(v).length !== 3 ||
+    !record(v.task) ||
+    !modelName(v.task.model) ||
+    (!digest(v.session) && v.session !== "") ||
+    (v.step !== "chat.ask" && v.step !== "dictionary.intent")
+  )
+    return invalid();
+  return {
+    task: chatTask(v.task, v.task.model),
+    session: v.session,
+    step: v.step,
+  };
+}
+
+/** 任务页只收进度和数字，同一任务不得同时作为问答和词典理解。 */
+export function chatJobs(v: unknown) {
+  if (
+    !record(v) ||
+    Object.keys(v).length !== 10 ||
+    typeof v.gap !== "boolean" ||
+    typeof v.simulation !== "boolean" ||
+    !Array.isArray(v.jobs)
+  )
+    return invalid();
+  const jobs = v.jobs.map(activity);
+  if (new Set(jobs.map((j) => j.task.id)).size !== jobs.length)
+    return invalid();
+  const group = (raw: unknown, step: string) =>
+    verifyUsage(
+      raw,
+      jobs.filter((j) => j.step === step).map((j) => j.task),
+      v.simulation === true,
+      v.gap === true,
+      matches,
+    );
+  const questions = group(v.questions, "chat.ask"),
+    intent = group(v.intent, "dictionary.intent");
+  const words = totals(v.words);
+  const attempts = [...questions.tasks, ...intent.tasks];
+  if (new Set(attempts.map((t) => t.attempt)).size !== attempts.length)
+    return invalid();
+  const notes = checkOverall(v.words, v.wordModels, [words]);
+  const summary = checkOverall(
+    v.overall,
+    v.models,
+    [questions.all, intent.all, words],
+    [...questions.models, ...intent.models, ...notes.models],
+  );
+  if (
+    ((!v.simulation || v.gap) && summary.overall.count) ||
+    (!v.gap && jobs.some((j) => j.task.state === "paused"))
+  )
+    return invalid();
+  return {
+    head: head(v.head),
+    simulation: v.simulation,
+    gap: v.gap,
+    jobs,
+    questions,
+    intent,
+    words,
+    ...summary,
   };
 }

@@ -1,6 +1,6 @@
 /** 对话的保存、读取和本轮发送分别决定。页面只按会话编号定位，绝不从最近一条猜测。 */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { request, invalid, feedback } from "../api.ts";
+import { request, invalid, feedback, record } from "../api.ts";
 import { decision, digest, receipt } from "../permissions.ts";
 import { useVisibleQuery } from "../useVisibleQuery.ts";
 import { useAction } from "../action.ts";
@@ -31,7 +31,10 @@ function title(s: { id: string; created: string }) {
 
 /** 合成实例内的会话入口。无读权会话始终与可打开的历史分列。 */
 export function Chat({ token, expire, onDirty }: Props) {
-  const [id, select] = useState("");
+  const [id, select] = useState(() => {
+    const origin: unknown = history.state;
+    return record(origin) && digest(origin.chat) ? origin.chat : "";
+  });
   const action = useAction(expire);
   const [message, warn] = useState("");
   const recent = useRef(0);

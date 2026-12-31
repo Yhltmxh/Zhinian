@@ -23,6 +23,7 @@ import { BackupPane, type BackupProps } from "./BackupPane.tsx";
 import { backupID } from "./backups.ts";
 import { useJobs } from "./useJobs.ts";
 import { exportID } from "../ime/exports.ts";
+import { ChatTasks } from "../chat/ChatTasks.tsx";
 import { ModelJobs } from "../models/ModelJobs.tsx";
 import { ExportJobs } from "../ime/ExportJobs.tsx";
 
@@ -422,6 +423,7 @@ export function Tasks(props: BackupProps) {
           </button>
         </div>
       </div>
+      <ChatTasks token={token} expire={expire} />
       <ModelJobs token={token} expire={expire} />
       {showIME && (
         <ExportJobs

@@ -99,19 +99,39 @@ export async function chatFlow({ page, step, posts, pair }) {
   await turns.getByText("<b>只回复收到</b>", { exact: true }).waitFor();
   assert.equal(await q.inputValue(), "");
   assert.equal(count(), 3);
+  step("意图理解只核对本句，结果不能当作问答上文");
+  await page.getByLabel("选第 1 轮作上文").check();
+  const phrase = "刚那条的简码我想换一个，就用 pgdb 吧";
+  await q.fill(phrase);
+  await button(page, "请模型理解本句").click();
+  await preview.click();
+  await review.getByText(phrase, { exact: true }).waitFor();
+  assert.equal(await review.getByText(first, { exact: true }).count(), 0);
+  await send.click();
+  await turns.getByText(/理解为.*pgdb/u).waitFor();
+  await button(page, "普通问答").click();
+  await page.getByLabel("选第 1 轮作上文").waitFor();
+  assert.equal(await page.getByLabel("选第 4 轮作上文").count(), 0);
+  await link(page, "任务").click();
+  const charges = page.getByRole("region", { name: "离线调用与对话任务" });
+  await charges.getByText(/普通问答 · 3 次/u).waitFor();
+  await charges.getByText(/词典意图理解 · 1 次/u).waitFor();
+  assert.equal(await charges.getByText(phrase, { exact: true }).count(), 0);
+  await button(charges, "打开原会话").first().click();
+  await turns.getByText(/理解为.*pgdb/u).waitFor();
   step("另页撤销本机会话阅读，不能保留上文");
   const read = await page
-    .getByText(/阅读许可 #[a-f0-9]{8}/u)
-    .first()
+    .locator('.chat-sessions button[aria-current="true"] + small')
     .innerText();
   const id = /阅读许可 #(\w{8})/u.exec(read)[1];
   const other = await pair(true);
   await link(other, "设置").click();
   await button(other, "撤销本机阅读 #" + id).click();
   await button(other, "确认撤销").click();
-  await turns.first().waitFor({ state: "hidden" });
   await button(page, "允许读取并打开").waitFor();
+  assert.equal(await button(page, name).count(), 0);
+  assert.equal(await turns.count(), 0);
   assert.equal(await q.count(), 0);
-  assert.equal(count(), 3);
+  assert.equal(count(), 4);
   assert.ok(!posts.some((p) => p.startsWith("/api/ime/model-")));
 }

@@ -249,6 +249,11 @@ test("本机会话和问答派发的决定独立展示，不能借用笔记批�
     action: "offline",
     expires: Math.floor(Date.parse(grant.time) / 1000) + 600,
   };
+  const intent = permissions({
+    head,
+    grants: [{ ...send, collection: "dictionary.intent" }],
+  });
+  assert.match(sourceLabel(intent.grants[0]), /意图/u);
   for (const g of [session, { ...session, action: "read" }, send]) {
     const v = permissions({ head, grants: [g] });
     assert.match(sourceLabel(v.grants[0]), /会话|问答/u);

@@ -90,7 +90,10 @@ export function sourceLabel(
   value: Pick<Grant, "source" | "collection" | "imeVersion">,
 ) {
   if (value.source === "chat") return "离线会话";
-  if (value.source === "chat-model") return "普通问答 · 仅本机";
+  if (value.source === "chat-model")
+    return value.collection === "dictionary.intent"
+      ? "词典意图理解 · 仅本机"
+      : "普通问答 · 仅本机";
   if (value.source === "ime-model") return "词典建议 · 仅本机";
   if (value.source === "ime-result")
     return (
@@ -140,7 +143,7 @@ function grant(v: unknown): Grant {
       !(
         (source === "ime-model" && collection === "dictionary") ||
         (source === "chat-model" &&
-          collection === "chat.ask" &&
+          (collection === "chat.ask" || collection === "dictionary.intent") &&
           action === "offline" &&
           v.count === 1)
       ) ||

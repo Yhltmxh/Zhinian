@@ -32,6 +32,7 @@ const messages = [
 test("拒绝混入上文、改角色、换词典模型或把模拟结果标成真实", () => {
   const v = {
     head,
+    step: "chat.ask",
     scope: id,
     pending: false,
     ticket: { seal: id, expires: Math.floor(Date.now() / 1000) + 120 },
@@ -78,4 +79,113 @@ test("会话修订、任务归属与模拟用量需一致", () => {
   assert.throws(() =>
     conversation({ ...view, usage: { ...usage, simulation: false } }, id),
   );
+});
+
+test("理解本句不能追加上文、冒用问答或隐含执行", () => {
+  const v = {
+    step: "dictionary.intent",
+    head,
+    scope: id,
+    pending: false,
+    ticket: { seal: id, expires: Math.floor(Date.now() / 1000) + 150 },
+    messages: [messages[0], messages[3]],
+    recipient: { ...recipient, override: true },
+  };
+  const read = (raw, history = []) =>
+    verifyPreview(raw, head, "追问", history, "dictionary.intent");
+  assert.equal(read(v).step, "dictionary.intent");
+  assert.throws(() => read({ ...v, messages }, selected));
+  assert.throws(() => read({ ...v, step: "chat.ask" }));
+  assert.throws(() => read({ ...v, done: true }));
+});
+test("三种用途按同一时点核账，不能漏项、重复或混入任务正文", async () => {
+  const { chatJobs } = await import("../src/chat/records.ts");
+  const z = { known: "", missing: 0, conflicts: 0, overflow: false };
+  const zero = { count: 0, uncertain: 0, input: z, output: z, total: z };
+  const report = { simulation: true, tasks: [], models: [], all: zero };
+  const panel = {
+    head,
+    simulation: true,
+    jobs: [],
+    questions: report,
+    intent: report,
+    gap: false,
+    wordModels: [],
+    words: zero,
+    overall: zero,
+    models: [],
+  };
+  assert.equal(chatJobs(panel).overall.count, 0);
+  const one = { known: "40", missing: 0, conflicts: 0, overflow: false };
+  const missing = { ...z, missing: 1 };
+  const total = {
+    count: 1,
+    uncertain: 0,
+    input: missing,
+    output: missing,
+    total: one,
+  };
+  const group = { model: "demo", totals: total };
+  const row = {
+    step: "dictionary.intent",
+    session: id,
+    task: {
+      id,
+      approval: grant,
+      created: session.created,
+      revision: 3,
+      state: "completed",
+      cancelled: false,
+      model: "demo",
+    },
+  };
+  const intent = {
+    simulation: true,
+    tasks: [
+      {
+        job: id,
+        attempt: head.identity,
+        started: session.created,
+        state: "received",
+        ...group,
+      },
+    ],
+    models: [group],
+    all: total,
+  };
+  const valued = {
+    ...panel,
+    jobs: [row],
+    intent,
+    models: [group],
+    overall: total,
+  };
+  assert.equal(chatJobs(valued).overall.total.known, "40");
+  const other = "b".repeat(64);
+  const doubled = {
+    ...total,
+    count: 2,
+    input: { ...missing, missing: 2 },
+    output: { ...missing, missing: 2 },
+    total: { ...one, known: "80" },
+  };
+  const mixed = {
+    ...valued,
+    jobs: [row, { ...row, step: "chat.ask", task: { ...row.task, id: other } }],
+    questions: { ...intent, tasks: [{ ...intent.tasks[0], job: other }] },
+    models: [{ ...group, totals: doubled }],
+    overall: doubled,
+  };
+  assert.throws(() => chatJobs(mixed));
+  for (const patch of [
+    { models: [{ ...group, model: "unknown" }] },
+    { gap: true },
+    { intent: report },
+    { words: total },
+    { models: [] },
+    { jobs: [row, row] },
+    { jobs: [{ ...row, question: "隐私" }] },
+    { simulation: false },
+  ])
+    assert.throws(() => chatJobs({ ...valued, ...patch }));
 });

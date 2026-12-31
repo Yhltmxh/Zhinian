@@ -163,7 +163,10 @@ export function Grants({ token, status, action, refresh }: GrantsProps) {
                             ? "不能继续保存问答。仍获准的原有消息可以查看。"
                             : "这次输入不能再用于预览和发送。"
                         : g.source === "chat-model"
-                          ? "未派发的问答将停止，接管后尽力停止，已保存的内容保留。"
+                          ? (g.collection === "dictionary.intent"
+                              ? "未派发的意图理解"
+                              : "未派发的问答") +
+                            "将停止，接管后尽力停止，已保存的内容保留。"
                           : g.source === "markdown"
                             ? "依赖此许可的扫描将停止，相关清单与原文会隐藏。磁盘文件和单独授权的归档阅读不受影响。"
                             : g.source === "ime-result"

@@ -49,10 +49,12 @@ function Review({ value: v }: { value: Preview }) {
   const p = v.recipient.profile;
   return (
     <section className="chat-review" aria-label="本轮发送预览">
-      <h3>本轮发送预览 · 普通问答</h3>
+      <h3>
+        本轮发送预览 · {v.step === "chat.ask" ? "普通问答" : "词典意图理解"}
+      </h3>
       <p>
-        离线模拟，使用全局设置第 {v.recipient.revision}{" "}
-        版。批准仅限本次，实际外发为零。
+        离线模拟，使用{v.recipient.override ? "词典专用" : "全局"}设置第{" "}
+        {v.recipient.revision} 版。批准仅限本次，实际外发为零。
       </p>
       <p>
         {p.provider} · {p.account} · {p.name}
@@ -91,6 +93,7 @@ async function preview(
   basis: Head,
   question: string,
   selected: Turn[],
+  step: "chat.ask" | "dictionary.intent",
   active: () => boolean,
 ) {
   const session = v.session.id;
@@ -108,6 +111,7 @@ async function preview(
     return invalid();
   const q = {
     session,
+    step,
     intake: permit.id,
     revision: v.revision,
     question,
@@ -119,6 +123,7 @@ async function preview(
     { identity: basis.identity, revision: permit.current },
     question,
     selected,
+    step,
   );
   return { q, value };
 }
@@ -132,6 +137,16 @@ function working(t: Turn) {
 export function Room({ token, expire, view, mark, refresh, update }: Props) {
   const action = useAction(expire);
   const [question, input] = useState("");
+  const [purpose, mode] = useState<"chat.ask" | "dictionary.intent">(
+    "chat.ask",
+  );
+  const intent = purpose === "dictionary.intent";
+  function change(next: typeof purpose) {
+    invalidate();
+    mode(next);
+    choose([]);
+    note("");
+  }
   const [ids, choose] = useState<string[]>([]);
   const [checked, set] = useState<Checked | null>(null);
   const [notice, note] = useState("");
@@ -226,6 +241,7 @@ export function Room({ token, expire, view, mark, refresh, update }: Props) {
           start,
           question,
           selected,
+          purpose,
           () => version.current === original && !document.hidden,
         ),
       (result) => {
@@ -310,7 +326,10 @@ export function Room({ token, expire, view, mark, refresh, update }: Props) {
         <div className="row spread">
           <h2>会话 {v.session.id.slice(0, 8)}</h2>
           <small>
-            {v.revision} 轮 · {tokenCount(v.usage.all.total)}
+            {v.revision} 轮 ·{" "}
+            {v.turns.some((t) => t.task.state === "paused")
+              ? "缺少原尝试，用量合计暂不可用"
+              : tokenCount(v.usage.all.total)}
           </small>
         </div>
         {!v.turns.length && (
@@ -327,7 +346,25 @@ export function Room({ token, expire, view, mark, refresh, update }: Props) {
                 <h3>第 {i + 1} 轮</h3>
                 <span className="tag">{t.task.label}</span>
               </div>
-              <Message role="问题" body={t.question} />
+              <Message
+                role={t.step === "chat.ask" ? "问题" : "意图理解原句"}
+                body={t.question}
+              />
+              {t.hint && (
+                <div className="chat-message">
+                  <strong>模拟建议 · 尚未执行</strong>
+                  <p>
+                    {t.hint.action === "clarify"
+                      ? "还需要说明操作和对象。"
+                      : t.hint.action === "code"
+                        ? "理解为把短码改成 " + t.hint.value
+                        : t.hint.action === "find"
+                          ? "理解为查找 " + t.hint.value
+                          : "理解为查看词典概况"}
+                  </p>
+                  <small>仅供核对。对象和版本仍须在本机确认。</small>
+                </div>
+              )}
               {t.answer && <Message role="模拟回答" body={t.answer} />}
               <small>
                 {t.task.model} · {new Date(t.task.created).toLocaleString()} ·{" "}
@@ -348,7 +385,8 @@ export function Room({ token, expire, view, mark, refresh, update }: Props) {
                         .join("、") +
                       " 轮"
                     : "未选择"}
-                  ，本轮仅问答。任务号 {t.job}
+                  ，本轮{t.step === "chat.ask" ? "仅问答" : "仅理解本句"}
+                  。任务号 {t.job}
                 </p>
                 <small>离线派发许可 #{t.task.approval.slice(-8)}</small>
                 {usage && (
@@ -358,7 +396,7 @@ export function Room({ token, expire, view, mark, refresh, update }: Props) {
                   </p>
                 )}
               </details>
-              {t.answer && (
+              {t.answer && !intent && (
                 <label>
                   <input
                     type="checkbox"
@@ -394,13 +432,33 @@ export function Room({ token, expire, view, mark, refresh, update }: Props) {
       ) : (
         <section className="panel chat-compose">
           <div className="row spread">
-            <h2>普通问答</h2>
+            <div className="row">
+              <button
+                aria-pressed={!intent}
+                disabled={action.pending}
+                onClick={() => change("chat.ask")}
+              >
+                普通问答
+              </button>
+              <button
+                aria-pressed={intent}
+                disabled={action.pending}
+                onClick={() => change("dictionary.intent")}
+              >
+                请模型理解本句
+              </button>
+            </div>
             <small>
               {selected.length
                 ? "带上 " + selected.length + " 轮完整问答"
                 : "只发本轮"}
             </small>
           </div>
+          {intent && (
+            <p>
+              只模拟理解这一句话，逐字核对新值。不会附带上文、词典、查询结果或笔记，也不会执行修改。
+            </p>
+          )}
           <label>
             本轮输入
             <textarea
