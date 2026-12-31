@@ -33,7 +33,9 @@ interface Props {
     typeof usePermissions
   >;
   /** 进入导出时固定选择，别页另存不能自动换到最新版。 */ choice: number;
-  /** 返回历史清单时保留手选的版本。 */ select: (version: number) => void;
+  /** 返回历史清单时保留手选的版本。对话查询只允许指定版本。 */ select?: (
+    version: number,
+  ) => void;
   /** 关闭仅停止本页等待，绝不取消已签收任务。 */ close: () => void;
 }
 
@@ -126,7 +128,9 @@ export function ExportPane({
           <button className="quiet" onClick={refresh} disabled={action.pending}>
             刷新导出
           </button>
-          <button onClick={close}>返回词表</button>
+          <button onClick={close}>
+            {select ? "返回词表" : "关闭导出预览"}
+          </button>
         </div>
       </div>
       {error && <p role="alert">{error}</p>}
@@ -163,11 +167,12 @@ export function ExportPane({
             输出版本
             <select
               aria-label="输出版本"
+              disabled={!select}
               value={choice}
               onChange={(e) => {
                 setIssue("");
                 setBasis("");
-                select(Number(e.currentTarget.value));
+                select?.(Number(e.currentTarget.value));
               }}
             >
               {list.versions.map((v) => (

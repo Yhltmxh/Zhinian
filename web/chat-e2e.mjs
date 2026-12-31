@@ -109,7 +109,14 @@ export async function chatFlow({ page, step, posts, pair }) {
   assert.equal(await review.getByText(first, { exact: true }).count(), 0);
   await send.click();
   await turns.getByText(/理解为.*pgdb/u).waitFor();
-  await button(page, "普通问答").click();
+  step("确认建议只在本机要求明确对象，下一句仍按本地方式识别");
+  await button(turns, "确认理解并在本机核对").click();
+  const lookup = page.getByRole("region", { name: "词典查询结果" });
+  await lookup.getByText(/请明确对象|尚未保存词典/u).waitFor();
+  await q.fill("把知年的词面改成知春");
+  await button(page, "允许接收并在本机核对").waitFor();
+  assert.equal(count(), 4);
+  await q.fill("");
   await page.getByLabel("选第 1 轮作上文").waitFor();
   assert.equal(await page.getByLabel("选第 4 轮作上文").count(), 0);
   await link(page, "任务").click();
@@ -162,6 +169,14 @@ export async function dictionaryFlow({ page, step, posts }) {
   step("按拼音查找已采用的行并区分同一原建议");
   await ask("按拼音查 chong qing yin hang");
   await result.getByText("有多条记录，追问前请先选定一条。").waitFor();
+  step("缺少指代时保留输入和原列表");
+  await box.fill("把它改成 pgdb");
+  await button(page, "允许接收并在本机核对").click();
+  await page
+    .getByText(/请先选定对象/u)
+    .first()
+    .waitFor();
+  assert.equal(await box.inputValue(), "把它改成 pgdb");
   await button(result, "选定此条").first().click();
   await ask("它的出处");
   await result.getByText(/已收录.*原建议/u).waitFor();
@@ -176,4 +191,259 @@ export async function dictionaryFlow({ page, step, posts }) {
   assert.equal(posts.filter((p) => p === "/api/chat/send").length, 0);
   assert.equal(posts.filter((p) => p === "/api/ime/save").length, 2);
   return { page, ask, box, result };
+}
+
+/** 在同一隔离实例中从两页继续待办，丢回执时只重读原清单。 */
+export async function dictionaryEditFlow(context) {
+  const { step, pair, posts, calls } = context;
+  const { page, ask, result } = await dictionaryFlow(context);
+  step("必须由人恢复暂缓项后再签收修改");
+  await ask("把它改成 pgsql，加进词典。");
+  step("恢复后的迟到核对不能替换第二次查询");
+  const waiting = Promise.withResolvers();
+  const released = Promise.withResolvers();
+  await page.route(
+    "**/api/chat/dictionary",
+    async (route) => {
+      const response = await route.fetch();
+      waiting.resolve();
+      await released.promise;
+      await route.fulfill({ response });
+    },
+    { times: 1 },
+  );
+  await button(result, "恢复待审并核对").click();
+  const limit = setTimeout(
+    () => waiting.reject(new Error("未收到原核对")),
+    10000,
+  );
+  try {
+    await waiting.promise;
+
+    await ask("我的词典现在怎么样？");
+    await result.getByText(/个人词 1 条.*快捷短语 1 条/u).waitFor();
+  } finally {
+    clearTimeout(limit);
+    released.resolve();
+  }
+  await button(page, "停止等待待办").waitFor({ state: "hidden" });
+  assert.equal(
+    await result.getByText(/个人词 1 条.*快捷短语 1 条/u).count(),
+    1,
+  );
+  await ask("有没有 PostgreSQL？");
+  await ask("把它改成 pgsql，加进词典。");
+  await result
+    .getByText(/待审.*PostgreSQL/u)
+    .first()
+    .waitFor();
+  step("首次签收后丢掉回执，按原命令号找回唯一待办");
+  await page.route(
+    "**/api/chat/change",
+    async (route) => {
+      const r = await route.fetch();
+      assert.equal(r.status(), 200);
+      await route.abort();
+    },
+    { times: 1 },
+  );
+  await button(result, "保存待办并核对差异").click();
+  await page.getByText(/已查回原待办/u).waitFor();
+  assert.equal(await button(result, "保存待办并核对差异").count(), 0);
+  const work = page.getByRole("region", { name: "词典修改待办" });
+  await work
+    .getByText(/新增 1.*未变 2/u)
+    .first()
+    .waitFor();
+  await work
+    .getByText(/PostgreSQL.*pgsql/u)
+    .first()
+    .waitFor();
+  assert.equal(posts.filter((p) => p === "/api/ime/save").length, 2);
+  step("对话确认第三版，另一页可见同一待办和回执");
+  const other = await pair(true);
+  await button(other, "接手会话待办").first().click();
+  const desk = other.getByRole("region", { name: "词典修改待办" });
+  await button(desk, "打开待办").first().click();
+  await desk
+    .getByText(/PostgreSQL.*pgsql/u)
+    .first()
+    .waitFor();
+  await button(work, "核对整表并准备保存").click();
+  await button(work, "确认保存新版").click();
+  await work
+    .getByText(/已保存第 3 版/u)
+    .first()
+    .waitFor();
+  await desk
+    .getByText(/已保存第 3 版/u)
+    .first()
+    .waitFor({ timeout: 8500 });
+  assert.equal(await desk.getByText(/PostgreSQL/u).count(), 0);
+  assert.equal(calls.filter((p) => p === "/api/ime/exports").length, 1);
+  step("获得第三版读权，确认收录和原有部署记录");
+  await button(work, "允许读取第 3 版并复查").click();
+  await result.getByText(/个人词 1 条.*快捷短语 2 条/u).waitFor();
+  await result.getByText(/最近成功导出第 2 版/u).waitFor();
+  await result
+    .getByText(/PostgreSQL.*pgsql/u)
+    .first()
+    .waitFor();
+  step("词表页另存一项未确认的排除，第四版不能夹带这项更改");
+  await other.getByLabel("本机词典要求", { exact: true }).fill("排除 知年评估");
+  await button(other, "在本机核对本句").click();
+  await button(other, "保存待办并核对差异").click();
+  await desk
+    .getByText(/移除 1.*未变 2/u)
+    .first()
+    .waitFor();
+  step("按刚保存的行改码，在词表页更正后由对话确认");
+  await ask("把刚才的短码改成 pgdb。");
+  await button(result, "保存待办并核对差异").click();
+  await work
+    .getByText(/修改 1.*未变 2/u)
+    .first()
+    .waitFor();
+  await button(work, "核对整表并准备保存").click();
+  await button(work, "确认保存新版").waitFor();
+  await button(desk, "打开待办").nth(1).waitFor();
+  await button(desk, "打开待办").first().click();
+  await desk
+    .getByText(/修改 1.*未变 2/u)
+    .first()
+    .waitFor();
+  await button(desk, "更正本条").click();
+  const editor = desk.getByLabel("新编码", { exact: true });
+  await editor.fill("znpg");
+  step("切到后台和更正传输失败后恢复同一修订的本页输入");
+  await other.evaluate(() =>
+    document.dispatchEvent(new Event("visibilitychange")),
+  );
+  await editor.waitFor();
+  assert.equal(await editor.inputValue(), "znpg");
+  await other.route("**/api/chat/change", (route) => route.abort(), {
+    times: 1,
+  });
+  await button(desk, "签收更正").click();
+  await other
+    .getByText(/未自动重交/u)
+    .first()
+    .waitFor();
+  await editor.waitFor();
+  assert.equal(await editor.inputValue(), "znpg");
+  step("纠正重码后等待两页看到同一修订");
+  await button(desk, "签收更正").click();
+  await desk
+    .getByText(/短码重复/u)
+    .first()
+    .waitFor();
+  assert.equal(await button(desk, "核对整表并准备保存").count(), 0);
+  await button(desk, "更正本条").click();
+  await desk.getByLabel("新编码", { exact: true }).fill("pgdb");
+  step("更正已写入但回执丢失，须先核对新修订");
+  await other.route(
+    "**/api/chat/change",
+    async (route) => {
+      const res = await route.fetch();
+      assert.equal(res.status(), 200);
+      await route.abort();
+    },
+    { times: 1 },
+  );
+  await button(desk, "签收更正").click();
+  await desk.getByText(/更正的签收状态待核实/u).waitFor();
+  await button(desk, "放弃输入并核对新修订").click();
+  // 修改计数在冲突版和更正后相同，须等两页都看到完整的第三次修订。
+  await desk.getByText(/基于第 3 版.*修订 3/u).waitFor();
+  await work.getByText(/修订 3.*待核对/u).waitFor();
+  assert.equal(await button(work, "确认保存新版").count(), 0);
+  await desk
+    .getByText(/修改 1.*未变 2/u)
+    .first()
+    .waitFor();
+  await button(work, "打开待办").first().click();
+  await work
+    .getByText(/修改 1.*未变 2/u)
+    .first()
+    .waitFor();
+  await button(work, "核对整表并准备保存").click();
+  step("模拟第四版已落盘而浏览器丢失回执");
+  // 页面路由优先于隔离实例的路由。独立计数，含被拦截后主动丢弃回执的请求。
+  assert.equal(posts.filter((p) => p === "/api/ime/save").length, 3);
+  let fourthSaves = 0;
+  page.on("request", (r) => {
+    if (r.method() === "POST" && r.url().endsWith("/api/ime/save"))
+      fourthSaves++;
+  });
+  await page.route(
+    "**/api/ime/save",
+    async (route) => {
+      const res = await route.fetch();
+      assert.equal(res.status(), 200);
+      await route.abort();
+    },
+    { times: 1 },
+  );
+  await button(work, "确认保存新版").click();
+  await work
+    .getByText(/已保存第 4 版/u)
+    .first()
+    .waitFor({ timeout: 9000 });
+  assert.equal(fourthSaves, 1);
+  step("旧待办不能再确认，可直接取消");
+  await button(work, "取消失效待办").click();
+  await button(work, "取消失效待办").waitFor({ state: "hidden" });
+  await work.getByText("待办已取消。", { exact: false }).first().waitFor();
+  await button(work, "允许读取第 4 版并复查").click();
+  await result
+    .getByText(/PostgreSQL.*pgdb/u)
+    .first()
+    .waitFor();
+  await ask("比较第 2 版和第 4 版");
+  await result
+    .getByText(/新增 1.*未变 2/u)
+    .first()
+    .waitFor();
+  assert.equal(posts.filter((p) => p === "/api/chat/send").length, 0);
+  assert.equal(calls.filter((p) => p === "/api/ime/exports").length, 1);
+  step("从词表页发起，在对话页取消同一个新待办");
+  await other.getByLabel("本机词典要求", { exact: true }).fill("排除 知年评估");
+  await other.evaluate(() =>
+    document.dispatchEvent(new Event("visibilitychange")),
+  );
+  await other.getByLabel("本机词典要求", { exact: true }).waitFor();
+  assert.equal(
+    await other.getByLabel("本机词典要求", { exact: true }).inputValue(),
+    "排除 知年评估",
+  );
+  await button(other, "在本机核对本句").click();
+  await button(other, "保存待办并核对差异").click();
+  await desk
+    .getByText(/移除 1.*未变 2/u)
+    .first()
+    .waitFor();
+  await button(work, "打开待办").first().click();
+  await button(work, "取消这项待办").click();
+  await desk
+    .getByText(/待办已取消/u)
+    .first()
+    .waitFor();
+  assert.equal(fourthSaves, 1);
+  step("从明确导出请求转到独立导出预览");
+  await ask("帮我导出最新版。");
+  await button(result, "打开第 4 版独立导出预览").click();
+  await page
+    .getByLabel("部署基准", { exact: true })
+    .selectOption(context.two.job);
+  await button(page, "预览本次导出").click();
+  await button(page, "确认导出第 4 版").waitFor();
+  await page
+    .locator(".ime-export .ime-diff")
+    .getByText(/新增 1.*未变 2/u)
+    .first()
+    .waitFor();
+  assert.equal(calls.filter((p) => p === "/api/ime/exports").length, 1);
+  assert.equal(posts.filter((p) => p === "/api/chat/send").length, 0);
+  assert.equal(fourthSaves, 1);
+  return { page, ask, result, other, desk };
 }

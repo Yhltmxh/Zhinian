@@ -5,6 +5,7 @@ import { decision, digest, receipt } from "../permissions.ts";
 import { useVisibleQuery } from "../useVisibleQuery.ts";
 import { useAction } from "../action.ts";
 import { sessions, conversation } from "./records.ts";
+import { ChatExport } from "./ChatExport.tsx";
 import { Room } from "./Room.tsx";
 
 /** 切页只处理本页未提交的输入，已签收轮次留给后台。 */
@@ -35,6 +36,7 @@ export function Chat({ token, expire, onDirty }: Props) {
     const origin: unknown = history.state;
     return record(origin) && digest(origin.chat) ? origin.chat : "";
   });
+  const [exporting, publish] = useState(0);
   const action = useAction(expire);
   const [message, warn] = useState("");
   const recent = useRef(0);
@@ -100,6 +102,7 @@ export function Chat({ token, expire, onDirty }: Props) {
   }
   function choose(next: string) {
     mark(false);
+    publish(0);
     select(next);
   }
   function discard() {
@@ -248,19 +251,29 @@ export function Chat({ token, expire, onDirty }: Props) {
               <fieldset className="chat-field" disabled={action.pending}>
                 <Room
                   key={id}
+                  publish={exporting ? null : publish}
                   update={update}
                   token={token}
                   expire={expire}
                   view={view}
+                  revoked={!!data && !active?.read}
                   mark={mark}
                   refresh={changed}
                 />
+                {exporting > 0 && (
+                  <ChatExport
+                    token={token}
+                    expire={expire}
+                    version={exporting}
+                    close={() => publish(0)}
+                  />
+                )}
               </fieldset>
             ) : (
               <section className="panel chat-start">
                 <h2>试试连续追问</h2>
                 <p>
-                  先在设置中填入并保存离线示例。新建会话，允许在本机读取后，输入第一问。
+                  新建会话并允许本机读取即可查改词典。体验模拟问答时，请先在设置中填入并保存离线示例。
                 </p>
                 <p>本次活动 A 是步行，B 是骑车。请只回复收到</p>
                 <p>收到回答后，勾选这轮问答，再问「刚才的 B 是什么？」</p>

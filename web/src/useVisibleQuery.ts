@@ -9,7 +9,7 @@ interface Query<T> {
   /** 核查可能补记异常时须以同源 POST 提交空对象，不能重发用户命令。 */
   postEmpty?: true;
   /** 只读查询所需的不透明标识，不放入地址、广播或存储。 */
-  lookup?: Readonly<Record<string, string>>;
+  lookup?: Readonly<Record<string, string | number>>;
   /** 每次读取都校验完整响应。 */
   parse: (value: unknown) => T;
   /** 对应查询需要失效重读的跨页通知，无需传递数据。 */

@@ -130,3 +130,42 @@
   background: var(--soft);
   color: var(--dark);
 }
+
+.work-items,
+.work-sessions,
+.work-correct,
+.work-confirm,
+.work-items article {
+  display: grid;
+  min-width: 0;
+  gap: 12px;
+  overflow-wrap: anywhere;
+}
+.work-items article {
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+.work-items .edit-diff p {
+  margin: 5px 0;
+}
+.work-items article > button,
+.work-confirm button {
+  justify-self: start;
+}
+.work-correct label,
+.work-sessions .row > label {
+  display: grid;
+  gap: 6px;
+  flex: 1;
+  min-width: min(200px, 100%);
+}
+.work-correct input,
+.work-sessions input {
+  max-width: 100%;
+  min-width: 0;
+}
+.work-confirm {
+  background: var(--soft);
+  border-radius: 10px;
+  padding: 14px;
+}

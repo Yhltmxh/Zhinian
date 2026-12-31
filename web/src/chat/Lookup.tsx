@@ -1,14 +1,21 @@
-/** 本机查词按当前版本重新取数。只保留后台的临时核对号，不把查询或词条写进会话历史。 */
-import { useMemo, useState } from "react";
+/** 本机查词按当前版本重新取数。当前页暂存核对号和待恢复的本句与改值，不写入会话历史或浏览器存储。 */
+import { useMemo, useRef, useState, type ReactNode } from "react";
 import { invalid, request } from "../api.ts";
 import { digest, type Head } from "../permissions.ts";
 import { useVisibleQuery } from "../useVisibleQuery.ts";
 import { conflictName } from "../ime/candidates.ts";
 import { Difference } from "../ime/Comparison.tsx";
-import { dictionary, uniqueFocus } from "./dictionary.ts";
+import { dictionary, uniqueFocus, follows } from "./dictionary.ts";
 
 type Answer = ReturnType<typeof dictionary>;
 type Lookup = {
+  /** 要求澄清时保留本页输入。 */ status: string;
+  /** 仅供当前页在明确恢复待审时按同一要求再次核对。 */ repeat: {
+    /** 本人输入。 */ question: string;
+    /** 已由用户明确选中的操作建议。 */ hint: string;
+  } | null;
+  /** 只在本机保留本次预填修改，重读时重新核对操作种类。 */ change: Answer["change"];
+  /** 此次刚保存的回执供「现在呢」核对。 */ after: string;
   /** 绑定同一次对话。 */ session: string;
   /** 签发时的授权修订。 */ head: Head;
   /** 用不含可读原文的临时号查询。 */ check: string;
@@ -25,6 +32,7 @@ export async function lookup(
   hint: string,
   literal: boolean,
   current: () => boolean,
+  after = "",
 ): Promise<Lookup> {
   const intake = await request(
     "/api/chat/local",
@@ -33,16 +41,18 @@ export async function lookup(
     signal,
   );
   if (!digest(intake) || !current()) return invalid();
+  const follow = follows(question);
+  const recall =
+    after && /^(?:现在呢|我的词典现在怎么样)[？?。！!]*$/u.test(question.trim())
+      ? after
+      : "";
   const q = hint
-    ? { hint }
+    ? { hint, ...(focus ? { focus } : {}) }
     : {
         text: question,
         ...(literal ? { mode: "query" } : {}),
-        ...(/^(?:上次为什么没采用|它的出处|看看它的出处|这条的出处)/u.test(
-          question.trim(),
-        ) && focus
-          ? { focus }
-          : {}),
+        ...(recall ? { after: recall } : {}),
+        ...(follow && focus ? { focus } : {}),
       };
   const value = dictionary(
     await request(
@@ -55,7 +65,15 @@ export async function lookup(
     head,
   );
   if (value.intake !== intake) return invalid();
-  return { session, head, check: value.check };
+  return {
+    session,
+    head,
+    check: value.check,
+    status: value.status,
+    change: value.change,
+    repeat: value.change ? { question, hint } : null,
+    after: recall,
+  };
 }
 
 /** 撤权、换页或核对失败时，没有可供后续引用的内容。 */
@@ -66,7 +84,8 @@ export function useLookup(
   head: Head | undefined,
 ) {
   const [query, show] = useState<Lookup | null>(null);
-  const [chosen, choose] = useState("");
+  const [chosen, select] = useState("");
+  const generation = useRef(0);
   const source = useMemo(
     () => ({
       path: "/api/chat/recheck",
@@ -74,8 +93,13 @@ export function useLookup(
       parse: (raw: unknown) => {
         if (!query) return invalid();
         const v = dictionary(raw, session, query.head);
-        if (v.check !== query.check) return invalid();
-        return v;
+        if (
+          v.check !== query.check ||
+          v.change?.action !== query.change?.action ||
+          v.change?.kind !== query.change?.kind
+        )
+          return invalid();
+        return { ...v, change: query.change };
       },
       channel: "zhinian-permissions",
       interval: 3000,
@@ -94,12 +118,29 @@ export function useLookup(
       ? chosen
       : uniqueFocus(data)
     : "";
-  function replace(next: Lookup | null) {
-    choose("");
-    show(next);
+  // 查询、恢复审阅和复查新版会交错返回。只让最后一次主动请求改变焦点。
+  function begin() {
+    const revision = ++generation.current;
+    select("");
+    show(null);
+    return (next: Lookup) => {
+      if (revision !== generation.current || document.hidden) return false;
+      show(next);
+      return true;
+    };
+  }
+  function choose(value: string) {
+    generation.current++;
+    select(value);
   }
   return {
-    replace,
+    begin,
+    needsFocus: (text: string) =>
+      !!data &&
+      !focus &&
+      data.entries.length + data.candidates.length > 1 &&
+      follows(text),
+    query: data ? query : null,
     focus,
     choose,
     data,
@@ -153,7 +194,9 @@ export function LookupResult({
   answer: v,
   focus,
   choose,
+  children,
 }: {
+  /** 只对本次已核对的条目提供审阅操作。 */ children?: ReactNode;
   /** 逐次重读的结果。 */ answer: Answer;
   /** 已核实的唯一目标或用户指定的目标。 */ focus: string;
   /** 在本次结果中明示指代。 */ choose: (id: string) => void;
@@ -259,6 +302,7 @@ export function LookupResult({
           {pick(x.ref)}
         </article>
       ))}
+      {children}{" "}
     </section>
   );
 }

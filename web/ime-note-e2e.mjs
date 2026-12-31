@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { chromium } from "playwright";
-import { chatFlow, dictionaryFlow } from "./chat-e2e.mjs";
+import { chatFlow, dictionaryFlow, dictionaryEditFlow } from "./chat-e2e.mjs";
 
 const noteText =
   "---\ntitle: 重庆银行接口联调\ntags:\n  - PostgreSQL\n  - 内部样本\n---\n# 正文标题\n\n这段正文和 #正文标记 不参与挑词。\n";
@@ -2249,10 +2249,76 @@ export async function checkChatDictionary(browser, executable) {
   console.log("本机对话查询词典、比较版本和核对暂缓出处通过");
 }
 
+/** 在对话内保存两版，与词表页交替更正。另准导出时核实两份成品、旧目录和原稿。 */
+export async function checkChatEdit(browser, executable) {
+  await instance(
+    browser,
+    executable,
+    (s) =>
+      edition(s, "模拟", async (context) => {
+        const { page, ask, result } = await dictionaryEditFlow(context);
+        const { target, step, two, file, calls } = context;
+        step("另准导出第 4 版，旧版和笔记保持不变");
+        assert.equal((await readdir(target)).length, 1);
+        await button(page, "确认导出第 4 版").click();
+        await page
+          .getByText("已导出，待手动部署", { exact: true })
+          .first()
+          .waitFor({ timeout: 12000 });
+        const jobs = await readdir(target);
+        assert.equal(jobs.length, 2);
+        const four = await trialFiles(
+          target,
+          jobs.find((job) => job !== two.job),
+        );
+        assert.ok(
+          four[0]
+            .toString()
+            .endsWith("...\n重庆银行\tchong qing yin hang\t100\n"),
+        );
+        assert.ok(
+          four[1]
+            .toString()
+            .endsWith("\n知年评估\tznpg\t1\nPostgreSQL\tpgdb\t1\n"),
+        );
+        const kept = await trialFiles(target, two.job);
+        assert.ok(kept.every((part, index) => part.equals(two.files[index])));
+        assert.ok((await readFile(file, "utf8")) === noteText);
+        assert.equal(calls.filter((p) => p === "/api/ime/exports").length, 2);
+        step("外改合成笔记后隐藏含原词面的更正，只能放弃草稿");
+        await button(page, "关闭导出预览").click();
+        await ask("排除 重庆银行");
+        await button(result, "选定此条").first().click();
+        await button(result, "保存待办并核对差异").click();
+        const section = page.getByRole("region", { name: "词典修改待办" });
+        await button(section, "更正本条").click();
+        await section
+          .getByLabel("新词面", { exact: true })
+          .fill("重庆银行合成");
+        await writeFile(file, noteText + "合成外改");
+        await section
+          .getByText(/来源、决定或读权已变化/u)
+          .first()
+          .waitFor({ timeout: 9500 });
+        assert.equal(
+          await section.getByLabel("新词面", { exact: true }).count(),
+          0,
+        );
+        assert.ok(!/重庆银行/u.test(await section.innerText()));
+        await button(section, "放弃本页更正").click();
+        await button(section, "取消这项待办").click();
+        await button(section, "取消这项待办").waitFor({ state: "hidden" });
+      }),
+    true,
+  );
+  console.log("对话修改词典、跨页更正与丢回执恢复通过");
+}
+
 /** 普通实例只提供本地挑词，模拟回答限独立启动的试用副本。 */
 export async function checkNotes(browser, executable) {
   await checkChat(browser, executable);
   await checkChatDictionary(browser, executable);
+  await checkChatEdit(browser, executable);
   await checkModelFlow(browser, executable);
   for (const test of [
     heldEdit,

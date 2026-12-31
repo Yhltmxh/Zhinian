@@ -6,7 +6,8 @@ import { useAction } from "../action.ts";
 import { tokenCount } from "../models/jobs.ts";
 import { chatTask, conversation, verifyPreview } from "./records.ts";
 
-import { lookup, LookupResult, useLookup } from "./Lookup.tsx";
+import { lookup, useLookup } from "./Lookup.tsx";
+import { Work, type Correction } from "./DictionaryWork.tsx";
 import { localQuestion } from "./dictionary.ts";
 type View = ReturnType<typeof conversation>;
 type Turn = View["turns"][number];
@@ -16,6 +17,9 @@ interface Props {
   /** 本页配对。 */ token: string;
   /** 失配后停止等待。 */ expire: () => void;
   /** 只能展示当前许可下重读的内容。 */ view: View | null;
+  /** 从已核实的清单确认本会话读权失效。 */ revoked: boolean;
+  /** 占用中的导出预览不可自动换版。 */ publish:
+    ((version: number) => void) | null;
   /** 导航提示。 */ mark: (value: boolean) => void;
   /** 侧栏用刚刚确认的接收修订发起下一次决定。 */ update: (
     revision: number,
@@ -136,18 +140,39 @@ function working(t: Turn) {
 }
 
 /** 只在原会话渲染一份草稿。用户离页后不保留问题文字和上文选择。 */
-export function Room({ token, expire, view, mark, refresh, update }: Props) {
+export function Room({
+  token,
+  expire,
+  view,
+  mark,
+  refresh,
+  update,
+  revoked,
+  publish,
+}: Props) {
   const action = useAction(expire);
   const local = useLookup(token, expire, view?.session.id ?? "", view?.head);
-  const [route, routeTo] = useState<"auto" | "local" | "ask">("auto");
+  const [route, routeTo] = useState<"auto" | "local" | "ask" | "edit">("auto");
   const [question, input] = useState("");
+  const [correcting, setCorrecting] = useState<Correction | null>(null);
+  useEffect(() => {
+    if (revoked) {
+      setCorrecting(null);
+      input("");
+    }
+  }, [revoked]);
+  useEffect(() => {
+    mark(!!question || !!correcting);
+  }, [question, correcting, mark]);
   const [purpose, mode] = useState<"chat.ask" | "dictionary.intent">(
     "chat.ask",
   );
   const intent = purpose === "dictionary.intent";
   const checking =
     !intent &&
-    (route === "local" || (route === "auto" && localQuestion(question)));
+    (route === "edit" ||
+      route === "local" ||
+      (route === "auto" && localQuestion(question)));
   function change(next: typeof purpose, here = false) {
     routeTo(here ? "local" : "ask");
     invalidate();
@@ -166,7 +191,8 @@ export function Room({ token, expire, view, mark, refresh, update }: Props) {
     track("");
     input("");
     choose([]);
-    mark(false);
+    routeTo("auto");
+    mode("chat.ask");
     note("已查回本轮签收，未再次发送。");
   }, [view, lost, mark]);
   function invalidate() {
@@ -177,7 +203,8 @@ export function Room({ token, expire, view, mark, refresh, update }: Props) {
     invalidate();
     input("");
     choose([]);
-    mark(false);
+    routeTo("auto");
+    mode("chat.ask");
   }
   useEffect(() => {
     const bus =
@@ -232,7 +259,7 @@ export function Room({ token, expire, view, mark, refresh, update }: Props) {
     note(feedback(err));
     refresh();
   }
-  function query(hint = "") {
+  function query(hint = "", withFocus = true) {
     invalidate();
     const original = version.current;
     const h = basis.current;
@@ -241,8 +268,13 @@ export function Room({ token, expire, view, mark, refresh, update }: Props) {
         ? h
         : v.head;
     const current = () => original === version.current && !document.hidden;
-    const focus = local.focus;
-    local.replace(null);
+    const focus = withFocus ? local.focus : "";
+    const after = local.query?.after;
+    if (!hint && local.needsFocus(question)) {
+      note("请先选定对象，再核对本句。");
+      return;
+    }
+    const receive = local.begin();
     note("");
     action.submit(
       (signal) =>
@@ -256,14 +288,14 @@ export function Room({ token, expire, view, mark, refresh, update }: Props) {
           hint,
           route === "local",
           current,
+          after,
         ),
       (result) => {
-        if (!current()) return;
-        if (!hint) reset();
+        if (!current() || !receive(result)) return;
+        if (!hint && result.status !== "clarify") reset();
         mode("chat.ask");
         routeTo("auto");
         choose([]);
-        local.replace(result);
       },
       reject,
     );
@@ -407,11 +439,12 @@ export function Room({ token, expire, view, mark, refresh, update }: Props) {
                           : "理解为查看词典概况"}
                   </p>
                   <small>仅供核对。对象和版本仍须在本机确认。</small>
-                  {(t.hint.action === "find" ||
+                  {(t.hint.action === "code" ||
+                    t.hint.action === "find" ||
                     t.hint.action === "summary") && (
                     <button
                       disabled={action.pending || !v.session.store}
-                      onClick={() => query(t.job)}
+                      onClick={() => query(t.job, t.hint?.action === "code")}
                     >
                       确认理解并在本机核对
                     </button>
@@ -479,14 +512,27 @@ export function Room({ token, expire, view, mark, refresh, update }: Props) {
           );
         })}
       </section>
-      {local.error && <p role="status">{local.error}</p>}
-      {local.data && (
-        <LookupResult
-          answer={local.data}
-          focus={local.focus}
-          choose={local.choose}
-        />
-      )}
+      <Work
+        token={token}
+        expire={expire}
+        session={v.session.id}
+        writable={!!v.session.store}
+        local={local}
+        {...(publish ? { publish } : {})}
+        correction={correcting}
+        edit={setCorrecting}
+        advance={(h) => {
+          if (
+            basis.current &&
+            basis.current.identity === h.identity &&
+            basis.current.revision >= h.revision
+          )
+            return;
+          if (checked && h.revision > checked.value.head.revision) invalidate();
+          basis.current = h;
+          update(h.revision);
+        }}
+      />
       {notice && <p role="status">{notice}</p>}
       {!v.session.store ? (
         <p>本机会话保存许可已撤销，不能再追加。</p>
@@ -502,11 +548,21 @@ export function Room({ token, expire, view, mark, refresh, update }: Props) {
                 普通问答
               </button>
               <button
-                aria-pressed={checking}
+                aria-pressed={checking && route !== "edit"}
                 disabled={action.pending}
                 onClick={() => change("chat.ask", true)}
               >
                 查词典
+              </button>
+              <button
+                aria-pressed={route === "edit" && !intent}
+                disabled={action.pending}
+                onClick={() => {
+                  change("chat.ask");
+                  routeTo("edit");
+                }}
+              >
+                改词典
               </button>
               <button
                 aria-pressed={intent}
@@ -541,14 +597,13 @@ export function Room({ token, expire, view, mark, refresh, update }: Props) {
                 note("");
                 track("");
                 input(e.target.value);
-                mark(!!e.target.value);
               }}
               placeholder="输入问题，换行不会发送"
             />
           </label>
           <small>
             {checking
-              ? "只允许本机临时接收。不会进入问答上文或调用模型。可输入「查看词典」「查找 知年」「查看暂缓」。"
+              ? "只允许本机临时接收。不会进入问答上文或调用模型。可试「查看词典」「查找 知年」「新增个人词 知年，拼音 zhi nian」「排除 知年」。"
               : "预览只将本轮输入临时交给本机。签收时保存，后台会继续处理。请先在设置中填入离线示例。"}
           </small>
           {live && (
