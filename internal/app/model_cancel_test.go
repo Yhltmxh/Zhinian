@@ -3,9 +3,10 @@ package app
 import (
 	"context"
 	"errors"
-	"github.com/Yhltmxh/Zhinian/internal/model"
 	"strings"
 	"testing"
+
+	"github.com/Yhltmxh/Zhinian/internal/model"
 )
 
 func TestOfflineCancelReceipt(t *testing.T) {
@@ -17,9 +18,16 @@ func TestOfflineCancelReceipt(t *testing.T) {
 		command := ModelCancellation{Job: j.ID, CancelCommand: CancelCommand{RequestKey: strings.Repeat("7", 32), All: true, ExpectedRevision: 1}}
 		count := 0
 		cancel := func() {
+			before := jobsPanel(t, a)
+			if err := a.ConfirmDelivery(ctx, before); err != nil {
+				t.Fatal(err)
+			}
 			r, err := a.CancelModel(ctx, command)
 			if err != nil || !r.Cancelled {
 				t.Fatal("取消未落稳", err)
+			}
+			if err := a.ConfirmDelivery(ctx, before); !errors.Is(err, ErrConflict) {
+				t.Fatal("取消后仍移交原任务清单", err)
 			}
 			if again, err := a.CancelModel(ctx, command); err != nil || r != again {
 				t.Fatal("取消重交", err)

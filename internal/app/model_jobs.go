@@ -186,6 +186,11 @@ func (a *App) modelRecords(ctx context.Context) ([]modelRecord, error) {
 func (a *App) ListModelJobs(ctx context.Context) (ModelJobs, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	return a.listModelJobs(ctx)
+}
+
+// 调用方持有应用锁。查询和编码后的交付检查须使用相同的任务和用量口径。
+func (a *App) listModelJobs(ctx context.Context) (ModelJobs, error) {
 	if a.stopped {
 		return ModelJobs{}, ErrStopped
 	}

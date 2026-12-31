@@ -36,8 +36,13 @@ func (a *App) ConfirmDelivery(ctx context.Context, result any) error {
 	var before policy.Head
 	switch v := result.(type) {
 	case ModelJobs:
-		if v.Simulation != a.imeDemo {
-			return ErrDenied
+		// 取消推进任务修订，迟到回执只变更用量，两者都可能保持策略修订不变。
+		current, err := a.listModelJobs(ctx)
+		if err != nil {
+			return err
+		}
+		if !reflect.DeepEqual(v, current) {
+			return ErrConflict
 		}
 		before = v.Head
 	case IMENotes:

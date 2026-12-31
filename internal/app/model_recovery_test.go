@@ -134,6 +134,9 @@ func TestOfflineResponses(t *testing.T) {
 					}
 				}
 				now := jobsPanel(t, a)
+				if err := a.ConfirmDelivery(ctx, panel); !errors.Is(err, ErrConflict) || a.ConfirmDelivery(ctx, now) != nil {
+					t.Error("补报后未按最新用量交付任务清单", err)
+				}
 				if now.Jobs[0] != panel.Jobs[0] || now.Usage.All.Total.Known != "40" || now.Usage.All.Count != 1 || now.Usage.All.Input.Missing != 1 {
 					t.Fatal("补报改变了终态或重复计量")
 				}
