@@ -82,7 +82,7 @@ func (q Request) ResultKey() (string, error) {
 func resultKey(plan policy.ModelPlan, p Profile, body string) (string, error) {
 	// 问答按实际会话和轮次复用回执。两个独立提问即使文字相同，也不能复用回答。
 	var key []any
-	if plan.Step() == policy.Ask {
+	if plan.Step() == policy.Ask || plan.Step() == policy.Understand {
 		key = []any{"offline-chat-v1", plan.Digest(), body}
 	} else {
 		key = []any{"offline-words-v1", p, plan.Evidence(), body}

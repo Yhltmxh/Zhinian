@@ -49,7 +49,7 @@ func (s simulationScope) validAt(now time.Time) bool {
 func (c LocalCommand) validSimulation() bool {
 	s := c.Simulation
 	words := c.Source == "ime-model" && c.Collection == "dictionary"
-	dialogue := c.Source == "chat-model" && c.Collection == Ask && c.Action == Offline && len(c.Records) == 1
+	dialogue := c.Source == "chat-model" && (c.Collection == Ask || c.Collection == Understand) && c.Action == Offline && len(c.Records) == 1
 	if c.Action != Simulate && c.Action != Offline || s == nil || (!words && !dialogue) ||
 		c.Grant != "" || c.Backup != nil || c.Export != nil || c.Assignment != nil || c.Rule != nil ||
 		len(c.Records) == 0 || len(c.Records) > 65 || s.Expires <= 0 || !versionPattern.MatchString(s.Template) ||

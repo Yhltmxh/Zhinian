@@ -160,7 +160,7 @@ func wordScope(template, recipient string, records []string) string {
 // Valid 在同一策略状态下核对本会话的读写许可，或逐项核对笔记和字段的许可与原件。
 func (p ModelPlan) Valid(s Status) bool {
 	if q := p.dialogue; q != nil {
-		return p.step == Ask && q.read != "" && q.store != "" && s.ReadGrant("chat", "offline", q.session) == q.read && s.ChatStore(q.session) == q.store
+		return (p.step == Ask || p.step == Understand) && q.read != "" && q.store != "" && s.ReadGrant("chat", "offline", q.session) == q.read && s.ChatStore(q.session) == q.store
 	}
 	check := func(a Access) bool { return a.Grant != "" && s.ReadGrant(a.Source, a.Collection, a.Record) == a.Grant }
 	if !check(p.note.directory) || len(p.note.parts) == 0 {

@@ -108,3 +108,66 @@ func TestCallRefusesWrongProfileAndCapacityBeforeAttempt(t *testing.T) {
 		}
 	}
 }
+
+// 用同一个模型和同一句输入调换批准，必须在传输接管前拒绝。
+func TestCallThreeSeparatePurposes(t *testing.T) {
+	d := open(t, t.TempDir())
+	ctx := t.Context()
+	p, words := offlineCase(t, d)
+	ask := chatCase(t, d, p, "7", words.Recipient)
+	intent := ask
+	x := *ask.Dialogue
+	x.Step, x.Template = policy.Understand, "intent-v1"
+	intent.Dialogue = &x
+	plan, err := x.Bind(intent.Recipient.Fingerprint())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, _ := p.Head()
+	seal, err := p.PreviewChat(ctx, h, plan, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := strings.Repeat("8", 32)
+	grant, _, err := p.ApproveOffline(ctx, policy.LocalCommand{Action: policy.Offline, ExpectedIdentity: h.Identity, ExpectedRevision: h.Revision, RequestKey: key}, plan, plan.Digest(), seal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	intent.Approval, intent.Job = grant.ID, policy.OfflineJob(h.Identity, key)
+	var n int
+	send := func(r Recipient, b string, f func(string) error) func(context.Context) Reply {
+		n++
+		return Fixed("合成回执")(r, b, f)
+	}
+	all := []Request{ask, intent, words}
+	for i, q := range all {
+		for j, other := range all {
+			if i == j {
+				continue
+			}
+			swapped := q
+			swapped.Job, swapped.Approval = other.Job, other.Approval
+			if _, err := Call(ctx, d, p, swapped, send); err == nil || n != 0 {
+				t.Fatal("跨用途冒用批准", i, j)
+			}
+		}
+	}
+	x.History = []string{ask.Job}
+	if _, err := Call(ctx, d, p, intent, send); err == nil || n != 0 {
+		t.Fatal("意图不得附带上文")
+	}
+	x.History = nil
+	for _, q := range all {
+		wait, err := Call(ctx, d, p, q, send)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := wait(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	report, err := UsageReport(ctx, d)
+	if err != nil || n != 3 || report.All.Count != 3 || report.ForStep(policy.Ask).All.Count != 1 || report.ForStep(policy.Understand).All.Count != 1 || report.ForStep("dictionary.suggest").All.Count != 1 {
+		t.Fatal("三种用途统计串用", err)
+	}
+}

@@ -30,6 +30,9 @@ func (s Status) ChatSessions() []string {
 // Ask 标识普通问答。与笔记选材的模板和许可不互换。
 const Ask = "chat.ask"
 
+// Understand 只允许用当前用户原句建议词典操作，不能带上文。
+const Understand = "dictionary.intent"
+
 // Dialogue 是由会话所有者按可读版本重建的一次输入。标识与许可只在本机核对。
 type Dialogue struct {
 	// Session 是本机离线会话号。
@@ -56,7 +59,10 @@ type dialogueProof struct {
 
 // Bind 绑定消息角色、顺序、引用、用途与接收方。仅保留摘要，禁止调用者修改底层切片影响原清单。
 func (q Dialogue) Bind(recipient string) (ModelPlan, error) {
-	if q.Step != Ask || q.Template == "" || !versionPattern.MatchString(q.Version) || !versionPattern.MatchString(q.Session) || !versionPattern.MatchString(recipient) || q.Store == "" || q.Read == "" || len(q.History) > 32 || len(q.Messages) != 2+2*len(q.History) {
+	if q.Step == Understand && (len(q.History) != 0 || q.Template != "intent-v1") {
+		return ModelPlan{}, ErrDenied
+	}
+	if (q.Step != Ask && q.Step != Understand) || q.Template == "" || !versionPattern.MatchString(q.Version) || !versionPattern.MatchString(q.Session) || !versionPattern.MatchString(recipient) || q.Store == "" || q.Read == "" || len(q.History) > 32 || len(q.Messages) != 2+2*len(q.History) {
 		return ModelPlan{}, ErrDenied
 	}
 	seen := map[string]bool{}
