@@ -1,4 +1,4 @@
-// Package model 管理模型选项与本机请求预览。当前只使用合成凭据，没有传输入口。
+// Package model 管理模型选项、本机请求预览、离线尝试和 Token 用量。当前只使用合成凭据，没有传输入口。
 package model
 
 import (
@@ -10,7 +10,7 @@ import (
 )
 
 // ErrInvalid 表示设置或参数不完整、不支持。错误不包含用户填写的值。
-var ErrInvalid = errors.New("模型设置不完整或格式不受支持")
+var ErrInvalid = errors.New("模型参数不完整或格式不受支持")
 
 // Profile 指明一项非流式 API 的接收方与技术参数，不接受密钥或计费字段。
 type Profile struct {

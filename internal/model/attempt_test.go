@@ -155,6 +155,7 @@ func TestFirstAttemptRequiresItsOwnApproval(t *testing.T) {
 	approved := firstIntent()
 	for i, change := range []func(*intent){
 		func(c *intent) { c.Step = "other.step" }, func(c *intent) { c.Job = id("9") },
+		func(c *intent) { c.Model = "other" },
 		func(c *intent) { c.Recipient = id("9") }, func(c *intent) { c.Scope = id("9") }, func(c *intent) { c.Approval = "G" + id("9") },
 	} {
 		d := open(t, t.TempDir())
@@ -219,5 +220,5 @@ func TestDifferentAttemptsRaceForStep(t *testing.T) {
 
 // 用独立副本模拟策略提供的已核准用途，未提供派发入口。
 func fixtureGrant(c intent) permission {
-	return permission{c.Job, c.Approval, c.Step, c.Scope, c.Recipient}
+	return permission{c.Job, c.Approval, c.Step, c.Scope, c.Recipient, c.Model}
 }

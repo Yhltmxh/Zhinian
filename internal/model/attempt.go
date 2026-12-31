@@ -111,7 +111,7 @@ func attemptID(job string) string { return hashBytes([]byte("offline-attempt-v1\
 
 func (a attempt) valid() bool {
 	u := a.usage()
-	if u.Input < -2 || u.Output < -2 || u.Total < -2 || u.consistent() != u || a.Tokens != nil && a.State != unknown {
+	if u.Input < -2 || u.Output < -2 || u.Total < -3 || a.Tokens != nil && a.State != unknown {
 		return false
 	}
 	return a.Schema == 1 && a.Simulation && a.Intent.valid() && a.ID == attemptID(a.Intent.Job) &&
@@ -152,7 +152,7 @@ func writeAttempt(d *local.Data, a attempt) (attempt, error) {
 
 // 来自已核实的批准清单，独立于待登记的最终请求。仅供模型入口在本次核对期间使用。
 type permission struct {
-	job, approval, step, scope, recipient string
+	job, approval, step, scope, recipient, model string
 }
 
 // 只有首次成功落盘才返回 true。查回旧记录只能核账，不能继续移交给传输。
@@ -162,7 +162,7 @@ func prepare(ctx context.Context, d *local.Data, c intent, grant permission) (at
 	if !c.valid() {
 		return attempt{}, false, ErrInvalid
 	}
-	if grant != (permission{c.Job, c.Approval, c.Step, c.Scope, c.Recipient}) {
+	if grant != (permission{c.Job, c.Approval, c.Step, c.Scope, c.Recipient, c.Model}) {
 		return attempt{}, false, ErrConflict
 	}
 	lock := d.CommitLock()

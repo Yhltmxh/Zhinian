@@ -30,7 +30,7 @@ func TestUsageReceipts(t *testing.T) {
 		{`{"prompt_tokens":120,"completion_tokens":30,"total_tokens":1}`, reading{-2, -2, -2}},
 		{`{"text":"total_tokens = 500","provider_price":33}`, reading{-1, -1, -1}},
 	} {
-		if got := usageOf([]byte(v.s)); got != v.want {
+		if got := usageOf([]byte(v.s)).counts(); got != v.want {
 			t.Errorf("读数 %v，预期 %v", got, v.want)
 		}
 	}
@@ -76,7 +76,7 @@ func TestUsageRecovery(t *testing.T) {
 		c.Approval = "G" + id("c")
 		c.Evidence = []string{id("d")}
 		c.Result = id("e")
-		c.Model = "offline-two"
+		c.Model, c.Recipient, c.Scope = "offline-two", id("3"), id("1")
 		second = pendingAttempt(t, d, c)
 		c.Job = id("e")
 		c.Approval = "G" + id("f")
@@ -100,6 +100,11 @@ func TestUsageRecovery(t *testing.T) {
 			t.Fatal("重启后总数错误", err)
 		}
 		late := []byte(`{"total_tokens":40}`)
+		other := second.Intent
+		other.Step = "other.step"
+		if err := supplement(d, other, late); err != ErrConflict {
+			t.Fatal("跨步骤补报用量", err)
+		}
 		bad := second.Intent
 		bad.Approval = first.Intent.Approval
 		if err := supplement(d, bad, late); err != ErrConflict {
@@ -160,5 +165,51 @@ func TestUsageOverflowAndNoConsumption(t *testing.T) {
 	}
 	if _, err := UsageReport(t.Context(), d); !errors.Is(err, ErrStorage) {
 		t.Fatal("漏报损坏项")
+	}
+}
+
+func TestUsageOrderIndependence(t *testing.T) {
+	parts := []string{`{"prompt_tokens":120}`, `{"total_tokens":100}`, `{"total_tokens":150}`}
+	for _, order := range [][3]int{{0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0}} {
+		path := t.TempDir()
+		c := firstIntent()
+		withModelData(t, path, func(d *local.Data) {
+			pendingAttempt(t, d, c)
+			for _, i := range order {
+				if err := supplement(d, c, []byte(parts[i])); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+		withModelData(t, path, func(d *local.Data) {
+			if err := supplement(d, c, []byte(parts[order[1]])); err != nil {
+				t.Fatal(err)
+			}
+			r, err := UsageReport(t.Context(), d)
+			if err != nil || r.All.Input.Known != "120" || r.All.Input.Missing != 0 || r.All.Total.Conflicts != 1 || r.All.Total.Known != "" {
+				t.Errorf("回执顺序 %v 影响了分项计数", order)
+			}
+		})
+	}
+}
+
+func TestUsageSplitReceipts(t *testing.T) {
+	for _, x := range []struct{ first, want string }{
+		{`{"prompt_tokens":120}`, "150"},
+		{`{"prompt_tokens":120,"total_tokens":null}`, ""},
+		{`{"prompt_tokens":120,"total_tokens":-2}`, ""},
+	} {
+		d := open(t, t.TempDir())
+		c := firstIntent()
+		pendingAttempt(t, d, c)
+		for _, part := range []string{x.first, `{"completion_tokens":30}`} {
+			if err := supplement(d, c, []byte(part)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		r, err := UsageReport(t.Context(), d)
+		if err != nil || r.All.Total.Known != x.want || r.All.Input.Known != "120" || r.All.Output.Known != "30" {
+			t.Error("未区分缺省和非法总数", err)
+		}
 	}
 }

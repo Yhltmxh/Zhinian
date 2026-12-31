@@ -18,7 +18,7 @@ type reading struct {
 	Input int64 `json:"input"`
 	// Output 包含服务已计入的推理部分。
 	Output int64 `json:"output"`
-	// Total 优先取服务总数，不据此倒推两项明细。
+	// Total 为 -3 时服务给出了非法总数，不能按缺省值从明细求和。
 	Total int64 `json:"total"`
 }
 
@@ -51,13 +51,20 @@ func usageOf(raw []byte) reading {
 		return missingUsage()
 	}
 	r := reading{tokenValue(u.Prompt), tokenValue(u.Completion), tokenValue(u.Total)}
-	if len(u.Total) == 0 && r.Input >= 0 && r.Output >= 0 && r.Input <= math.MaxInt64-r.Output {
-		r.Total = r.Input + r.Output
+	if len(u.Total) > 0 && r.Total == -1 {
+		r.Total = -3
 	}
-	return r.consistent()
+	return r
 }
 
-func (r reading) consistent() reading {
+// 先逐项合并证据，再判断跨项矛盾。若把中途的判断写回，迟到顺序会影响无关明细。
+func (r reading) counts() reading {
+	if r.Total == -3 {
+		r.Total = -1
+	} else if r.Total == -1 && r.Input >= 0 && r.Output >= 0 && r.Input <= math.MaxInt64-r.Output {
+		r.Total = r.Input + r.Output
+	}
+
 	if r.Total >= 0 {
 		// 只有本适配器承诺输入与输出可相加。相互矛盾时不能自行选择更像真的读数。
 		if r.Input >= 0 && r.Output >= 0 && r.Input != r.Total-r.Output {
@@ -75,9 +82,11 @@ func (r reading) consistent() reading {
 
 func mergeCount(old, next int64) int64 {
 	switch {
-	case old == -1:
+	case old == -3 && next == -1 || next == -3 && old == -1:
+		return -3
+	case old == -1 || old == -3:
 		return next
-	case next == -1 || old == next:
+	case next == -1 || next == -3 || old == next:
 		return old
 	default:
 		return -2
@@ -85,7 +94,7 @@ func mergeCount(old, next int64) int64 {
 }
 
 func (r reading) merge(other reading) reading {
-	return reading{mergeCount(r.Input, other.Input), mergeCount(r.Output, other.Output), mergeCount(r.Total, other.Total)}.consistent()
+	return reading{mergeCount(r.Input, other.Input), mergeCount(r.Output, other.Output), mergeCount(r.Total, other.Total)}
 }
 
 func (a attempt) usage() reading {
@@ -139,6 +148,7 @@ func (c *Count) add(n int64) {
 	if c.Overflow {
 		return
 	}
+	// 空字符串表示尚无已知项，从零累加。其他值只由下方 FormatInt 写入。
 	old, _ := strconv.ParseInt(c.Known, 10, 64)
 	if old > math.MaxInt64-n {
 		c.Known = ""
@@ -170,7 +180,7 @@ func (t *Totals) add(a attempt) {
 	if a.State == unknown || a.State == sending {
 		t.Uncertain++
 	}
-	u := a.usage()
+	u := a.usage().counts()
 	t.Input.add(u.Input)
 	t.Output.add(u.Output)
 	t.Total.add(u.Total)
