@@ -75,3 +75,46 @@ func TestIMEWordPendingCheck(t *testing.T) {
 		t.Fatal("另一页已暂缓但旧票通过")
 	}
 }
+
+func TestIMEWordPreviewRevision(t *testing.T) {
+	f := noteFixture(t)
+	a, ctx := f.a, t.Context()
+	v, rows := chosenTrial(t, f, "sample")
+	cmd := acceptRows(t, a, f.base, rows)
+	check := IMESourceCheck{Preview: cmd.Grant}
+	for range 2 {
+		if _, err := a.CheckIMESources(ctx, check); err != nil {
+			t.Fatalf("按许可核实预览时不应消费草稿，错误 %v", err)
+		}
+	}
+	if _, err := a.CheckIMESources(ctx, IMESourceCheck{Preview: v.Read}); err == nil {
+		t.Fatal("不能拿结果阅读号复核保存预览")
+	}
+	check.Tickets = []string{v.Items[0].Ticket}
+	if _, err := a.CheckIMESources(ctx, check); err == nil {
+		t.Fatal("不得混用预览核对与单项票核对")
+	}
+	check.Tickets = nil
+	// 同一批第二项已有一次暂缓。改变它时第一项仍能用，原预览将采用的修订却已过期。
+	v.Revision++
+	if _, err := a.ReviewIME(ctx, reviewCmd(v, 2, "resume", "c")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.CheckIMESources(ctx, check); err == nil {
+		t.Fatal("仍允许旧保存确认")
+	}
+	if _, err := a.CheckIMESources(ctx, IMESourceCheck{Tickets: []string{v.Items[0].Ticket}}); err != nil {
+		t.Fatal("误伤同批未变的第一项", err)
+	}
+	if _, err := a.SaveIME(ctx, cmd); err == nil {
+		t.Fatal("按旧修订落版")
+	}
+	latest := acceptRows(t, a, f.base, rows)
+	if _, err := a.CheckIMESources(ctx, IMESourceCheck{Preview: latest.Grant}); err != nil {
+		t.Fatal("新预览不可复核", err)
+	}
+	commitRows(t, a, latest)
+	if _, err := a.CheckIMESources(ctx, IMESourceCheck{Preview: latest.Grant}); err == nil {
+		t.Fatal("已保存的预览复活")
+	}
+}

@@ -66,6 +66,7 @@ func TestIMEReviewHTTP(t *testing.T) {
 	check := app.IMESourceCheck{Tickets: []string{v.Items[0].Ticket}}
 	archiveAPI(t, s, "", "ime/check-sources", check, 401, nil)
 	archiveAPI(t, s, token, "ime/check-sources", map[string]any{"tickets": check.Tickets}, 400, nil)
+	archiveAPI(t, s, token, "ime/check-sources", map[string]any{"tickets": check.Tickets, "versions": []any{}, "preview": ""}, 400, nil)
 	var head policy.Head
 	body := archiveAPI(t, s, token, "ime/check-sources", check, 200, &head)
 	if head != v.Head || strings.Contains(body, "PostgreSQL") || strings.Contains(body, v.Items[0].Ticket) {
@@ -114,4 +115,25 @@ func TestIMEReviewHTTP(t *testing.T) {
 		t.Fatal("撤销后返回建议")
 	}
 	archiveAPI(t, s, token, path, c, 403, nil)
+}
+
+func TestIMEPreviewCheckHTTP(t *testing.T) {
+	s, token := taskServer(t, t.TempDir())
+	grant := imeTicket(t, s, token, "1")
+	const path = "ime/check-sources"
+	check := app.IMESourceCheck{Preview: grant}
+	archiveAPI(t, s, token, path, check, 409, nil)
+	if w := serve(s, imeRequest(token, grant, imeForm)); w.Code != 200 {
+		t.Fatal("未能预览", w.Code)
+	}
+	body := archiveAPI(t, s, token, path, check, 200, nil)
+	if strings.Contains(body, grant) || strings.Contains(body, "知年") || strings.Contains(body, "zhi nian") {
+		t.Fatal("复核结果回传敏感数据")
+	}
+	for _, preview := range []any{"", nil, 7} {
+		archiveAPI(t, s, token, path, map[string]any{"tickets": []string{"fake"}, "versions": []any{}, "preview": preview}, 400, nil)
+	}
+	archiveAPI(t, s, token, path, check, 200, nil)
+	imeTicket(t, s, token, "2")
+	archiveAPI(t, s, token, path, check, 409, nil)
 }

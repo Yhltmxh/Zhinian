@@ -116,6 +116,11 @@ func (s *Server) command(w http.ResponseWriter, r *http.Request, dst any) bool {
 		fail(w, 400, "invalid")
 		return false
 	}
+	// 显式要求复核预览时不能用空号降为仅检查草稿票。
+	if cmd, ok := dst.(*app.IMESourceCheck); ok && fields["preview"] != nil && cmd.Preview == "" {
+		fail(w, 400, "invalid")
+		return false
+	}
 	// 两个重建入口按字段出现与否互斥，零值不能把缺失的来源变成主动选空表。
 	if cmd, ok := dst.(*app.IMEPrepare); ok {
 		from, empty := fields["rebuildFrom"] != nil, fields["rebuildEmpty"] != nil
