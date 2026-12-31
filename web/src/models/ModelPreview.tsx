@@ -84,6 +84,7 @@ function Request({
           choice.items,
           settings,
           status.grants,
+          choice.simulation,
         ),
       setView,
       reject,

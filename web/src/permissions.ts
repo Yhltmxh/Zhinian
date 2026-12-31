@@ -14,7 +14,7 @@ export interface Grant {
   /** 对应一次明确授权，撤销时按此编号定位。 */
   id: string;
   /** 临时接收、永久保存、本机阅读、单次词表导出或本机模拟批准。 */
-  action: "collect" | "store" | "read" | "export" | "simulate";
+  action: "collect" | "store" | "read" | "export" | "simulate" | "offline";
   /** 已识别的数据源。 */
   source:
     | "example"
@@ -90,7 +90,11 @@ export function sourceLabel(
   if (value.source === "ime-model") return "词典建议 · 仅本机";
   if (value.source === "ime-result")
     return (
-      (value.collection === "local" ? "本地挑词" : "模拟建议") + " · 处理结果"
+      (value.collection === "local"
+        ? "本地挑词"
+        : value.collection === "offline"
+          ? "离线派发建议"
+          : "模拟建议") + " · 处理结果"
     );
   if (value.source === "ime-note")
     return "词条用途 · " + (value.collection === "title" ? "标题" : "标签");
@@ -117,14 +121,15 @@ function grant(v: unknown): Grant {
       action !== "read" &&
       action !== "collect" &&
       action !== "export" &&
-      action !== "simulate") ||
+      action !== "simulate" &&
+      action !== "offline") ||
     !instant(time) ||
     !count(v.count) ||
     v.count > 1000 ||
     (action === "collect") !== (v.count === 0)
   )
     return invalid();
-  if (action === "simulate") {
+  if (action === "simulate" || action === "offline") {
     const at = Math.floor(Date.parse(time) / 1000);
     if (
       Object.keys(v).length !== 7 ||
@@ -170,7 +175,9 @@ function grant(v: unknown): Grant {
     if (
       (action !== "read" && action !== "store") ||
       v.count !== 1 ||
-      (collection !== "local" && collection !== "sample")
+      (collection !== "local" &&
+        collection !== "sample" &&
+        collection !== "offline")
     )
       return invalid();
     return { id, action, source, collection, time, count: 1 };

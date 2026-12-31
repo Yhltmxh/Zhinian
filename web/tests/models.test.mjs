@@ -213,3 +213,18 @@ test("本批模拟批准须匹配本次清单，历史回执不得变成有效�
   ])
     await assert.rejects(read(change, []));
 });
+
+test("只有已识别的隔离样本可显示独立派发，沿用原失败或待核对标志", async () => {
+  const read = (v) => preview(v, head, items, active, [], true);
+  const next = { ...view, offline: true, retry: "f".repeat(64) };
+  assert.deepEqual(await read(next), next);
+  await assert.rejects(() => preview(next, head, items, active));
+  for (const change of [
+    { offline: false },
+    { pending: "false" },
+    { existing: "任意" },
+    { retry: null },
+    { silent: true },
+  ])
+    await assert.rejects(() => read({ ...next, ...change }));
+});
