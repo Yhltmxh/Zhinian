@@ -3,6 +3,7 @@ package library
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -92,5 +93,48 @@ func TestWordMovedDirectory(t *testing.T) {
 				t.Fatal("父目录移回后错误恢复旧字段授权")
 			}
 		})
+	}
+}
+
+func TestWordEvidence(t *testing.T) {
+	root := t.TempDir()
+	const text = "---\ntitle: 重庆银行接口联调\ntags: [甲, 甲]\n---\n"
+	name := putNote(t, root, "原名.md", text)
+	l, id := openNotes(t, t.TempDir(), root)
+	ctx := t.Context()
+	load := func(key string) ([]WordField, []string) {
+		t.Helper()
+		read := allowNotes(t, l, id, key)
+		v, err := l.Scan(ctx, read, "", nil)
+		if err != nil || len(v.Notes) != 1 {
+			t.Fatal(err)
+		}
+		s, err := l.PinWordSource(ctx, read, v.Notes[0].ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		fields := s.Fields(policy.Status{})
+		var proofs []string
+		for _, f := range fields {
+			proofs = append(proofs, s.Evidence(f.ID))
+		}
+		if len(proofs) != 3 || !fileHash.MatchString(proofs[0]) || proofs[1] == proofs[2] || s.Evidence("未知选择") != "" {
+			t.Fatal("没有按原字节区间提供独立依据")
+		}
+		return fields, proofs
+	}
+	before, first := load("1")
+	if err := os.Rename(name, filepath.Join(root, "另名.md")); err != nil {
+		t.Fatal(err)
+	}
+	after, second := load("2")
+	if before[0].ID == after[0].ID || !slices.Equal(first, second) {
+		t.Fatal("结果依据混入路径、许可或临时标记")
+	}
+	putNote(t, root, "另名.md", text+"只改正文")
+	_, third := load("3")
+	if first[0] == third[0] || first[1] == third[1] {
+		t.Fatal("没有绑定整份版本")
 	}
 }

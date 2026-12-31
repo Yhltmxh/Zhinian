@@ -1,4 +1,4 @@
-// Package distill 用已获准的归档证据安排本地选样，不负责对外传输或批准。
+// Package distill 按获准的归档证据安排选样，按笔记字段核实词条出处。不负责对外传输或批准。
 package distill
 
 import (

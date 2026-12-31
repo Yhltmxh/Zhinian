@@ -1,4 +1,4 @@
-// Package ime 只从有序条目和版本生成词表，不持有许可、目录或版本状态。
+// Package ime 核对候选和整表，比较版本并生成两表字节，不持有许可、目录或版本状态。
 package ime
 
 import (
@@ -16,7 +16,7 @@ const MaxRows = 1000
 var rowID = regexp.MustCompile(`^[0-9a-f]{32}$`)
 var pinyin = regexp.MustCompile(`^[a-z]+( [a-z]+)*$`)
 
-// Row 是一条手填记录。排除时仍校验原文和编码。
+// Row 是一条词表记录。排除时仍校验原文和编码。
 type Row struct {
 	// ID 为 32 位小写十六进制稳定编号，编辑时不随内容变化。
 	ID string `json:"id"`
@@ -44,9 +44,9 @@ type Issue struct {
 
 // Notice 说明两条选用行之间需要核对的关系，不携带正文。
 type Notice struct {
-	// Line 和 Related 都按未筛选的整个草稿编号。
+	// Line 按未筛选的整个草稿编号。候选审阅时按保存版和候选的组合顺序编号。
 	Line int `json:"line"`
-	// Related 指向同组首行或另一表中对应的行。
+	// Related 指向关联行。草稿预览只连同组首行或跨表项，逐项审阅列出所有关联。
 	Related int `json:"related"`
 	// Reason 由工作台映射为核对或换码提示。
 	Reason string `json:"reason"`
@@ -80,15 +80,10 @@ func Preview(version uint64, rows []Row) Result {
 	seen := make(map[string]bool, len(rows))
 	for i, row := range rows {
 		field, reason := "row", ""
-		switch {
-		case !rowID.MatchString(row.ID) || seen[row.ID]:
+		if !rowID.MatchString(row.ID) || seen[row.ID] {
 			reason = "identity"
-		case row.Kind == "word":
-			field, reason = checkWord(row)
-		case row.Kind == "phrase":
-			field, reason = checkPhrase(row)
-		default:
-			reason = "kind"
+		} else {
+			field, reason = checkValue(row)
 		}
 		seen[row.ID] = true
 		if reason != "" {
@@ -120,6 +115,18 @@ func Preview(version uint64, rows []Row) Result {
 	result.Table = table.String()
 	result.Dictionary = dictionary.String()
 	return result
+}
+
+// 手填和待审建议共用这个顺序，始终先核原文再检查编码。
+func checkValue(row Row) (string, string) {
+	switch row.Kind {
+	case "word":
+		return checkWord(row)
+	case "phrase":
+		return checkPhrase(row)
+	default:
+		return "row", "kind"
+	}
 }
 
 func checkWord(row Row) (string, string) {

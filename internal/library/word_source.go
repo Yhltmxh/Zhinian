@@ -37,6 +37,8 @@ type WordSource struct {
 	policy    *policy.Policy
 	directory policy.Access
 	fields    []WordField
+	// 只供本次处理构造稳定结果键，不承担授权作用。
+	evidence map[string]string
 }
 
 // Valid 仅在当前持有期间核实原件。目录与用途许可仍须同时有效。
@@ -46,6 +48,8 @@ func (s *WordSource) Valid() bool { return s != nil && s.file.Valid() }
 func (s *WordSource) Close() {
 	// 只读句柄已作废，不存在待刷写数据。释放失败也不能重试已交接的业务操作。
 	_ = s.file.Close()
+	s.evidence = nil
+	s.fields = nil
 }
 
 // Directory 返回本次确已核实的目录阅读范围，供交接时与具体字段用途一并判权。
@@ -129,7 +133,7 @@ func (l *Library) PinWordSource(ctx context.Context, read, note string) (*WordSo
 			}
 			return nil, ErrChanged
 		}
-		s := &WordSource{file: pin, policy: l.policy, directory: directory}
+		s := &WordSource{file: pin, policy: l.policy, directory: directory, evidence: make(map[string]string)}
 		for _, f := range wordFields(text) {
 			field := WordField{Kind: f.kind, Text: f.text, Reason: f.reason}
 			if f.reason == "" {
@@ -138,6 +142,7 @@ func (l *Library) PinWordSource(ctx context.Context, read, note string) (*WordSo
 					return nil, ErrChanged
 				}
 				field.ID = wordDigest(note, item.Key, item.Continuity, pin.Change(), f.kind, strconv.Itoa(f.start), strconv.Itoa(f.end), text[f.start:f.end])
+				s.evidence[field.ID] = wordDigest(b.Root, item.Seen.Identity, item.Seen.Digest, f.kind, strconv.Itoa(f.start), strconv.Itoa(f.end), f.text)
 			}
 			s.fields = append(s.fields, field)
 		}
@@ -145,3 +150,7 @@ func (l *Library) PinWordSource(ctx context.Context, read, note string) (*WordSo
 	}
 	return nil, ErrChanged
 }
+
+// Evidence 只返回库、文件身份、整份版本、字段区间及原字节的摘要。未知或已释放时为空。
+// 路径和临时选择会随移动或授权变化，不得参与步骤去重。
+func (s *WordSource) Evidence(field string) string { return s.evidence[field] }
