@@ -51,6 +51,10 @@ type IMEReviewed struct {
 
 // 审阅清单不存正文和改码。采用事实只取自已提交版本，不在这里补写第二份。
 type imeDecisionRecord struct {
+	// Result 对话重交只取回执时验证原结果读权。旧词表页决定沿用原格式。
+	Result string `json:"result,omitzero"`
+	// Mode 绑定原结果用途。
+	Mode string `json:"mode,omitzero"`
 	// IMEReviewed 重交时查回原回执。
 	IMEReviewed
 	// Hash 绑定原命令的所有参数。
@@ -105,6 +109,9 @@ func (a *App) reviewLog() ([]imeDecisionRecord, error) {
 	}
 	seen := make(map[string]bool)
 	for _, e := range events {
+		if (e.Result != "" || e.Mode != "") && (!digestID.MatchString(e.Result) || e.Mode != "sample" && e.Mode != "local" && e.Mode != "offline") {
+			return nil, ErrStorage
+		}
 		if !commandKey.MatchString(e.RequestKey) || seen[e.RequestKey] || !digestID.MatchString(e.Batch) || !digestID.MatchString(e.Hash) || e.Item < 1 || e.Item > 32 || e.Revision == 0 || reviewState(e.Choice) == "" {
 			return nil, ErrStorage
 		}
@@ -213,6 +220,11 @@ func (a *App) reviewIME(ctx context.Context, c IMEReview, scope *reviewScope) (I
 		return IMEReviewed{}, ErrInvalid
 	}
 	hash := checksum(raw)
+	entry := imeDecisionRecord{Batch: c.ID, Item: c.Item, Choice: c.Choice}
+	if scope != nil {
+		hash = scope.hash
+		entry.Mode, entry.Result = c.Mode, picked.batch.Record()
+	}
 	for _, e := range events {
 		if e.RequestKey != c.RequestKey {
 			continue
@@ -234,7 +246,8 @@ func (a *App) reviewIME(ctx context.Context, c IMEReview, scope *reviewScope) (I
 		return IMEReviewed{}, ErrConflict
 	}
 	ack := IMEReviewed{RequestKey: c.RequestKey, Revision: c.Revision + 1}
-	events = append(events, imeDecisionRecord{IMEReviewed: ack, Hash: hash, Batch: c.ID, Item: c.Item, Choice: c.Choice})
+	entry.IMEReviewed, entry.Hash = ack, hash
+	events = append(events, entry)
 	body, err := json.Marshal(events)
 	if err != nil || len(body) > local.SnapshotLimit {
 		return IMEReviewed{}, ErrCapacity

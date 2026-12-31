@@ -89,3 +89,36 @@ func TestDictionaryContinueSuggestion(t *testing.T) {
 		t.Fatal("恢复与拒绝不能保存版本")
 	}
 }
+
+func TestDictionaryReviewReceiptAfterRestart(t *testing.T) {
+	t.Setenv("LOCALAPPDATA", t.TempDir())
+	data, target, vault := t.TempDir(), t.TempDir(), t.TempDir()
+	a := openExportApp(t, data, target)
+	f := attachDictionaryNote(t, a, data, target, vault, dictionaryNote)
+	id := dictionaryChat(t, a)
+	sample, _ := chosenTrial(t, f, "sample")
+	got := askDictionary(t, a, id, "查看暂缓")
+	c := DictionaryReview{Session: id, Review: got.Candidates[0].Review, Choice: "resume", RequestKey: strings.Repeat("f", 32)}
+	saved, err := a.ReviewDictionary(t.Context(), c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Stop()
+	closeApp(t, a)
+	a = reopenIME(t, data, target)
+	a.imeDemo = true
+	// 不打开原笔记目录也应只查到回执，不能取可用的新引用。
+	again, err := a.ReviewDictionary(t.Context(), c)
+	if err != nil || again.IMEReviewed != saved.IMEReviewed || again.Ref != "" {
+		t.Fatal("重启须只查审阅回执", err)
+	}
+	changed := c
+	changed.Choice = "reject"
+	if _, err := a.ReviewDictionary(t.Context(), changed); err == nil {
+		t.Fatal("重启后同键改参")
+	}
+	revokeIME(t, a, sample.Read)
+	if _, err := a.ReviewDictionary(t.Context(), c); err == nil {
+		t.Fatal("结果撤权后不可再查")
+	}
+}
