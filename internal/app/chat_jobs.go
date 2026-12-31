@@ -23,12 +23,16 @@ type ChatQuery struct {
 	Session string `json:"session"`
 	// Revision 等于已签收的轮数，拒绝旧页另起分支。
 	Revision uint64 `json:"revision"`
+	// Step 默认普通问答。只有用户显式选择理解本句时才使用词典设置。
+	Step string `json:"step,omitzero"`
 	// Input 只允许引用同一会话中已成功的轮次。
 	chat.Input
 }
 
 // ChatPreview 在交付时复核，不能单独用于派发。
 type ChatPreview struct {
+	// Step 是核准的用途，不得替换。
+	Step string `json:"step"`
 	// Head 必须沿用于提交本次批准。
 	Head policy.Head `json:"head"`
 	// Scope 固定本次全部输入与接收选项。
@@ -101,7 +105,7 @@ func (r chatRecord) valid() bool {
 	if _, err := (model.Profiles{Global: r.Recipient.Profile}).ForDictionary(); err != nil {
 		return false
 	}
-	if r.Schema != 1 || r.Recipient.Revision == 0 || !digestID.MatchString(r.Evidence) || j.Created.IsZero() || j.Revision == 0 || j.Model == "" || j.Model != r.Recipient.Profile.Name || j.Cancelled != (r.Cancel != nil) || r.Seq == 0 || r.Step != policy.Ask {
+	if r.Schema != 1 || r.Recipient.Revision == 0 || !digestID.MatchString(r.Evidence) || j.Created.IsZero() || j.Revision == 0 || j.Model == "" || j.Model != r.Recipient.Profile.Name || j.Cancelled != (r.Cancel != nil) || r.Seq == 0 || (r.Step != policy.Ask && r.Step != policy.Understand) || r.Step == policy.Ask && r.Recipient.Override {
 		return false
 	}
 	for _, id := range []string{r.Session, j.ID, r.Input, r.Scope, r.Result, r.Command} {
@@ -194,6 +198,12 @@ func (a *App) chatRequest(ctx context.Context, q ChatQuery, s ChatSession, prior
 	if q.Revision != uint64(len(prior)) {
 		return model.Request{}, ErrConflict
 	}
+	if q.Step != policy.Ask && q.Step != "" && q.Step != policy.Understand {
+		return model.Request{}, ErrInvalid
+	}
+	if q.Step == policy.Understand && len(q.History) != 0 {
+		return model.Request{}, ErrInvalid
+	}
 	var complete []string
 	for _, prev := range prior {
 		if prev.Session != s.ID || prev.Job.State == "running" || prev.Job.State == "queued" {
@@ -206,8 +216,19 @@ func (a *App) chatRequest(ctx context.Context, q ChatQuery, s ChatSession, prior
 			complete = append(complete, prev.Job.ID)
 		}
 	}
+	// 普通问答沿用首版会话输入摘要，保留旧签收的恢复能力。
+	if q.Step == policy.Ask {
+		q.Step = ""
+	}
 	base := policy.Dialogue{Session: s.ID, Version: chatDigest(q), Read: s.Read, Store: s.Store}
-	x, err := chat.Compose(ctx, a.data, a.policy, base, q.Input, complete, r.Profile.ContextTokens-r.Profile.OutputTokens)
+	var x policy.Dialogue
+	var err error
+	available := r.Profile.ContextTokens - r.Profile.OutputTokens
+	if q.Step == policy.Understand {
+		x, err = chat.Understand(base, q.Input, available)
+	} else {
+		x, err = chat.Compose(ctx, a.data, a.policy, base, q.Input, complete, available)
+	}
 	if err != nil {
 		return model.Request{}, chatError(err)
 	}
@@ -291,7 +312,11 @@ func (a *App) previewChat(ctx context.Context, q ChatQuery, ticket *policy.Previ
 		err = e
 		return
 	}
-	r, e := a.simulation.ResolveChat(a.data)
+	resolve := a.simulation.ResolveChat
+	if q.Step == policy.Understand {
+		resolve = a.simulation.Resolve
+	}
+	r, e := resolve(a.data)
 	if e != nil {
 		err = modelError(e)
 		return
@@ -311,7 +336,7 @@ func (a *App) previewChat(ctx context.Context, q ChatQuery, ticket *policy.Previ
 		err = permissionError(e)
 		return
 	}
-	if _, e = a.verifiedUsage(ctx); e != nil {
+	if _, e = a.chatUsage(ctx, r); e != nil {
 		err = e
 		return
 	}
@@ -326,7 +351,7 @@ func (a *App) previewChat(ctx context.Context, q ChatQuery, ticket *policy.Previ
 			return
 		}
 	}
-	v = ChatPreview{Head: s.Head, Scope: plan.Digest(), Ticket: seal, Recipient: r, Messages: slices.Clone(req.Dialogue.Messages), Pending: prev.Pending, Retry: prev.Retry, query: q}
+	v = ChatPreview{Step: plan.Step(), Head: s.Head, Scope: plan.Digest(), Ticket: seal, Recipient: r, Messages: slices.Clone(req.Dialogue.Messages), Pending: prev.Pending, Retry: prev.Retry, query: q}
 	return
 }
 

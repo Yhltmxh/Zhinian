@@ -303,9 +303,35 @@ func TestChatRecoveryUsesOnlyOriginalAttempt(t *testing.T) {
 				t.Fatal(err)
 			}
 			if cut == "missing" {
+				gap, err := b.ListChatJobs(ctx)
+				if err != nil || !gap.Gap || gap.Jobs[0].Task.State != "paused" {
+					t.Fatal("缺失尝试不能当成完整统计", err)
+				}
+				if err = b.runChats(ctx); err != nil {
+					t.Fatal(err)
+				}
+				stable, _ := b.ListChatJobs(ctx)
+				if stable.Jobs[0].Task.Revision != gap.Jobs[0].Task.Revision {
+					t.Fatal("无新证据不得反复更新")
+				}
 				again, err := b.PreviewChat(ctx, ChatQuery{Intake: chatIntake(t, b, id), Session: id, Revision: 1, Input: cmd.Input})
 				if err == nil && !again.Pending {
 					t.Fatal("已领取却缺尝试时不得再次派发相同问题")
+				}
+				// 用原批准在旧实例补齐缺失的合成尝试。新实例只允许核账，不能再接管。
+				wait, e := model.Call(ctx, a.data, a.policy, req, model.Fixed("收到"))
+				if e != nil {
+					t.Fatal(e)
+				}
+				if _, e = wait(ctx); e != nil {
+					t.Fatal(e)
+				}
+				if e = b.runChats(ctx); e != nil {
+					t.Fatal(e)
+				}
+				restored, e := b.ListChatJobs(ctx)
+				if e != nil || restored.Gap || restored.Overall.Count != 1 || restored.Jobs[0].Task.State != "completed" {
+					t.Fatal("补齐原尝试后未重新核账", e)
 				}
 				return
 			}

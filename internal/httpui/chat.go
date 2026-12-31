@@ -20,6 +20,11 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithDeadline(r.Context(), end)
 	defer cancel()
+	if r.Method == "GET" && r.URL.Path == "/api/chat/jobs" {
+		v, err := s.App.ListChatJobs(ctx)
+		s.sendReading(w, r, v, err)
+		return
+	}
 	if r.Method == "GET" && r.URL.Path == "/api/chat/sessions" {
 		v, err := s.App.ListChats(ctx)
 		s.sendReading(w, r, v, err)

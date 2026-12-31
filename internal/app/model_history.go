@@ -51,7 +51,8 @@ func (a *App) modelHistory(ctx context.Context, records []modelRecord, evidence 
 			continue
 		}
 		// 限流覆盖整个服务。旧尝试缺失时，另一篇笔记也不能凭之前的批准继续发送。
-		if len(evidence) == 0 || (r.Job.State == "limited" && recipient.SameService(r.Recipient)) ||
+		// nil 查全部笔记。会话显式指定空证据，只拒绝相同服务的已知限流。
+		if evidence == nil || (r.Job.State == "limited" && recipient.SameService(r.Recipient)) ||
 			slices.ContainsFunc(evidence, func(id string) bool { return slices.Contains(r.Evidence, id) }) {
 			return model.Report{}, errModelGap
 		}

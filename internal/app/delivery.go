@@ -44,6 +44,15 @@ func (a *App) ConfirmDelivery(ctx context.Context, result any) error {
 			return ErrConflict
 		}
 		before = v.Head
+	case ChatJobs:
+		current, err := a.listChatJobs(ctx)
+		if err != nil {
+			return err
+		}
+		if !reflect.DeepEqual(v, current) {
+			return ErrConflict
+		}
+		before = v.Head
 	case ChatView:
 		current, err := a.chatTurns(ctx, v.Session.ID)
 		if err != nil {

@@ -7,14 +7,16 @@ import (
 
 	"github.com/Yhltmxh/Zhinian/internal/chat"
 	"github.com/Yhltmxh/Zhinian/internal/model"
+	"github.com/Yhltmxh/Zhinian/internal/policy"
 )
 
-func (a *App) verifiedUsage(ctx context.Context) (model.Report, error) {
+// 问答与理解本句均不使用笔记证据。查询只核本用途，派发还须核同服务限流。
+func (a *App) chatUsage(ctx context.Context, recipient model.Recipient) (model.Report, error) {
 	words, err := a.modelRecords(ctx)
 	if err != nil {
 		return model.Report{}, err
 	}
-	report, err := a.modelHistory(ctx, words, nil, model.Recipient{})
+	report, err := a.modelHistory(ctx, words, []string{}, recipient)
 	if errors.Is(err, errModelGap) {
 		return model.Report{}, ErrStorage
 	}
@@ -94,7 +96,7 @@ func (a *App) runChats(ctx context.Context) error {
 		return err
 	}
 	// 排队前的核账依赖所有中断项都已有明确结论，不能让会话号决定能否恢复。
-	for _, phase := range []string{"running", "restricted", "queued"} {
+	for _, phase := range []string{"running", "paused", "restricted", "queued"} {
 		for _, r := range jobs {
 			if r.Job.State != phase || r.Job.Cancelled && phase == "restricted" {
 				continue
@@ -125,7 +127,7 @@ func (a *App) restoreChat(ctx context.Context, r chatRecord) (model.Request, cha
 	if err != nil {
 		return model.Request{}, chat.Turn{}, err
 	}
-	q := ChatQuery{Intake: r.Intake, Session: s.ID, Revision: r.Seq - 1, Input: t.Input}
+	q := ChatQuery{Step: r.Step, Intake: r.Intake, Session: s.ID, Revision: r.Seq - 1, Input: t.Input}
 	req, err := a.chatRequest(ctx, q, s, jobs[:r.Seq-1], r.Recipient)
 	if err != nil {
 		return model.Request{}, chat.Turn{}, err
@@ -150,7 +152,7 @@ func (a *App) processChat(ctx context.Context, want chatRecord) error {
 	}
 	before := false
 	if r.Job.State == "queued" {
-		if _, err = a.verifiedUsage(ctx); err != nil {
+		if _, err = a.chatUsage(ctx, r.Recipient); err != nil {
 			return err
 		}
 		blocked, err := a.chatPending(ctx, r.Step, r.Evidence)
@@ -175,7 +177,7 @@ func (a *App) processChat(ctx context.Context, want chatRecord) error {
 		}
 		send := a.transfer
 		if send == nil {
-			send = model.Fixed(chat.Sample(req.Dialogue.Messages))
+			send = model.Fixed(chat.Simulate(*req.Dialogue))
 		}
 		work, cancel := context.WithTimeout(ctx, 30*time.Second)
 		a.inFlight = modelFlight{approval: r.Job.Approval, chatRead: r.Read, chatStore: r.Store, cancel: cancel}
@@ -204,6 +206,9 @@ func (a *App) processChat(ctx context.Context, want chatRecord) error {
 	state := out.State
 	switch state {
 	case "":
+		if r.Job.State == "paused" {
+			return nil
+		}
 		state = "paused"
 		if before {
 			state = "not_sent"
@@ -234,8 +239,12 @@ func (a *App) processChat(ctx context.Context, want chatRecord) error {
 			}
 			req, t, err := a.restoreChat(ctx, r)
 			if err == nil {
-				answer := chat.Sample(req.Dialogue.Messages)
-				if out.Matches(answer) {
+				answer := chat.Simulate(*req.Dialogue)
+				var invalid error
+				if r.Step == policy.Understand {
+					_, invalid = chat.VerifyIntent(t.Question, answer)
+				}
+				if invalid == nil && out.Matches(answer) {
 					t.Answer = answer
 					msg := chat.Record{Session: r.Session, Turn: t}
 					if err = msg.Save(ctx, a.data, a.policy, r.Store); err != nil {

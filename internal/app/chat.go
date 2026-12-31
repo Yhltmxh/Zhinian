@@ -132,6 +132,8 @@ func chatSession(s policy.Status, id string) ChatSession {
 type ChatEntry struct {
 	// Turn 只交付本会话的消息，失败的轮次不附回答。
 	chat.Turn
+	// Hint 只在意图理解完成后展示，不作为普通回答或自动执行依据。
+	Hint *chat.Intent `json:"hint,omitzero"`
 	// Task 是当前签收与停止依据。
 	Task ModelJob `json:"task"`
 	// Step 区分普通问答和不能用作上文的记录。
@@ -177,7 +179,7 @@ func (a *App) chatTurns(ctx context.Context, id string) (ChatView, error) {
 	if err != nil {
 		return ChatView{}, err
 	}
-	usage, err := a.verifiedUsage(ctx)
+	usage, err := a.chatUsage(ctx, model.Recipient{})
 	if err != nil {
 		return ChatView{}, err
 	}
@@ -192,7 +194,16 @@ func (a *App) chatTurns(ctx context.Context, id string) (ChatView, error) {
 		if r.Job.State != "completed" {
 			turn.Answer = ""
 		}
-		out.Turns = append(out.Turns, ChatEntry{Turn: turn, Task: r.Job, Step: r.Step, Recipient: r.Recipient})
+		entry := ChatEntry{Turn: turn, Task: r.Job, Step: r.Step, Recipient: r.Recipient}
+		if r.Step == policy.Understand && r.Job.State == "completed" {
+			proposal, e := chat.VerifyIntent(turn.Question, turn.Answer)
+			if e != nil {
+				return ChatView{}, ErrStorage
+			}
+			entry.Hint = &proposal
+			entry.Answer = ""
+		}
+		out.Turns = append(out.Turns, entry)
 	}
 	out.Usage = usage.ForJobs(selected)
 	return out, ctx.Err()
