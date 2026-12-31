@@ -50,6 +50,9 @@ type WordBatch struct {
 	Key string `json:"key"`
 	// Items 保留顺序。空数组为本次无建议。
 	Items []WordCandidate `json:"items"`
+	// result 只在本机核实原件和原建议，不向工作台交付结果指纹。
+	result wordResult
+	record string
 }
 
 // ExtractWords 从一个本地选择或一份完整的离线回答核对候选。二者互斥。
@@ -96,7 +99,7 @@ func ExtractWords(fields []WordInput, pick *WordPick, raw []byte) (WordBatch, er
 	if err != nil {
 		return WordBatch{}, ErrWords
 	}
-	return WordBatch{Key: hash("dictionary-v1\x00", input), Items: items}, nil
+	return freezeWords(hash("dictionary-v1\x00", input), fields, pick, items)
 }
 
 func wordText(s string) bool {

@@ -82,12 +82,16 @@ type LocalCommand struct {
 	Source string `json:"source,omitzero"`
 	// Collection 用稳定本地集合标识排除跨账号复用。撤销时不传。
 	Collection string `json:"collection,omitzero"`
-	// Records 绑定原文版本、库根身份或单项词条用途的文件版本、字段位置和字节摘要。采集与撤销时为空。
+	// Records 绑定原文版本、库根身份、单项字段依据或整批词条结果指纹。采集与撤销时为空。
 	Records []string `json:"records,omitzero"`
+	// WordInput 仅在批准词条结果时，另绑定这次选择和各个用途许可。不得混入稳定结果键。
+	WordInput string `json:"wordInput,omitzero"`
 	// Intake 是从预检发起永久保存时消费过的接收许可，重交不能更换清单。
 	Intake string `json:"intake,omitzero"`
 	// IMEVersion 为词表保存、阅读或导出的具体版本。原文范围仍由 Records 绑定。
 	IMEVersion uint64 `json:"imeVersion,omitzero"`
+	// IMEOrigins 仅在保存含建议或副本的版本时绑定非正文索引，防止从清单移除出处。
+	IMEOrigins string `json:"imeOrigins,omitzero"`
 	// Export 仅供词表导出，禁止与其他用途混用。
 	Export *IMEExportScope `json:"export,omitzero"`
 	// Backup 只在批准本次手动备份时给出，和普通材料清单互斥。
@@ -175,6 +179,12 @@ func (c LocalCommand) valid() bool {
 	if !keyPattern.MatchString(c.RequestKey) || c.IMEVersion != 0 && c.Source != "ime" {
 		return false
 	}
+	if c.Source == "ime-result" && !versionPattern.MatchString(c.WordInput) || c.Source != "ime-result" && c.WordInput != "" {
+		return false
+	}
+	if c.IMEOrigins != "" && (c.Source != "ime" || c.Action != Store || !versionPattern.MatchString(c.IMEOrigins)) {
+		return false
+	}
 	if c.Intake != "" && c.Action != Store {
 		return false
 	}
@@ -202,6 +212,11 @@ func (c LocalCommand) valid() bool {
 			return len(c.Records) == 0 && c.IMEVersion == 0
 		}
 		return c.IMEVersion > 0 && len(c.Records) == 1 && versionPattern.MatchString(c.Records[0]) && (c.Action == Store && c.Intake != "" || c.Action == Read)
+	}
+	// 一批合格结果一次决定，不能借用词表、临时上传或原件的决定。
+	if c.Source == "ime-result" {
+		return (c.Action == Store || c.Action == Read) && c.Intake == "" && c.Grant == "" &&
+			(c.Collection == "local" || c.Collection == "sample") && len(c.Records) == 1 && versionPattern.MatchString(c.Records[0])
 	}
 	// 单个显式属性的词条用途独立撤销，不能借目录读权或同文本的另一项代替。
 	if c.Source == "ime-note" {
@@ -275,6 +290,7 @@ func (p *Policy) load() (decisions, error) {
 	}
 	active := make(map[string]Action, len(d.Entries))
 	intakes := make(map[string]LocalCommand)
+	wordResults := make(map[string]bool)
 	imeRecords := make(map[string]uint64)
 	imeReads := make(map[string]string)
 	for i, e := range d.Entries {
@@ -282,6 +298,13 @@ func (p *Policy) load() (decisions, error) {
 		id := d.grantID(c.RequestKey)
 		if _, exists := active[id]; exists || c.ExpectedIdentity != d.Namespace || c.ExpectedRevision != uint64(i) || e.Time.IsZero() || !c.valid() || e.Hash == "" || e.Hash != c.hash() {
 			return decisions{}, ErrUnverified
+		}
+		if c.Source == "ime-result" {
+			key := c.Collection + c.Records[0]
+			if c.Action == Read && !wordResults[key] {
+				return decisions{}, ErrUnverified
+			}
+			wordResults[key] = true
 		}
 		if c.Source == "ime" && c.IMEVersion > 0 {
 			if c.Action == Store {
@@ -459,6 +482,12 @@ func (p *Policy) Decide(ctx context.Context, c LocalCommand) (Receipt, bool, err
 			return Receipt{}, false, ErrDenied
 		}
 	}
+	if c.Source == "ime-result" && c.Action == Read {
+		// 阅读和保存分别确认。已经保存的历史内容不会因撤销保存自动删除。
+		if _, saved := p.status(d).ResultStore(c.Collection, c.Records[0]); !saved {
+			return Receipt{}, false, ErrDenied
+		}
+	}
 	if c.Action == ArchiveOnly || c.Action == Classify {
 		status := p.status(d)
 		if status.ReadGrant(c.Source, c.Collection, c.Records[0]) == "" {
@@ -536,7 +565,7 @@ func (p *Policy) Acquire(ctx context.Context, want Access) (func(), error) {
 
 func (p *Policy) authorize(ctx context.Context, want Access) error {
 	// 词表写入只能走专用的整批保存或导出复核。
-	if want.Source == "ime" && (want.Action == Store || want.Grant == "") {
+	if (want.Source == "ime" || want.Source == "ime-result") && (want.Action == Store || want.Grant == "") {
 		return ErrDenied
 	}
 	if (want.Action != Collect && want.Action != Store && want.Action != Read) || (want.Source == "markdown" || want.Source == "ime-note") && want.Grant == "" {
