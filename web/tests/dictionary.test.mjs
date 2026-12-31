@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import {
   dictionary,
   localQuestion,
+  follows,
   uniqueFocus,
 } from "../src/chat/dictionary.ts";
 
@@ -98,8 +99,35 @@ test("明确查词、改码与追问优先提示本机处理", () => {
     "把它改成 pgsql，加进词典。",
     "把刚才的短码改成 pgdb。",
     "现在呢？",
+    "把知年的词面改成知春",
+    "继续审阅 PostgreSQL",
+    "重新选用 知年",
+    "复制它",
+    "把这条改成 pgdb",
+    "把刚才那条改成 pgdb",
+    "把知年的名称换为知春",
+    "有哪些冲突",
   ])
     assert.equal(localQuestion(text), true);
   for (const text of ["只回复收到", "上一次说了什么？", "停止"])
     assert.equal(localQuestion(text), false);
+});
+
+test("指代只限本次确已选中的对象，不把同名前缀当作它", () => {
+  for (const text of [
+    "继续审阅这条建议",
+    "排除这一条",
+    "把这条改成 pgdb",
+    "恢复使用 刚才那条。",
+    "把刚才的短码改成 pgdb。",
+    "把上面那条的词面改成知春",
+  ])
+    assert.ok(follows(text));
+  for (const text of [
+    "排除 这条线路",
+    "把它们的名称换为知春",
+    "恢复 刚才的笔记",
+    "比较第 1 版和第 2 版",
+  ])
+    assert.ok(!follows(text));
 });

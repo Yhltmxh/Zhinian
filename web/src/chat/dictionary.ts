@@ -8,8 +8,23 @@ import { conflict } from "../ime/preview.ts";
 
 /** 只决定先显示哪个核对入口。实际查询和歧义处理都由后台执行。 */
 export function localQuestion(text: string) {
-  return /词典|词表|词条|短码|简码|拼音|快捷短语|重码|查重|导出|暂缓|候选|个人词|没采用|^(\s*)(查|有没有|看.*出处|[它这].*出处|现在呢|对比|比较|查看|列出|检查冲突|把它|改成|改为|新增|排除|恢复)/u.test(
+  return /词典|词表|词条|短码|简码|词面|继续审阅|继续处理|重新选用|复制|拼音|快捷短语|重码|查重|导出|暂缓|候选|个人词|没采用|^(\s*)(查|有没有|看.*出处|[它这].*出处|现在呢|对比|比较|查看|列出|检查冲突|有哪些冲突|重复和冲突|把\s*(它|这条|刚才那条|.+的\s*名称)|改成|改为|新增|排除|恢复)/u.test(
     text,
+  );
+}
+
+/** 仅在原句指向上一条时携带本机引用。后台仍须独立识别语义并核实会话和读权。 */
+export function follows(question: string) {
+  const q = question
+    .trim()
+    .replace(/[。！!？?]+$/u, "")
+    .trim();
+  if (
+    ["上次为什么没采用", "它的出处", "看看它的出处", "这条的出处"].includes(q)
+  )
+    return true;
+  return /^(?:把\s*(?:它|这条|刚才那条)\s*(?:改成|改为|换成)|把\s*(?:它|这条|刚才那条|刚才|刚那条|上面那条|这一条|这条建议)\s*的\s*(?:词面|名称|拼音|短码|简码)|(?:排除|复制|恢复使用|恢复|重新选用|继续审阅|继续处理)\s*(?:它|这条|刚才那条|刚才|刚那条|上面那条|这一条|这条建议)$)/u.test(
+    q,
   );
 }
 
@@ -68,6 +83,10 @@ function candidate(v: unknown, version: number) {
     relations,
   } = v;
   if (
+    (v.review !== undefined &&
+      (typeof v.review !== "string" ||
+        !/^[a-f0-9]{64}\.[A-Za-z0-9_-]{1,20480}$/u.test(v.review) ||
+        state === "adopted")) ||
     !digest(ref) ||
     !digest(batch) ||
     !count(against) ||
@@ -109,6 +128,7 @@ function candidate(v: unknown, version: number) {
     item,
     batch,
     polyphonic,
+    review: typeof v.review === "string" ? v.review : "",
     version: count(v.version) ? v.version : 0,
     relations: relations.map((r: unknown) =>
       relation(r, against > 0, item - 1, 32),
@@ -141,6 +161,7 @@ const states = [
   "absent",
 ];
 const queries = [
+  "add",
   "summary",
   "entries",
   "candidates",
@@ -260,6 +281,7 @@ export function dictionary(v: unknown, id: string, head: Head) {
   const diff = compared ? changes(v.difference) : null;
   return {
     session: id,
+    change: requestedChange(v.change),
     intake: v.intake,
     version,
     check,
@@ -282,4 +304,26 @@ export function dictionary(v: unknown, id: string, head: Head) {
 export function uniqueFocus(v: ReturnType<typeof dictionary>) {
   if (v.partial || v.entries.length + v.candidates.length !== 1) return "";
   return v.entries[0]?.ref ?? v.candidates[0]?.ref ?? "";
+}
+
+function requestedChange(x: unknown) {
+  if (x === undefined) return null;
+  if (
+    !record(x) ||
+    !nonempty(x.action) ||
+    !["code", "text", "add", "copy", "exclude", "restore", "adopt"].includes(
+      x.action,
+    ) ||
+    (x.kind !== undefined && x.kind !== "word" && x.kind !== "phrase") ||
+    (x.text !== undefined && typeof x.text !== "string") ||
+    (x.code !== undefined && typeof x.code !== "string") ||
+    Object.keys(x).some((k) => !["action", "kind", "text", "code"].includes(k))
+  )
+    return invalid();
+  return {
+    action: x.action,
+    ...(x.kind ? { kind: x.kind } : {}),
+    ...(x.text !== undefined ? { text: x.text } : {}),
+    ...(x.code !== undefined ? { code: x.code } : {}),
+  };
 }

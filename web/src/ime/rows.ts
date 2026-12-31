@@ -25,6 +25,13 @@ export interface Entry {
 
 /** 校验行的基本类型和标识，词表拼写与字节生成由后台负责。 */
 export function parseRow(v: unknown): Entry {
+  const row = parseEditableRow(v);
+  if (!row.text || !row.code) return invalid();
+  return row;
+}
+
+/** 待更正行仍按原值展示，允许缺码或空词面。不可替代已保存行的完整校验。 */
+export function parseEditableRow(v: unknown): Entry {
   if (
     !record(v) ||
     typeof v.id !== "string" ||
@@ -33,8 +40,6 @@ export function parseRow(v: unknown): Entry {
     typeof v.selected !== "boolean" ||
     typeof v.text !== "string" ||
     typeof v.code !== "string" ||
-    !v.text ||
-    !v.code ||
     /[\t\r\n\u0000]/u.test(v.text + v.code)
   )
     return invalid();

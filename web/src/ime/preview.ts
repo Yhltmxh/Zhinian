@@ -18,7 +18,8 @@ import {
 
 import { draftChanges, wireRows, type Entry, type Changes } from "./rows.ts";
 export type { Entry } from "./rows.ts";
-const errors = {
+/** 手填和本机待办共用的纠错提示。 */
+export const errors = {
   phrase:
     "请填 1 至 256 个字符的单行文本，不以 # 开头，去除首尾空白、Tab 和控制符。",
   shortcut: "短码只用 2 至 16 个连写的小写英文字母。",

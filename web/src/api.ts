@@ -200,7 +200,8 @@ export async function request(
     // 正文只发字节，避免 multipart 表单一并传入文件名。
     init.body = body.file;
   } else if (body !== undefined) {
-    const lookup = path === "/api/chat/dictionary";
+    const lookup =
+      path === "/api/chat/dictionary" || path === "/api/chat/change";
     if (lookup || path === "/api/chat/preview" || path === "/api/chat/send") {
       if (
         !record(body) ||
@@ -226,7 +227,11 @@ export async function request(
     }
     headers["Content-Type"] = "application/json";
     init.method = "POST";
-    init.body = JSON.stringify(body);
+    init.body = JSON.stringify(
+      path === "/api/chat/change" && record(body)
+        ? { ...body, intake: undefined }
+        : body,
+    );
   }
   const res = await fetch(path, init);
   if (res.status === 401 && token)
@@ -241,9 +246,17 @@ export async function request(
     if (res.status === 503 && path === "/api/ticket")
       throw new RequestError("无法显示新配对码，请检查知年启动窗口。");
     if (
-      ["/api/chat/local", "/api/chat/dictionary", "/api/chat/recheck"].includes(
-        path,
-      ) &&
+      [
+        "/api/chat/local",
+        "/api/chat/dictionary",
+        "/api/chat/recheck",
+        "/api/chat/edits",
+        "/api/chat/review",
+        "/api/chat/edit",
+        "/api/chat/prepare",
+        "/api/chat/change",
+        "/api/chat/edit-input",
+      ].includes(path) &&
       [400, 403, 409, 410, 413].includes(res.status)
     )
       throw new Rejected(
