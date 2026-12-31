@@ -28,6 +28,12 @@
 
 [产品检查](../../scripts/product.py)从架构表读取依赖上限。Go 包说明和公开声明由[语法树检查](../../scripts/godoc/main.go)按目标核对。[前端声明检查](../../web/check-docs.mjs)核对 TSDoc、公开成员、转出和 `@param`。[Windows 入口检查](../../web/windows-inputs.mjs)再按不区分大小写的方式解析 `tsconfig`，防止同名 `.ts`、`.tsx` 或 `.d.ts` 文件在 Windows 上漏检。Go 的通配包枚举仅排除第三方 `web/node_modules`，以免把 npm 依赖附带的 Go 示例当作知年源码。
 
+### 离线对话和协议
+
+按[合成样本](../chat-trial.md)操作。`ci` 验证会话读写、停止与重启、查词依据、双页改词、旧备份隔离和手填导出对照。`full` 另用[独立浏览器](../../web/chat-e2e.mjs)核对预览、回执丢失、撤权和跨页接手。核对进程间接手时，在同一临时目录用 Go 提交第一问并退出，从工作台打开原会话勾选上文、提交第二问。停止后台后用 Go 重开，应读到两轮、两次尝试，词条建议计数不变。
+
+只验 [2B](../ai-agent-design.md#第二阶段怎样验收) 可运行 `go test -count=1 ./internal/model -run 'Test(Loopback|IsolatedRequest|CompletionResponse)'`。接收端和合成凭据由测试创建，只监听临时 IPv4 回环端口。对照批准字节、接管次数、实收和原尝试。拒绝错用途和错端点时两端均为零，接管后发生断连也不能重发。不能以此认定真实服务兼容。
+
 ## 提交与 PR 消息检查
 
 按[消息格式](workflow.md#提交和-pr-的消息格式)准备 UTF-8 普通文本文件。在仓库根按需运行[离线检查](../../scripts/check_messages.py)，把示例文件名和比较基准换成本次实际值。
