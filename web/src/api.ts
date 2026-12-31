@@ -200,10 +200,14 @@ export async function request(
     // 正文只发字节，避免 multipart 表单一并传入文件名。
     init.body = body.file;
   } else if (body !== undefined) {
-    if (path === "/api/chat/preview" || path === "/api/chat/send") {
+    const lookup = path === "/api/chat/dictionary";
+    if (lookup || path === "/api/chat/preview" || path === "/api/chat/send") {
       if (
         !record(body) ||
-        !grantID(body.intake) ||
+        typeof body.intake !== "string" ||
+        (lookup
+          ? !/^[a-f0-9]{64}$/u.test(body.intake)
+          : !grantID(body.intake)) ||
         typeof body.session !== "string" ||
         !/^[a-f0-9]{64}$/u.test(body.session)
       )
@@ -236,6 +240,15 @@ export async function request(
       throw new RequestError("刚刚申请过配对码，请等 5 秒再试。");
     if (res.status === 503 && path === "/api/ticket")
       throw new RequestError("无法显示新配对码，请检查知年启动窗口。");
+    if (
+      ["/api/chat/local", "/api/chat/dictionary", "/api/chat/recheck"].includes(
+        path,
+      ) &&
+      [400, 403, 409, 410, 413].includes(res.status)
+    )
+      throw new Rejected(
+        "暂时无法核对，请检查词典范围、会话和读权后重新查询。",
+      );
     if (path.startsWith("/api/chat/")) {
       if (res.status === 413)
         throw new Rejected("超出本轮容量。请缩短问题或减少勾选的上文。");

@@ -111,3 +111,22 @@
   padding-top: 12px;
   margin-top: 12px;
 }
+
+.chat-lookup {
+  overflow-wrap: anywhere;
+}
+.chat-lookup article {
+  border-top: 1px solid var(--line);
+  margin-top: 12px;
+  padding: 12px 0 0;
+}
+.chat-lookup code {
+  font-size: 0.95em;
+}
+.chat-lookup p {
+  margin: 8px 0;
+}
+.chat-lookup [aria-pressed="true"] {
+  background: var(--soft);
+  color: var(--dark);
+}

@@ -1,0 +1,285 @@
+/** 本机查询结果仅供当前会话展示。引用由后台验证，不接受浏览器提供的行号或来源。 */
+import { count, invalid, nonempty, record } from "../api.ts";
+import { digest, type Head } from "../permissions.ts";
+import { difference, parseRow, withOrigins } from "../ime/rows.ts";
+import { sameHead } from "../ime/versions.ts";
+import { relation } from "../ime/candidates.ts";
+import { conflict } from "../ime/preview.ts";
+
+/** 只决定先显示哪个核对入口。实际查询和歧义处理都由后台执行。 */
+export function localQuestion(text: string) {
+  return /词典|词表|词条|短码|简码|拼音|快捷短语|重码|查重|导出|暂缓|候选|个人词|没采用|^(\s*)(查|有没有|看.*出处|[它这].*出处|现在呢|对比|比较|查看|列出|检查冲突|把它|改成|改为|新增|排除|恢复)/u.test(
+    text,
+  );
+}
+
+function totals(v: unknown) {
+  if (!record(v)) return invalid();
+  const {
+    words,
+    phrases,
+    excludedWords,
+    excludedPhrases,
+    held,
+    pending,
+    rejected,
+    adopted,
+  } = v;
+  if (
+    !count(words) ||
+    !count(phrases) ||
+    !count(excludedWords) ||
+    !count(excludedPhrases) ||
+    words + phrases + excludedWords + excludedPhrases > 1000 ||
+    !count(held) ||
+    !count(pending) ||
+    !count(rejected) ||
+    !count(adopted)
+  )
+    return invalid();
+  return {
+    words,
+    phrases,
+    excludedWords,
+    excludedPhrases,
+    held,
+    pending,
+    rejected,
+    adopted,
+  };
+}
+
+function candidate(v: unknown, version: number) {
+  if (!record(v) || "ticket" in v || "selected" in v) return invalid();
+  const {
+    kind,
+    source,
+    field,
+    text,
+    code,
+    original,
+    state,
+    mode,
+    ref,
+    against,
+    item,
+    batch,
+    polyphonic,
+    relations,
+  } = v;
+  if (
+    !digest(ref) ||
+    !digest(batch) ||
+    !count(against) ||
+    against > version ||
+    !count(item) ||
+    item < 1 ||
+    item > 32 ||
+    !count(field) ||
+    field < 1 ||
+    !nonempty(text) ||
+    !nonempty(source) ||
+    !source.includes(text) ||
+    typeof code !== "string" ||
+    typeof original !== "string" ||
+    typeof polyphonic !== "string" ||
+    !Array.isArray(relations) ||
+    (kind !== "word" && kind !== "phrase") ||
+    (mode !== "local" && mode !== "sample" && mode !== "offline") ||
+    (state !== "pending" &&
+      state !== "held" &&
+      state !== "adopted" &&
+      state !== "rejected") ||
+    (state === "adopted"
+      ? !count(v.version) || !v.version || v.version > version
+      : "version" in v)
+  )
+    return invalid();
+  return {
+    kind,
+    source,
+    field,
+    text,
+    code,
+    original,
+    state,
+    mode,
+    ref,
+    against,
+    item,
+    batch,
+    polyphonic,
+    version: count(v.version) ? v.version : 0,
+    relations: relations.map((r: unknown) =>
+      relation(r, against > 0, item - 1, 32),
+    ),
+  } as const;
+}
+
+/** 两版均按所选行比较，未选行的变化在待办明细中核对。 */
+export function changes(v: unknown) {
+  if (
+    !record(v) ||
+    !Array.isArray(v.added) ||
+    !Array.isArray(v.changed) ||
+    !Array.isArray(v.removed) ||
+    !Array.isArray(v.unchanged)
+  )
+    return invalid();
+  const shared = v.changed.length + v.unchanged.length;
+  return difference(v, shared + v.removed.length, shared + v.added.length);
+}
+
+const states = [
+  "ok",
+  "clarify",
+  "no_match",
+  "partial",
+  "restricted",
+  "unreadable",
+  "missing_version",
+  "absent",
+];
+const queries = [
+  "summary",
+  "entries",
+  "candidates",
+  "find",
+  "held",
+  "rejected",
+  "pending",
+  "conflicts",
+  "focus",
+  "compare",
+  "exports",
+  "export",
+  "clarify",
+];
+
+/** 当前授权与版本对不上时丢掉整份响应。不可读、部分可读和确实没有命中需分别说明。 */
+export function dictionary(v: unknown, id: string, head: Head) {
+  if (
+    !record(v) ||
+    !sameHead(v.head, head) ||
+    !digest(id) ||
+    v.session !== id ||
+    !digest(v.intake)
+  )
+    return invalid();
+  const {
+    version,
+    check,
+    status,
+    partial,
+    action,
+    lastExport,
+    exportStatus,
+    exportJob,
+    from,
+    to,
+  } = v;
+  if (
+    !count(version) ||
+    typeof partial !== "boolean" ||
+    !nonempty(status) ||
+    !states.includes(status) ||
+    !nonempty(action) ||
+    !queries.includes(action) ||
+    !nonempty(check) ||
+    !/^[a-f0-9]{64}\.[A-Za-z0-9_-]{1,2048}$/u.test(check) ||
+    !Array.isArray(v.entries) ||
+    v.entries.length > 1000 ||
+    !Array.isArray(v.candidates) ||
+    !Array.isArray(v.conflicts)
+  )
+    return invalid();
+  const blocked = [
+    "restricted",
+    "unreadable",
+    "missing_version",
+    "clarify",
+  ].includes(status);
+  if (
+    ((blocked || status === "no_match" || status === "partial") &&
+      (v.entries.length ||
+        v.candidates.length ||
+        v.conflicts.length ||
+        v.difference)) ||
+    (blocked && v.counts !== undefined) ||
+    (status === "absent" && version !== 0) ||
+    (status === "partial" && !partial)
+  )
+    return invalid();
+  const counts = v.counts === undefined ? null : totals(v.counts);
+  const entries = v.entries.map((row: unknown) => {
+    if (!record(row) || !digest(row.ref)) return invalid();
+    const parsed = parseRow(row);
+    const entry =
+      row.trace === undefined ? parsed : withOrigins([parsed], [row.trace])[0];
+    if (!entry) return invalid();
+    return { ...entry, ref: row.ref };
+  });
+  const candidates = v.candidates.map((x: unknown) => candidate(x, version));
+  const subjects = [...entries, ...candidates].map((x) => x.ref);
+  if (
+    new Set(subjects).size !== subjects.length ||
+    new Set(entries.map((r) => r.id)).size !== entries.length ||
+    (subjects.length && !counts) ||
+    (!version && entries.length)
+  )
+    return invalid();
+  const conflicts = v.conflicts.map((x: unknown) => conflict(x, entries));
+  if (
+    (lastExport !== undefined &&
+      (!count(lastExport) ||
+        !lastExport ||
+        lastExport > version ||
+        typeof exportJob !== "string" ||
+        !/^E[a-f0-9]{64}$/u.test(exportJob))) ||
+    (exportStatus !== undefined &&
+      (typeof exportStatus !== "string" ||
+        !["recorded", "review", "none", "unavailable"].includes(
+          exportStatus,
+        ))) ||
+    (exportStatus === "recorded" && !lastExport)
+  )
+    return invalid();
+  const compared = action === "compare" && status === "ok";
+  if (
+    compared
+      ? !count(from) ||
+        !count(to) ||
+        !from ||
+        !to ||
+        from === to ||
+        from > version ||
+        to > version
+      : v.difference !== undefined
+  )
+    return invalid();
+  const diff = compared ? changes(v.difference) : null;
+  return {
+    session: id,
+    intake: v.intake,
+    version,
+    check,
+    status,
+    partial,
+    action,
+    counts,
+    entries,
+    candidates,
+    conflicts,
+    diff,
+    from: count(from) ? from : 0,
+    to: count(to) ? to : 0,
+    lastExport: lastExport ?? 0,
+    exportStatus,
+  };
+}
+
+/** 多个批次或同词多行均需由用户明确指定。 */
+export function uniqueFocus(v: ReturnType<typeof dictionary>) {
+  if (v.partial || v.entries.length + v.candidates.length !== 1) return "";
+  return v.entries[0]?.ref ?? v.candidates[0]?.ref ?? "";
+}

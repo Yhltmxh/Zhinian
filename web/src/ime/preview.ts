@@ -110,7 +110,8 @@ function problem(v: unknown, rows: Entry[]): Problem {
   return invalid();
 }
 
-function conflict(v: unknown, rows: Entry[]): Conflict {
+/** 只显示能从当前两条选用行复核的冲突。 */
+export function conflict(v: unknown, rows: Entry[]): Conflict {
   if (!record(v) || !count(v.line) || !count(v.related) || v.related >= v.line)
     return invalid();
   const { line, related, reason } = v;

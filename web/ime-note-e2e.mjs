@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { chromium } from "playwright";
-import { chatFlow } from "./chat-e2e.mjs";
+import { chatFlow, dictionaryFlow } from "./chat-e2e.mjs";
 
 const noteText =
   "---\ntitle: 重庆银行接口联调\ntags:\n  - PostgreSQL\n  - 内部样本\n---\n# 正文标题\n\n这段正文和 #正文标记 不参与挑词。\n";
@@ -566,7 +566,11 @@ async function findJob(page, id) {
 }
 
 // 四个路径均从空白根和相同第一版开始，只比较两份正式输出字节。
-async function edition({ page, step, target, calls, file, pair, posts }, mode) {
+async function edition(
+  { page, step, target, calls, file, pair, posts },
+  mode,
+  continueChat,
+) {
   step(mode + " 路径建立首版");
   let id;
   if (mode === "离线") await setupModel(page);
@@ -667,6 +671,19 @@ async function edition({ page, step, target, calls, file, pair, posts }, mode) {
     .getByText(/新增 1.*未变 1/u)
     .waitFor();
   const two = await signAndRead(page, target, 2);
+  if (continueChat)
+    return continueChat({
+      page,
+      step,
+      target,
+      calls,
+      file,
+      pair,
+      posts,
+      two,
+      signAndRead,
+      trialFiles,
+    });
   const one = await signAndRead(page, target, 1, two.job);
   assert.ok(
     two.files[0]
@@ -2207,9 +2224,35 @@ export async function checkChat(browser, executable) {
   console.log("多轮离线问答、预览和切换会话通过");
 }
 
+/** 在独立样本中继续查询当前词典，保持原有的四路导出和回退对照。 */
+export async function checkChatDictionary(browser, executable) {
+  await instance(
+    browser,
+    executable,
+    (s) =>
+      edition(s, "模拟", async (context) => {
+        const { result, page } = await dictionaryFlow(context);
+        context.step("撤销原标签读权后不再展示候选正文");
+        const settings = await context.pair(true);
+        await link(settings, "设置").click();
+        const grant = settings
+          .getByRole("listitem")
+          .filter({ hasText: "词条用途 · 标签" })
+          .first();
+        await grant.getByRole("button", { name: /撤销/u }).click();
+        await button(settings, "确认撤销").click();
+        await result.waitFor({ state: "detached", timeout: 6500 });
+        assert.equal(await page.getByText(/PostgreSQL/u).count(), 0);
+      }),
+    true,
+  );
+  console.log("本机对话查询词典、比较版本和核对暂缓出处通过");
+}
+
 /** 普通实例只提供本地挑词，模拟回答限独立启动的试用副本。 */
 export async function checkNotes(browser, executable) {
   await checkChat(browser, executable);
+  await checkChatDictionary(browser, executable);
   await checkModelFlow(browser, executable);
   for (const test of [
     heldEdit,

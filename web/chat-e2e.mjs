@@ -135,3 +135,45 @@ export async function chatFlow({ page, step, posts, pair }) {
   assert.equal(count(), 4);
   assert.ok(!posts.some((p) => p.startsWith("/api/ime/model-")));
 }
+
+/** 沿用实际选材、暂缓和两版导出，新增的本机步骤不需要模型设置。 */
+export async function dictionaryFlow({ page, step, posts }) {
+  step("不配置模型，从当前词典读概况");
+  await link(page, "对话").click();
+  await button(page, "新建并允许本机保存").click();
+  await button(page, "允许读取并打开").click();
+  const box = page.getByLabel("本轮输入", { exact: true });
+  const result = page.getByRole("region", { name: "词典查询结果" });
+  async function ask(text) {
+    await box.fill(text);
+    await button(page, "允许接收并在本机核对").click();
+    await result.waitFor();
+  }
+  await ask("我的词典现在怎么样？");
+  await result.getByText(/个人词 1 条.*快捷短语 1 条/u).waitFor();
+  await result.getByText(/暂缓 1/u).waitFor();
+  await result.getByText(/最近成功导出第 2 版.*实际部署未知/u).waitFor();
+  step("本机比较已保存的版本");
+  await ask("比较第 1 版和第 2 版");
+  await result
+    .getByText(/新增 1.*未变 1/u)
+    .first()
+    .waitFor();
+  step("按拼音查找已采用的行并区分同一原建议");
+  await ask("按拼音查 chong qing yin hang");
+  await result.getByText("有多条记录，追问前请先选定一条。").waitFor();
+  await button(result, "选定此条").first().click();
+  await ask("它的出处");
+  await result.getByText(/已收录.*原建议/u).waitFor();
+  step("核对原候选和当时的短码冲突");
+  await ask("有没有 PostgreSQL？上次为什么没采用？");
+  await result
+    .getByText(/PostgreSQL.*znpg/u)
+    .first()
+    .waitFor();
+  await result.getByText(/短码重复.*知年评估/u).waitFor();
+  await result.getByText(/没有记录暂缓理由/u).waitFor();
+  assert.equal(posts.filter((p) => p === "/api/chat/send").length, 0);
+  assert.equal(posts.filter((p) => p === "/api/ime/save").length, 2);
+  return { page, ask, box, result };
+}

@@ -1,0 +1,264 @@
+/** 本机查词按当前版本重新取数。只保留后台的临时核对号，不把查询或词条写进会话历史。 */
+import { useMemo, useState } from "react";
+import { invalid, request } from "../api.ts";
+import { digest, type Head } from "../permissions.ts";
+import { useVisibleQuery } from "../useVisibleQuery.ts";
+import { conflictName } from "../ime/candidates.ts";
+import { Difference } from "../ime/Comparison.tsx";
+import { dictionary, uniqueFocus } from "./dictionary.ts";
+
+type Answer = ReturnType<typeof dictionary>;
+type Lookup = {
+  /** 绑定同一次对话。 */ session: string;
+  /** 签发时的授权修订。 */ head: Head;
+  /** 用不含可读原文的临时号查询。 */ check: string;
+};
+
+/** 只向本机提交一条查询。意图建议按原任务核实，不把建议文本再提交为用户输入。 */
+export async function lookup(
+  token: string,
+  signal: AbortSignal,
+  session: string,
+  head: Head,
+  question: string,
+  focus: string,
+  hint: string,
+  literal: boolean,
+  current: () => boolean,
+): Promise<Lookup> {
+  const intake = await request(
+    "/api/chat/local",
+    token,
+    { session, head },
+    signal,
+  );
+  if (!digest(intake) || !current()) return invalid();
+  const q = hint
+    ? { hint }
+    : {
+        text: question,
+        ...(literal ? { mode: "query" } : {}),
+        ...(/^(?:上次为什么没采用|它的出处|看看它的出处|这条的出处)/u.test(
+          question.trim(),
+        ) && focus
+          ? { focus }
+          : {}),
+      };
+  const value = dictionary(
+    await request(
+      "/api/chat/dictionary",
+      token,
+      { session, intake, ...q },
+      signal,
+    ),
+    session,
+    head,
+  );
+  if (value.intake !== intake) return invalid();
+  return { session, head, check: value.check };
+}
+
+/** 撤权、换页或核对失败时，没有可供后续引用的内容。 */
+export function useLookup(
+  token: string,
+  expire: () => void,
+  session: string,
+  head: Head | undefined,
+) {
+  const [query, show] = useState<Lookup | null>(null);
+  const [chosen, choose] = useState("");
+  const source = useMemo(
+    () => ({
+      path: "/api/chat/recheck",
+      lookup: { session, check: query?.check ?? "" },
+      parse: (raw: unknown) => {
+        if (!query) return invalid();
+        const v = dictionary(raw, session, query.head);
+        if (v.check !== query.check) return invalid();
+        return v;
+      },
+      channel: "zhinian-permissions",
+      interval: 3000,
+      timeout: "核对超时，请重新查询。",
+    }),
+    [query, session],
+  );
+  const active =
+    !!query &&
+    query.session === session &&
+    head?.identity === query.head.identity &&
+    head.revision <= query.head.revision;
+  const { data, error } = useVisibleQuery(token, expire, source, active);
+  const focus = data
+    ? [...data.entries, ...data.candidates].some((x) => x.ref === chosen)
+      ? chosen
+      : uniqueFocus(data)
+    : "";
+  function replace(next: Lookup | null) {
+    choose("");
+    show(next);
+  }
+  return {
+    replace,
+    focus,
+    choose,
+    data,
+    error: query && !active ? "权限已变化，请重新查询。" : error,
+  };
+}
+
+const labels = {
+  pending: "待审",
+  held: "暂缓",
+  adopted: "已采用",
+  rejected: "已拒绝",
+};
+function kind(k: string) {
+  return k === "phrase" ? "快捷短语" : "个人词";
+}
+
+function status(v: Answer) {
+  switch (v.status) {
+    case "absent":
+      return "尚未保存词典。";
+    case "unreadable":
+      return "缺少相应版本读权。请先到词表页允许读取。";
+    case "restricted":
+      return "原件或授权已变化，暂时无法核实。";
+    case "missing_version":
+      return "尚未保存指定的版本。";
+    case "no_match":
+      return "当前版本和可核实的建议中没有匹配项。";
+    case "partial":
+      return "在可读范围内没有找到，其他来源暂时无法核实。";
+    case "clarify":
+      return "请明确对象或操作。例如「查找 知年评估」「查看暂缓」「比较第 1 版和第 2 版」。";
+  }
+  if (v.action === "find" && !v.entries.length) return "当前版本未收录。";
+  if (v.action === "conflicts" && !v.conflicts.length && !v.candidates.length)
+    return "可核实范围内没有发现冲突。";
+  if (
+    ["entries", "focus", "candidates", "pending", "held", "rejected"].includes(
+      v.action,
+    ) &&
+    !v.candidates.length &&
+    !v.entries.length
+  )
+    return "可核实范围内暂无相应条目。";
+  return "";
+}
+
+/** 只展示当前可核实的词表、建议和导出事实。单独标记历史对照与人工决定。 */
+export function LookupResult({
+  answer: v,
+  focus,
+  choose,
+}: {
+  /** 逐次重读的结果。 */ answer: Answer;
+  /** 已核实的唯一目标或用户指定的目标。 */ focus: string;
+  /** 在本次结果中明示指代。 */ choose: (id: string) => void;
+}) {
+  const c = v.counts;
+  const multiple = v.entries.length + v.candidates.length > 1;
+  function pick(ref: string) {
+    return (
+      <button aria-pressed={focus === ref} onClick={() => choose(ref)}>
+        {focus === ref ? "已指向此条" : "选定此条"}
+      </button>
+    );
+  }
+  return (
+    <section className="panel chat-lookup" aria-label="词典查询结果">
+      <div className="row spread">
+        <h2>本机词典{v.version > 0 ? " · 第 " + v.version + " 版" : ""}</h2>
+        <span className="tag">本机核对 · 未调用模型</span>
+      </div>
+      {status(v) && <p role="status">{status(v)}</p>}
+      {v.partial && (
+        <p>仅显示可核实部分。无法读取的批次、出处或对照版未计入相应结果。</p>
+      )}
+      {v.action === "summary" && c && (
+        <>
+          <p>
+            个人词 {c.words} 条，快捷短语 {c.phrases} 条。已排除个人词{" "}
+            {c.excludedWords} 条，快捷短语 {c.excludedPhrases} 条。
+          </p>
+          <p>
+            {v.partial ? "可见建议小计" : "建议"} · 待审 {c.pending} · 暂缓{" "}
+            {c.held} · 拒绝 {c.rejected} · 采用 {c.adopted}
+          </p>
+        </>
+      )}
+      {v.exportStatus && (
+        <p>
+          {v.lastExport
+            ? "当前独立目标最近成功导出第 " + v.lastExport + " 版"
+            : v.exportStatus === "unavailable"
+              ? "尚未指定独立导出目标"
+              : "当前目标没有可核实的成功导出"}
+          ，实际部署未知。{v.exportStatus === "review" && "另有导出待核对。"}
+        </p>
+      )}
+      {v.diff && (
+        <>
+          <h3>
+            第 {v.from} 版到第 {v.to} 版 · 选用行
+          </h3>
+          <Difference changes={v.diff} />
+        </>
+      )}
+      {multiple && !focus && <p>有多条记录，追问前请先选定一条。</p>}
+      {v.entries.map((r, i) => (
+        <article key={r.ref}>
+          <h3>
+            {v.action === "conflicts" ? "第 " + (i + 1) + " 行 · " : ""}
+            {kind(r.kind)} · <bdi>{r.text}</bdi> <code>{r.code}</code>
+          </h3>
+          <p>
+            {r.selected ? "已收录" : "已排除，仍在本版"} ·{" "}
+            {r.origin ? (
+              <>
+                原建议 #{r.origin.id.slice(-8)} 第 {r.origin.item} 项 ·{" "}
+                <bdi>{r.origin.source}</bdi> · <bdi>{r.origin.text}</bdi>{" "}
+                <code>{r.origin.code}</code>
+              </>
+            ) : (
+              "手填"
+            )}
+          </p>
+          {pick(r.ref)}
+        </article>
+      ))}
+      {v.conflicts.map((x) => (
+        <p key={[x.line, x.related, x.reason].join("-")}>
+          第 {x.line} 行与第 {x.related} 行 · {conflictName(x)}
+        </p>
+      ))}
+      {v.candidates.map((x) => (
+        <article key={x.ref}>
+          <h3>
+            {labels[x.state]} · {kind(x.kind)} · <bdi>{x.text}</bdi>{" "}
+            <code>{x.original || "缺码"}</code>
+          </h3>
+          <p>
+            {x.mode === "local" ? "本地挑词" : "离线模拟建议"} #
+            {x.batch.slice(-8)} 第 {x.item} 项 · 出自字段 {x.field}「
+            <bdi>{x.source}</bdi>」
+            {x.version ? " · 第 " + x.version + " 版采用" : ""}
+          </p>
+          {x.polyphonic && <p>请核对多音字「{x.polyphonic}」</p>}
+          {x.relations.map((r, i) => (
+            <p key={i}>
+              {r.candidate
+                ? "同批建议"
+                : "首次批准保存建议时对照第 " + x.against + " 版"}{" "}
+              · {conflictName(r)} · <bdi>{r.text}</bdi> <code>{r.code}</code>
+            </p>
+          ))}
+          {x.state === "held" && <p>没有记录暂缓理由。历史冲突仅供核对。</p>}
+          {pick(x.ref)}
+        </article>
+      ))}
+    </section>
+  );
+}
