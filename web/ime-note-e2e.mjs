@@ -14,7 +14,12 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { chromium } from "playwright";
-import { chatFlow, dictionaryFlow, dictionaryEditFlow } from "./chat-e2e.mjs";
+import {
+  chatFlow,
+  dictionaryFlow,
+  dictionaryEditFlow,
+  manualSaveFlow,
+} from "./chat-e2e.mjs";
 
 const noteText =
   "---\ntitle: 重庆银行接口联调\ntags:\n  - PostgreSQL\n  - 内部样本\n---\n# 正文标题\n\n这段正文和 #正文标记 不参与挑词。\n";
@@ -2251,6 +2256,12 @@ export async function checkChatDictionary(browser, executable) {
 
 /** 在对话内保存两版，与词表页交替更正。另准导出时核实两份成品、旧目录和原稿。 */
 export async function checkChatEdit(browser, executable) {
+  await instance(
+    browser,
+    executable,
+    (context) => manualSaveFlow(context, firstVersion),
+    true,
+  );
   await instance(
     browser,
     executable,

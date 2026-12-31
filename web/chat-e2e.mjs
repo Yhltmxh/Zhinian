@@ -447,3 +447,53 @@ export async function dictionaryEditFlow(context) {
   assert.equal(fourthSaves, 1);
   return { page, ask, result, other, desk };
 }
+
+/** 手填正在保存时不能从会话打开旧版导出，迟到回执也不能悄悄换版。 */
+export async function manualSaveFlow({ page, step, calls }, firstVersion) {
+  step("准备会话、第一版和第二版手填预览");
+  const path = new URL("/api/ime/save", page.url()).href;
+  let saves = 0;
+  page.on("request", (r) => {
+    if (r.method() === "POST" && r.url() === path) saves++;
+  });
+  await link(page, "对话").click();
+  await button(page, "新建并允许本机保存").click();
+  await button(page, "允许读取并打开").click();
+  await page.getByLabel("本轮输入", { exact: true }).waitFor();
+  await link(page, "词表").click();
+  await firstVersion(page);
+  await button(page, "快捷短语").click();
+  await page.getByLabel("短语", { exact: true }).fill("切换用合成样本");
+  const code = page.getByLabel("短码", { exact: true });
+  await code.fill("qhs");
+  await code.press("Enter");
+  await button(page, "允许临时接收并预览").click();
+  const save = button(page, "允许保存为第 2 版");
+  await save.waitFor();
+  await button(page, "接手会话待办").click();
+  await page
+    .getByLabel("本机词典要求", { exact: true })
+    .fill("帮我导出最新版。");
+  await button(page, "在本机核对本句").click();
+  const publish = button(page, "打开第 1 版独立导出预览");
+  await publish.waitFor();
+  step("手填保存期间撤下会话导出入口");
+  const gate = Promise.withResolvers();
+  await page.route(
+    path,
+    async (route) => {
+      await gate.promise;
+      await route.continue();
+    },
+    { times: 1 },
+  );
+  try {
+    await Promise.all([page.waitForRequest(path), save.click()]);
+    await publish.waitFor({ state: "hidden" });
+  } finally {
+    gate.resolve();
+  }
+  await page.getByText(/已保存第 2 版/u).waitFor();
+  assert.equal(saves, 2);
+  assert.equal(calls.filter((p) => p === "/api/ime/exports").length, 0);
+}
