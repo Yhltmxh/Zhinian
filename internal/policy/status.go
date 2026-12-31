@@ -50,7 +50,7 @@ type Status struct {
 	// 包含已撤销的阅读决定，只校验曾获准的版本不能从清单消失。
 	imeLatestRead uint64
 	// 模拟记录只供重新固定原件并核对当前选项后辨认。不会授予传输能力。
-	simulated map[string]string
+	simulated map[string]Grant
 	// 所有词表导出决定只供应用复核，不在工作台列出路径、来源记录或命令。
 	imeExports []IMEApproval
 	// 仅由本次选样已核实的历史派生，不能跨修订保留。
@@ -90,10 +90,11 @@ func (p *Policy) Status() (Status, error) {
 
 // 当前修订内重建有效决定。单次备份由签收任务展示和撤销，不列作可继续使用的权限。
 func (p *Policy) status(d decisions) Status {
-	result := Status{Head: p.head(d), simulated: make(map[string]string), reads: make(map[string]string), categories: make(map[string]string), imeStores: make(map[string]string), resultStores: make(map[string]string)}
+	result := Status{Head: p.head(d), simulated: make(map[string]Grant), reads: make(map[string]string), categories: make(map[string]string), imeStores: make(map[string]string), resultStores: make(map[string]string)}
 	revoked := map[string]bool{}
 	seen := map[string]bool{}
 	now := p.now()
+	simulationTime := p.observeSimulation(now)
 	for _, e := range slices.Backward(d.Entries) {
 		c := e.Command
 		if c.Action == Classify {
@@ -124,12 +125,13 @@ func (p *Policy) status(d decisions) Status {
 			if _, seen := result.simulated[key]; seen {
 				continue
 			}
-			result.simulated[key] = ""
-			if revoked[id] || now.Before(e.Time) || now.Unix() >= c.Simulation.Expires {
+			result.simulated[key] = Grant{}
+			if !simulationTime || revoked[id] || now.Before(e.Time) || now.Unix() >= c.Simulation.Expires {
 				continue
 			}
-			result.simulated[key] = id
-			result.Grants = append(result.Grants, Grant{ID: id, Action: c.Action, Source: c.Source, Collection: c.Collection, Count: len(c.Records), Time: e.Time, Expires: c.Simulation.Expires})
+			g := Grant{ID: id, Action: c.Action, Source: c.Source, Collection: c.Collection, Count: len(c.Records), Time: e.Time, Expires: c.Simulation.Expires}
+			result.simulated[key] = g
+			result.Grants = append(result.Grants, g)
 			continue
 		}
 		if c.Action == Export {

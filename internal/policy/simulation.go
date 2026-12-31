@@ -71,9 +71,18 @@ func (p *Policy) sealPreview(h Head, plan WordPlan, expires int64) string {
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
+// 本机截止时间以秒计。这里只保护本进程已观察到的到期事实，不将预览写到磁盘。
+func (p *Policy) observeSimulation(now time.Time) bool {
+	if now.Unix() < p.simulationSecond {
+		return false
+	}
+	p.simulationSecond = now.Unix()
+	return true
+}
+
 // 只允许在策略锁内调用。时间、授权、原件和模板须同时有效。
 func (p *Policy) checkPreview(status Status, plan WordPlan, ticket PreviewSeal, now time.Time) error {
-	if ticket.Expires <= now.Unix() || ticket.Expires > now.Unix()+previewSeconds ||
+	if !p.observeSimulation(now) || ticket.Expires <= now.Unix() || ticket.Expires > now.Unix()+previewSeconds ||
 		!hmac.Equal([]byte(ticket.Seal), []byte(p.sealPreview(status.Head, plan, ticket.Expires))) {
 		return ErrConflict
 	}
@@ -113,7 +122,12 @@ func (p *Policy) PreviewWords(ctx context.Context, h Head, plan WordPlan, previo
 	if err := ctx.Err(); err != nil {
 		return PreviewSeal{}, "", err
 	}
-	return ticket, status.simulated[plan.Digest()], nil
+	g := status.simulated[plan.Digest()]
+	// 重建清单和复核原件之间可能跨过旧批准的截止秒。
+	if g.Expires <= now.Unix() {
+		return ticket, "", nil
+	}
+	return ticket, g.ID, nil
 }
 
 // ApproveWords 只按原预览和重新取得的依据保存模拟决定。先核对同键回执，

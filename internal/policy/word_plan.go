@@ -65,15 +65,17 @@ type partProof struct {
 type NoteProof struct {
 	pin       *local.PinnedMarkdown
 	directory Access
+	version   string
 	parts     []partProof
 }
 
 // ProveNote 冻结原件提供的有序字段。选择号另含位置和连续性，不能用稳定版本替代。
 func ProveNote(pin *local.PinnedMarkdown, dir Access, parts []NotePart) (NoteProof, error) {
-	if len(parts) == 0 || len(parts) > 65 || dir.Action != Read || dir.Source != "markdown" || dir.Collection != "vault" || dir.Grant == "" || dir.Record == "" || !pin.Valid() {
+	version := pin.Version(dir.Record)
+	if len(parts) == 0 || len(parts) > 65 || dir.Action != Read || dir.Source != "markdown" || dir.Collection != "vault" || dir.Grant == "" || dir.Record == "" || version == "" {
 		return NoteProof{}, ErrDenied
 	}
-	n := NoteProof{pin: pin, directory: dir}
+	n := NoteProof{pin: pin, directory: dir, version: version}
 	seen := make(map[string]bool)
 	for i, f := range parts {
 		r := f.Read
@@ -83,7 +85,7 @@ func ProveNote(pin *local.PinnedMarkdown, dir Access, parts []NotePart) (NotePro
 		}
 		seen[r.Record] = true
 		text := sum([]byte(f.Text))
-		b, err := json.Marshal([]string{dir.Record, dir.Grant, r.Collection, r.Record, r.Grant, f.Version, text})
+		b, err := json.Marshal([]string{version, dir.Record, dir.Grant, r.Collection, r.Record, r.Grant, f.Version, text})
 		if err != nil {
 			return NoteProof{}, ErrDenied
 		}
@@ -148,5 +150,9 @@ func (p WordPlan) Valid(s Status) bool {
 			return false
 		}
 	}
-	return p.note.pin.Valid()
+	return p.note.current()
+}
+
+func (n NoteProof) current() bool {
+	return n.version != "" && n.pin.Version(n.directory.Record) == n.version
 }

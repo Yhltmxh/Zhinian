@@ -35,6 +35,8 @@ type Policy struct {
 	initial string
 	// 只签本进程展示过的模拟预览，重启失效。不得和策略身份或服务凭据混用。
 	simulationKey string
+	// 在提交锁内记录本进程见过的最新秒。回拨期间暂停模拟决定，不能延长已过期的记录。
+	simulationSecond int64
 	// 只有本进程新批准的词表导出能开工一次，重启或终结后只保留核账依据。
 	activeExport  string
 	exportStarted bool
@@ -530,16 +532,16 @@ func (p *Policy) decide(ctx context.Context, c LocalCommand, simulation *simulat
 		}
 		id = d.grantID(c.RequestKey)
 	}
-	now := p.now()
 	if simulation != nil {
 		status := p.status(d)
-		if status.simulated[simulation.plan.Digest()] != "" {
-			return Receipt{}, false, ErrConflict
-		}
-		if err := p.checkPreview(status, simulation.plan, simulation.ticket, now); err != nil {
+		if err := p.checkPreview(status, simulation.plan, simulation.ticket, p.now()); err != nil {
 			return Receipt{}, false, err
 		}
+		if status.simulated[simulation.plan.Digest()].ID != "" {
+			return Receipt{}, false, ErrConflict
+		}
 	}
+	now := p.now()
 	d.Entries = append(d.Entries, entry{Command: c, Hash: hash, Time: now.UTC()})
 	b, err := json.Marshal(d)
 	if err != nil {
@@ -551,6 +553,16 @@ func (p *Policy) decide(ctx context.Context, c LocalCommand, simulation *simulat
 	// 重交与撤销始终优先于容量拒绝，不允许新决定占用其余许可的撤销空间。
 	if !c.Action.ends() && !d.fits(len(b)) {
 		return Receipt{}, false, ErrCapacity
+	}
+	// 编码大快照也可能跨过期限。最后一次核实须早于中止其他在途操作。
+	if simulation != nil {
+		checked := p.now()
+		if !p.observeSimulation(checked) || !c.Simulation.validAt(now) || !c.Simulation.validAt(checked) {
+			return Receipt{}, false, ErrConflict
+		}
+		if !simulation.plan.note.current() {
+			return Receipt{}, false, ErrDenied
+		}
 	}
 	// 即使落盘报错，也不能假定旧范围继续有效。先令在途处理停在下一项。
 	p.activeExport = ""

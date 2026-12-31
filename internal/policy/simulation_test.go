@@ -10,11 +10,14 @@ import (
 	"time"
 )
 
-func simulationFixture(t *testing.T) (*Policy, WordPlan, LocalCommand) {
+func simulationFixture(t *testing.T, roots ...string) (*Policy, WordPlan, LocalCommand) {
 	t.Helper()
 	t.Setenv("LOCALAPPDATA", t.TempDir())
 	p := accessPolicy(t, t.TempDir())
 	dir := t.TempDir()
+	if len(roots) > 0 {
+		dir = roots[0]
+	}
 	if err := os.WriteFile(filepath.Join(dir, "合成.md"), []byte("---\ntitle: 测试\n---\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -194,5 +197,115 @@ func TestWordPreviewNoRebinding(t *testing.T) {
 	}
 	if _, _, err := p.ApproveWords(ctx, c, plan, ticket); err == nil {
 		t.Fatal("未持有原件仍批准")
+	}
+}
+
+func TestWordScopeHoldsActualPinnedVersion(t *testing.T) {
+	for _, name := range []string{"同内容副本.md", "合成.md"} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			p, plan, c := simulationFixture(t, dir)
+			ctx := t.Context()
+			ticket := issuePreview(t, p, plan, "")
+			if err := plan.note.pin.Close(); err != nil {
+				t.Fatal(err)
+			}
+			content := "---\ntitle: 测试\n---\n"
+			if name == "合成.md" {
+				content += "外改"
+			}
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0600); err != nil {
+				t.Fatal(err)
+			}
+			vault, err := p.data.OpenVault("")
+			if err != nil {
+				t.Fatal(err)
+			}
+			docs, err := vault.Markdown(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, doc := range docs.Files {
+				if doc.Path != name {
+					continue
+				}
+				other, _, err := vault.PinMarkdown(ctx, name, doc.Base)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer other.Close()
+				parts := []NotePart{{Read: plan.note.parts[0].read, Version: variant, Text: "测试"}}
+				proof, err := ProveNote(other, plan.note.directory, parts)
+				if err != nil {
+					t.Fatal(err)
+				}
+				next, err := proof.Bind([]Fragment{{Ref: "s1", Field: "title", Text: "测试"}}, FixedWordTemplate("合成用途", "合成步骤", "1", "合成指令"), variant)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if next.Digest() == plan.Digest() {
+					t.Error("实际固定的文件或整份版本未入范围")
+				}
+				if _, fresh, err := p.ApproveWords(ctx, c, next, ticket); err == nil || fresh {
+					t.Error("更换固定原件后仍沿用旧预览")
+				}
+				return
+			}
+			t.Fatal("缺合成笔记")
+		})
+	}
+}
+
+func TestWordExpirationBoundary(t *testing.T) {
+	for _, mode := range []string{"approve", "match", "clock", "record"} {
+		t.Run(mode, func(t *testing.T) {
+			p, plan, c := simulationFixture(t)
+			ctx := t.Context()
+			ticket := issuePreview(t, p, plan, "")
+			if mode == "match" || mode == "record" {
+				if _, fresh, err := p.ApproveWords(ctx, c, plan, ticket); err != nil || !fresh {
+					t.Fatal(err)
+				}
+			}
+			h, err := p.Head()
+			if err != nil {
+				t.Fatal(err)
+			}
+			cutoff := time.Unix(ticket.Expires, 0)
+			calls := 0
+			p.now = func() time.Time {
+				calls++
+				if calls == 1 && (mode == "approve" || mode == "match") {
+					return cutoff.Add(-time.Millisecond)
+				}
+				return cutoff
+			}
+			switch mode {
+			case "approve":
+				if _, fresh, err := p.ApproveWords(ctx, c, plan, ticket); err == nil || fresh {
+					t.Fatal("最后核对已到期仍批准")
+				}
+			case "match":
+				if _, id, err := p.PreviewWords(ctx, h, plan, nil); err != nil || id != "" {
+					t.Fatal("重查返回刚过期的旧批准", err)
+				}
+			case "clock":
+				if _, _, err := p.PreviewWords(ctx, h, plan, &ticket); err == nil {
+					t.Fatal("到期仍可交付")
+				}
+				p.now = func() time.Time { return cutoff.Add(-time.Second) }
+				if _, fresh, err := p.ApproveWords(ctx, c, plan, ticket); err == nil || fresh {
+					t.Fatal("回拨时钟复活已过期的预览")
+				}
+			case "record":
+				if s, err := p.Status(); err != nil || len(s.Grants) != 2 {
+					t.Fatal("批准到期仍可见")
+				}
+				p.now = func() time.Time { return cutoff.Add(-time.Second) }
+				if s, err := p.Status(); err != nil || len(s.Grants) != 2 {
+					t.Fatal("回拨时钟复活已过期的记录")
+				}
+			}
+		})
 	}
 }
