@@ -128,15 +128,6 @@ func (a *App) releaseWords(r modelRecord) error {
 	return modelError(model.ClearResponse(a.data, r.Job.ID, r.Job.Approval, out))
 }
 
-// 核对保存决定和不可变结果摘要，拒存和清理都不解码词条。
-func (a *App) wordsSaved(r modelRecord, status policy.Status) (bool, error) {
-	ref, err := distill.WordObjectRef(r.Result, r.WordRecord)
-	if err != nil {
-		return false, ErrStorage
-	}
-	return ref.PublishedObject(a.data, status), nil
-}
-
 // 等待保存时继续检查原件。读取文件不持应用锁，回来时须重新查是否已有正式结果。
 // 局部扫描冲突由后续循环核实，不能据此丢弃用户仍可保存的回答。
 func (a *App) revisitWords(ctx context.Context, r modelRecord) error {
@@ -193,16 +184,18 @@ func (a *App) checkWordStage(ctx context.Context, want modelRecord, sourceLost b
 // 计时清理与原任务续办共用发布和失权判定。持任务锁，仅在仍需保留时返回 true。
 // 完整回答刚落盘而业务尚未核对时没有结果编号，不替执行者写进度。
 func (a *App) keepWordStage(r modelRecord, out model.Outcome, s policy.Status, sourceLost bool) (bool, error) {
-	if r.WordRecord != "" {
-		saved, err := a.wordsSaved(r, s)
+	reason := wordDiscardReason(r, out, s, sourceLost)
+	if _, known := s.ResultStore("offline", r.WordRecord); r.WordRecord != "" && known {
+		ref, err := distill.WordObjectRef(r.Result, r.WordRecord)
 		if err != nil {
-			return false, err
+			return false, ErrStorage
 		}
-		if saved {
+		// 保存决定先于发布。无法核实正式结果时仍执行原期限和撤权，
+		// 只撤下暂存，不推断保存失败，原结果恢复后仍可按权核对。
+		if reason != "" || ref.PublishedObject(a.data, s) {
 			return false, modelError(model.ClearResponse(a.data, r.Job.ID, r.Job.Approval, out))
 		}
 	}
-	reason := wordDiscardReason(r, out, s, sourceLost)
 	if reason == "" {
 		return true, nil
 	}

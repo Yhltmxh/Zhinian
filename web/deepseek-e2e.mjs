@@ -463,7 +463,6 @@ async function intentFlow(c, other = false) {
 const corrected = "chong qing yin hang";
 const submitWords = "/api/ime/model-jobs";
 
-// 分开验证暂存、正式保存和读取。未批准阅读前，页面连候选数量也不应知道。
 // 独立副本中重开已保存的建议。只在本机确认对象，不采纳、不补发、不创建版本。
 async function candidateFlow(c) {
   const { page, step, count, posts, target } = c;
@@ -495,6 +494,7 @@ async function candidateFlow(c) {
   await count(1);
 }
 
+// 分开验证暂存、正式保存和读取。未批准阅读前，页面连候选数量也不应知道。
 async function wordsFlow(c, name) {
   const { page, step, count, posts, target } = c;
   await settings(c, true);
@@ -532,9 +532,29 @@ async function wordsFlow(c, name) {
   assert.ok(summary.includes(name === "empty" ? "167 Token" : "220 Token"));
   assert.ok(!sensitive.test(summary));
   await count(1);
-  await button(jobs, "接手审阅").click();
   const list = region(jobs, "待审词条");
   const decline = button(list, "不保存，清除本批暂存");
+  if (name === "visibility") {
+    step("模拟正式结果暂时失联，不允许再拒存");
+    // 只在这次展示替换保存状态。Go 强停用例另验真正的目录移走和恢复。
+    await page.route(
+      "**/api/ime/model-candidates",
+      async (route) => {
+        const response = await route.fetch({ maxRedirects: 0, timeout: 5000 });
+        const pending = await response.json();
+        await route.fulfill({
+          response,
+          json: { ...pending, interrupted: true },
+        });
+      },
+      { times: 1 },
+    );
+    await button(jobs, "接手审阅").click();
+    await button(list, "允许恢复本批结果").waitFor();
+    assert.equal(await decline.count(), 0);
+    await button(jobs, "收起审阅").click();
+  }
+  await button(jobs, "接手审阅").click();
   const save = button(list, "允许保存本批结果");
   await save.waitFor();
   await decline.waitFor();

@@ -59,11 +59,9 @@ func (a *App) CancelModel(ctx context.Context, c ModelCancellation) (ModelJob, e
 		if e != nil {
 			return ModelJob{}, permissionError(e)
 		}
-		saved, e := a.wordsSaved(r, s)
-		if e != nil {
-			return ModelJob{}, e
-		}
-		if saved {
+		// 保存决定已提交时，结果暂时找不到也不能证明它尚未发布。
+		// 保留核对或另批恢复的途径，不能再以旧修订拒存。
+		if _, known := s.ResultStore("offline", r.WordRecord); known {
 			return ModelJob{}, ErrConflict
 		}
 	}

@@ -88,43 +88,49 @@ func TestIsolatedHardStop(t *testing.T) {
 		stopIsolatedChild(t, step, os.Getenv("ZHINIAN_TRIAL_CUT"))
 		return
 	}
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
 	for _, step := range []string{policy.Ask, policy.Understand, trialWordStep} {
 		for _, cut := range []string{"sending", "writing", "sealed", "received", "saved", "clearing"} {
 			t.Run(step+"/"+cut, func(t *testing.T) {
-				root, e := os.MkdirTemp(t.TempDir(), "isolated-stop-")
-				if e != nil {
-					t.Fatal("无法分配独立临时目录")
-				}
-				for _, dir := range []string{"vault", "output", "profile"} {
-					if os.Mkdir(filepath.Join(root, dir), 0700) != nil {
-						t.Fatal("专用测试目录创建失败")
-					}
-				}
-				cmd := exec.CommandContext(t.Context(), exe, "-test.run=^TestIsolatedHardStop$")
-				cmd.Dir = root
-				cmd.Env = []string{"ZHINIAN_TRIAL_STEP=" + step, "ZHINIAN_TRIAL_CUT=" + cut}
-				for _, key := range []string{"HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "TMPDIR"} {
-					cmd.Env = append(cmd.Env, key+"="+filepath.Join(root, "profile"))
-				}
-				var exit *exec.ExitError
-				output, e := cmd.CombinedOutput()
-				if !errors.As(e, &exit) || exit.ExitCode() != 73 {
-					t.Fatal("子进程未到达真实提交点", e)
-				}
-				if len(output) != 0 {
-					t.Fatal("强停子进程留下了输出")
-				}
-				t.Setenv("LOCALAPPDATA", filepath.Join(root, "profile"))
+				root := forceIsolatedStop(t, step, cut)
 				for i := range 2 {
 					resumeIsolatedChild(t, root, step, cut, i)
 				}
 			})
 		}
 	}
+}
+
+func forceIsolatedStop(t *testing.T, step, cut string) string {
+	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, e := os.MkdirTemp(t.TempDir(), "isolated-stop-")
+	if e != nil {
+		t.Fatal("无法分配独立临时目录")
+	}
+	for _, dir := range []string{"vault", "output", "profile"} {
+		if os.Mkdir(filepath.Join(root, dir), 0700) != nil {
+			t.Fatal("专用测试目录创建失败")
+		}
+	}
+	cmd := exec.CommandContext(t.Context(), exe, "-test.run=^TestIsolatedHardStop$")
+	cmd.Dir = root
+	cmd.Env = []string{"ZHINIAN_TRIAL_STEP=" + step, "ZHINIAN_TRIAL_CUT=" + cut}
+	for _, key := range []string{"HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "TMPDIR"} {
+		cmd.Env = append(cmd.Env, key+"="+filepath.Join(root, "profile"))
+	}
+	var exit *exec.ExitError
+	output, e := cmd.CombinedOutput()
+	if !errors.As(e, &exit) || exit.ExitCode() != 73 {
+		t.Fatal("子进程未到达真实提交点", e)
+	}
+	if len(output) != 0 {
+		t.Fatal("强停子进程留下了输出")
+	}
+	t.Setenv("LOCALAPPDATA", filepath.Join(root, "profile"))
+	return root
 }
 
 func resumeIsolatedChild(t *testing.T, root, step, cut string, pass int) {
@@ -173,7 +179,7 @@ func resumeIsolatedChild(t *testing.T, root, step, cut string, pass int) {
 				}
 			}
 		}
-		if before.Revision != map[string]uint64{"sending": 2, "writing": 2, "sealed": 2, "received": 3, "saved": 3, "clearing": 4}[cut] {
+		if before.Revision != map[string]uint64{"sending": 2, "writing": 2, "sealed": 2, "received": 3, "saved": 3, "clearing": 4, "cleared": 5}[cut] {
 			t.Fatal("强停前的尝试代次不符")
 		}
 		if cut == "writing" || cut == "sealed" {
@@ -362,4 +368,77 @@ func checkResumedWords(t *testing.T, a *App, root, cut string, pass int) {
 		t.Fatal("本批正式结果重复保存")
 	}
 	checkCleared(t, root)
+}
+
+// 保存回执和清理尚未写入时暂时失去正式目录。丢失目录不证明此前没有发布。
+func TestIsolatedWordSavedBeforeCleanup(t *testing.T) {
+	for _, change := range []string{"decline", "revoke"} {
+		t.Run(change, func(t *testing.T) {
+			root := forceIsolatedStop(t, trialWordStep, "saved")
+			ctx, data := t.Context(), filepath.Join(root, "data")
+			results := filepath.Join(data, "private", "results")
+			parked := filepath.Join(root, "parked")
+			if err := os.Rename(results, parked); err != nil {
+				t.Fatal(err)
+			}
+			func() {
+				s := &trialReplies{}
+				a, wire := isolatedApp(t, openExportApp(t, data, filepath.Join(root, "output")).data, s)
+				defer closeApp(t, a)
+				defer a.Stop()
+				if _, err := a.data.OpenVault(filepath.Join(root, "vault")); err != nil {
+					t.Fatal(err)
+				}
+				list, err := a.modelRecords(ctx)
+				if err != nil || len(list) != 1 {
+					t.Fatal("缺少原任务", err)
+				}
+				r := list[0]
+				j := r.Job
+				lookup := func() model.Outcome {
+					o, err := model.Lookup(a.data, j.ID, j.Approval, r.Result)
+					if err != nil || o.State != "received" || o.AnswerDigest() == "" {
+						t.Fatal("正式结果暂时失联改变了送达证据", err)
+					}
+					return o
+				}
+				if !lookup().Staged {
+					t.Fatal("未停在结果发布后、清理前")
+				}
+				q := ModelReview{Job: j.ID, Against: IMERef{Version: 1}}
+				if v, e := a.ModelCandidates(ctx, q); e != nil || !v.Interrupted || v.Saved || v.Read != "" || len(v.Items) > 0 {
+					t.Fatal("未核实正式结果就交付建议", e)
+				}
+				if change == "decline" {
+					c := ModelCancellation{Job: j.ID, CancelCommand: CancelCommand{RequestKey: strings.Repeat("f", 32), ExpectedRevision: j.Revision, All: true}}
+					if _, e := a.CancelModel(ctx, c); !errors.Is(e, ErrConflict) {
+						t.Fatal("结果已发布但暂时失联时接受了迟到拒存", e)
+					}
+				} else {
+					revokeIME(t, a, policy.ResponseGrant(j.Approval))
+				}
+				if err := a.runModels(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if lookup().Staged != (change == "decline") {
+					t.Fatal("暂存的保留没有遵循原许可")
+				}
+				if change == "revoke" {
+					checkCleared(t, data)
+				}
+				s.check(t, wire, 0)
+			}()
+			if err := os.Rename(parked, results); err != nil {
+				t.Fatal(err)
+			}
+			cut := "saved"
+			if change == "revoke" {
+				// 撤权清理已经在目录失联期间覆盖了两代。
+				cut = "cleared"
+			}
+			for i := range 2 {
+				resumeIsolatedChild(t, root, trialWordStep, cut, i)
+			}
+		})
+	}
 }

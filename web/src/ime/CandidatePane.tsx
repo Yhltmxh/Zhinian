@@ -240,16 +240,18 @@ export function CandidatePane(
                 edit={state.edit}
                 decide={state.decide}
               />
-              {!!shown.review.stagedUntil && props.decline && (
-                <button
-                  type="button"
-                  className="stop"
-                  disabled={pending || props.declining}
-                  onClick={props.decline}
-                >
-                  不保存，清除本批暂存
-                </button>
-              )}
+              {!!shown.review.stagedUntil &&
+                !shown.review.interrupted &&
+                props.decline && (
+                  <button
+                    type="button"
+                    className="stop"
+                    disabled={pending || props.declining}
+                    onClick={props.decline}
+                  >
+                    不保存，清除本批暂存
+                  </button>
+                )}
             </>
           )}
 

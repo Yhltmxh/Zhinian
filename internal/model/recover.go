@@ -41,7 +41,7 @@ func DiscardChat(d *local.Data, job, approval string, out Outcome) error {
 	return err
 }
 
-// ClearResponse 在结果已正式落稳后清除原尝试两代暂存。
+// ClearResponse 在正式结果已落稳或暂存失权但无法判定发布时清除两代正文。
 // 仅按原回执摘要核对，撤销读权后无需再取正文，不改变送达和用量。
 func ClearResponse(d *local.Data, job, approval string, out Outcome) error {
 	if out.State != received || out.answer == "" {
