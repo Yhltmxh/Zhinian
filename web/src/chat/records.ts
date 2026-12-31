@@ -1,7 +1,7 @@
 /** 对话页只展示同一会话的原始纯文本。勾选历史用轮次标识，正文由后台重读。 */
 import { count, grantID, instant, invalid, nonempty, record } from "../api.ts";
 import { digest, type Head } from "../permissions.ts";
-import { recipient } from "../models/options.ts";
+import { recipient, type Choices } from "../models/options.ts";
 import type { Mode } from "../models/credentials.ts";
 import {
   progress,
@@ -330,4 +330,21 @@ export function chatJobs(v: unknown) {
     words,
     ...summary,
   };
+}
+
+/** 只能从当次核过的接收方生成派发决定。普通实例不能靠传入勾选启用派发。 */
+export function chatDispatch(
+  plan: ReturnType<typeof verifyPreview>,
+  choice?: Choices,
+) {
+  if (plan.pending || plan.ticket.expires * 1000 <= Date.now()) return null;
+  if (!("mode" in plan.recipient)) return choice ? null : { dispatch: true };
+  if (
+    plan.recipient.mode !== "isolated" ||
+    !choice?.send ||
+    !choice.stage ||
+    (plan.retry && !choice.retry)
+  )
+    return null;
+  return { dispatch: true, stage: true };
 }

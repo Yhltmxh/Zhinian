@@ -272,3 +272,57 @@ test("普通和隔离会话必须明示模式，预览只认对应的官方选�
     assert.throws(() => call(recipient));
   }
 });
+
+test("隔离签收按原问题分开批准派发与暂存，普通实例没有派发命令", async () => {
+  const { chatDispatch } = await import("../src/chat/records.ts");
+  const expires = Math.floor(Date.now() / 1000) + 180;
+  const plan = {
+    recipient: { mode: "isolated" },
+    ticket: { expires },
+    pending: false,
+  };
+  const choice = { send: true, stage: true, retry: false };
+  assert.deepEqual(chatDispatch(plan, choice), { dispatch: true, stage: true });
+  for (const missing of [{ send: false }, { stage: false }])
+    assert.equal(chatDispatch(plan, { ...choice, ...missing }), null);
+  for (const change of [
+    { pending: true },
+    { retry: id },
+    { ticket: { expires: 0 } },
+    { recipient: { mode: "local" } },
+  ])
+    assert.equal(chatDispatch({ ...plan, ...change }, choice), null);
+  assert.deepEqual(
+    chatDispatch({ ...plan, retry: id }, { ...choice, retry: true }),
+    { dispatch: true, stage: true },
+  );
+  assert.deepEqual(chatDispatch({ ...plan, recipient }, undefined), {
+    dispatch: true,
+  });
+});
+
+test("本句确认只能接回同会话、同一读权和本次任务刚选定的本机目标", async () => {
+  const { hintFocus } = await import("../src/chat/dictionary.ts");
+  const match = {
+    job: id,
+    session: session.id,
+    read: session.read,
+    generation: 2,
+  };
+  const ref = "f".repeat(64);
+  const saved = {
+    ...match,
+    focus: ref,
+    expires: Math.floor(Date.now() / 1000) + 60,
+  };
+  assert.equal(hintFocus(saved, match), ref);
+  for (const changed of [
+    { job: ref },
+    { session: ref },
+    { read: grant },
+    { generation: 3 },
+  ])
+    assert.equal(hintFocus(saved, { ...match, ...changed }), "");
+  assert.equal(hintFocus({ ...saved, expires: 0 }, match), "");
+  assert.equal(hintFocus(null, match), "");
+});

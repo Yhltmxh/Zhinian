@@ -6,7 +6,14 @@ import { currentKey, accessQuery } from "../models/credentials.ts";
 import { useVisibleQuery } from "../useVisibleQuery.ts";
 import { useAction } from "../action.ts";
 import { refusal, tokenCount } from "../models/jobs.ts";
-import { chatTask, conversation, verifyPreview } from "./records.ts";
+import { TrialConsent } from "../models/TrialConsent.tsx";
+import type { Choices } from "../models/options.ts";
+import {
+  chatTask,
+  conversation,
+  verifyPreview,
+  chatDispatch,
+} from "./records.ts";
 
 import { lookup, useLookup } from "./Lookup.tsx";
 import { Work, type Correction } from "./DictionaryWork.tsx";
@@ -147,7 +154,11 @@ async function preview(
   );
   return { q, value };
 }
-type Checked = Awaited<ReturnType<typeof preview>>;
+type Checked = Awaited<ReturnType<typeof preview>> & {
+  /** 只供当前页重新核对目标，不进入预览、命令、广播或持久存储。 */ attach: ReturnType<
+    ReturnType<typeof useLookup>["capture"]
+  > | null;
+};
 
 function working(t: Turn) {
   return t.task.state === "queued" || t.task.state === "running";
@@ -292,7 +303,11 @@ export function Room({
         ? h
         : v.head;
     const current = () => original === version.current && !document.hidden;
-    const focus = withFocus ? local.focus : "";
+    const focus = withFocus
+      ? hint
+        ? local.forHint(hint, v.session.read)
+        : local.focus
+      : "";
     const after = local.query?.after;
     if (!hint && local.needsFocus(question)) {
       note("请先选定对象，再核对本句。");
@@ -325,6 +340,8 @@ export function Room({
     );
   }
   function review() {
+    const attach =
+      intent && v.mode === "isolated" ? local.capture(v.session.read) : null;
     const original = version.current;
     const h = basis.current;
     const start =
@@ -347,12 +364,15 @@ export function Room({
       (result) => {
         basis.current = result.value.head;
         update(result.value.head.revision);
-        if (original === version.current && !document.hidden) set(result);
+        if (original === version.current && !document.hidden)
+          set({ ...result, attach });
       },
       reject,
     );
   }
-  function send({ value, q }: Checked) {
+  function send({ value, q, attach }: Checked, choice?: Choices) {
+    const delivery = chatDispatch(value, choice);
+    if (!delivery || document.hidden || busy || action.pending) return;
     const { scope, ticket, retry, recipient } = value;
     const command = {
       ...q,
@@ -360,7 +380,7 @@ export function Room({
       scope,
       ticket,
       retry,
-      dispatch: true,
+      ...delivery,
     };
     invalidate();
     note("");
@@ -379,6 +399,8 @@ export function Room({
         expected = Array.from(new Uint8Array(bytes), (n) =>
           n.toString(16).padStart(2, "0"),
         ).join("");
+        if (signal.aborted || document.hidden) return invalid();
+        attach?.(expected, ticket.expires);
         return chatTask(
           await request("/api/chat/send", token, command, signal),
           recipient.profile.name,
@@ -453,7 +475,10 @@ export function Room({
               />
               {t.hint && (
                 <div className="chat-message">
-                  <strong>模拟建议 · 尚未执行</strong>
+                  <strong>
+                    {v.mode === "isolated" ? "本机接收的建议" : "模拟建议"} ·
+                    尚未执行
+                  </strong>
                   <p>
                     {t.hint.action === "clarify"
                       ? "还需要说明操作和对象。"
@@ -463,7 +488,11 @@ export function Room({
                           ? "理解为查找 " + t.hint.value
                           : "理解为查看词典概况"}
                   </p>
-                  <small>仅供核对。对象和版本仍须在本机确认。</small>
+                  <small>
+                    仅供核对。对象和版本仍须在本机确认。
+                    {t.hint.action === "code" &&
+                      "切换会话、换版或权限变化后，请先重新查词。"}
+                  </small>
                   {(t.hint.action === "code" ||
                     t.hint.action === "find" ||
                     t.hint.action === "summary") && (
@@ -477,7 +506,12 @@ export function Room({
                 </div>
               )}
               {attempt?.reason && <p>{refusal[attempt.reason]}</p>}
-              {t.answer && <Message role="模拟回答" body={t.answer} />}
+              {t.answer && (
+                <Message
+                  role={v.mode === "isolated" ? "本机接收的回答" : "模拟回答"}
+                  body={t.answer}
+                />
+              )}
               <small>
                 {t.task.model} · {new Date(t.task.created).toLocaleString()} ·{" "}
                 {usage ? tokenCount(usage.total) : "尚无用量记录"}
@@ -643,6 +677,16 @@ export function Room({
             <>
               <small>临时接收许可 #{live.q.intake.slice(-8)}</small>
               <Review value={live.value} />
+              {v.mode === "isolated" && !live.value.pending && (
+                <TrialConsent
+                  key={live.value.ticket.seal}
+                  purpose={purpose}
+                  expires={live.value.ticket.expires}
+                  retry={!!live.value.retry}
+                  disabled={action.pending || busy}
+                  submit={(choice) => send(live, choice)}
+                />
+              )}
             </>
           )}
           <div className="row">

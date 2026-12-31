@@ -1,11 +1,17 @@
 /** 本机查词按当前版本重新取数。当前页暂存核对号和待恢复的本句与改值，不写入会话历史或浏览器存储。 */
-import { useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { invalid, request } from "../api.ts";
 import { digest, type Head } from "../permissions.ts";
 import { useVisibleQuery } from "../useVisibleQuery.ts";
 import { conflictName } from "../ime/candidates.ts";
 import { Difference } from "../ime/Comparison.tsx";
-import { dictionary, uniqueFocus, follows } from "./dictionary.ts";
+import {
+  dictionary,
+  uniqueFocus,
+  follows,
+  hintFocus,
+  type IntentFocus,
+} from "./dictionary.ts";
 
 type Answer = ReturnType<typeof dictionary>;
 type Lookup = {
@@ -86,6 +92,15 @@ export function useLookup(
   const [query, show] = useState<Lookup | null>(null);
   const [chosen, select] = useState("");
   const generation = useRef(0);
+  const saved = useRef<IntentFocus | null>(null);
+  useEffect(() => {
+    function clear() {
+      generation.current++;
+      saved.current = null;
+    }
+    document.addEventListener("visibilitychange", clear);
+    return () => document.removeEventListener("visibilitychange", clear);
+  }, []);
   const source = useMemo(
     () => ({
       path: "/api/chat/recheck",
@@ -120,6 +135,7 @@ export function useLookup(
     : "";
   // 查询、恢复审阅和复查新版会交错返回。只让最后一次主动请求改变焦点。
   function begin() {
+    saved.current = null;
     const revision = ++generation.current;
     select("");
     show(null);
@@ -131,10 +147,37 @@ export function useLookup(
   }
   function choose(value: string) {
     generation.current++;
+    saved.current = null;
     select(value);
+  }
+  // 预览本身会改变许可修订，旧查询正文随即撤下。只保留核实过的原对象，
+  // 计算出原签收号后再绑定。等待回执时重新查询、改选或离页都会使此引用失效。
+  function capture(read: string) {
+    const at = generation.current;
+    const ref =
+      data?.status === "ok" && data.entries.some((item) => item.ref === focus)
+        ? focus
+        : "";
+    return (job: string, expires: number) => {
+      if (at !== generation.current || document.hidden) return;
+      saved.current = ref
+        ? { job, expires, session, read, focus: ref, generation: at }
+        : null;
+      show(null);
+      select("");
+    };
   }
   return {
     begin,
+    capture,
+    forHint: (job: string, read: string) =>
+      focus ||
+      hintFocus(saved.current, {
+        job,
+        session,
+        read,
+        generation: generation.current,
+      }),
     needsFocus: (text: string) =>
       !!data &&
       !focus &&
