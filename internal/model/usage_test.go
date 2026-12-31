@@ -38,7 +38,7 @@ func TestUsageReceipts(t *testing.T) {
 
 func pendingAttempt(t *testing.T, d *local.Data, c intent) attempt {
 	t.Helper()
-	a, fresh, err := prepare(t.Context(), d, c)
+	a, fresh, err := prepare(t.Context(), d, c, fixtureGrant(c))
 	if err != nil || !fresh {
 		t.Fatal("未登记", err)
 	}
@@ -82,7 +82,7 @@ func TestUsageRecovery(t *testing.T) {
 		c.Approval = "G" + id("f")
 		c.Evidence = []string{id("a")}
 		c.Result = id("9")
-		a, _, err := prepare(t.Context(), d, c)
+		a, _, err := prepare(t.Context(), d, c, fixtureGrant(c))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -127,7 +127,7 @@ func TestUsageRecovery(t *testing.T) {
 		if err != nil || report.All.Total.Known != "150" || report.All.Total.Conflicts != 1 || report.All.Total.Missing != 1 || report.Models[1].Totals.Total.Known != "" {
 			t.Fatal("冲突回执应持续待核对", err)
 		}
-		if _, _, err := prepare(t.Context(), d, second.Intent); err != nil {
+		if _, _, err := prepare(t.Context(), d, second.Intent, fixtureGrant(second.Intent)); err != nil {
 			t.Fatal(err)
 		}
 		if a, err := readAttempt(d, second.ID); err != nil || a.State != unknown {

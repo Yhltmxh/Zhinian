@@ -118,6 +118,7 @@ func (a attempt) valid() bool {
 		(a.State == prepared || a.State == sending || a.State == unknown || a.State == notSent)
 }
 
+// 记录缺项、未知字段或改名都无法证明已有请求未送达。严格复核规范编码，禁止跳过损坏项另发。
 func readAttempt(d *local.Data, id string) (attempt, error) {
 	s, err := d.ReadSnapshot("attempts", id)
 	var a attempt
@@ -149,15 +150,27 @@ func writeAttempt(d *local.Data, a attempt) (attempt, error) {
 	return a, nil
 }
 
-// 先扫描全部记录再决定是否新建。即使另一任务换了命令键，也不能穿过查重与发布之间的空隙。
-func prepare(ctx context.Context, d *local.Data, c intent) (attempt, bool, error) {
+// 来自已核实的批准清单，独立于待登记的最终请求。仅供模型入口在本次核对期间使用。
+type permission struct {
+	job, approval, step, scope, recipient string
+}
+
+// 只有首次成功落盘才返回 true。查回旧记录只能核账，不能继续移交给传输。
+// 查重和发布在同一锁内，即使另一任务换了命令键也不得并发登记重叠步骤。
+func prepare(ctx context.Context, d *local.Data, c intent, grant permission) (attempt, bool, error) {
 	c.Evidence = slices.Clone(c.Evidence)
 	if !c.valid() {
 		return attempt{}, false, ErrInvalid
 	}
+	if grant != (permission{c.Job, c.Approval, c.Step, c.Scope, c.Recipient}) {
+		return attempt{}, false, ErrConflict
+	}
 	lock := d.CommitLock()
 	lock.Lock()
 	defer lock.Unlock()
+	if err := ctx.Err(); err != nil {
+		return attempt{}, false, err
+	}
 	ids, err := d.SnapshotIDs("attempts")
 	if err != nil {
 		return attempt{}, false, ErrStorage
@@ -165,6 +178,9 @@ func prepare(ctx context.Context, d *local.Data, c intent) (attempt, bool, error
 	var prior attempt
 	var blocked bool
 	for _, id := range ids {
+		if err := ctx.Err(); err != nil {
+			return attempt{}, false, err
+		}
 		a, err := readAttempt(d, id)
 		if err != nil {
 			return attempt{}, false, err
@@ -203,7 +219,7 @@ func updateAttempt(d *local.Data, a attempt) (attempt, error) {
 	if err != nil {
 		return attempt{}, err
 	}
-	if a.revision != old.revision || !a.Intent.same(old.Intent) || !(old.State == prepared && (a.State == sending || a.State == notSent) || old.State == sending && (a.State == notSent || a.State == unknown)) {
+	if a.revision != old.revision || !a.Intent.same(old.Intent) || !(old.State == prepared && (a.State == sending || a.State == notSent) || old.State == sending && a.State == unknown) {
 		return attempt{}, ErrConflict
 	}
 	return writeAttempt(d, a)
