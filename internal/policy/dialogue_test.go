@@ -79,3 +79,35 @@ func TestDialogueApprovalBindsOrderRoleAndPriorGrants(t *testing.T) {
 	approve(t, p, LocalCommand{Action: Revoke, RequestKey: decision(Read, 3, '4').RequestKey, ExpectedRevision: 3, Grant: read.ID})
 	check(plan, false)
 }
+
+func TestChatNewStoreRevocationNeverRevivesOlderGrant(t *testing.T) {
+	p := accessPolicy(t, t.TempDir())
+	first := decision(Store, 0, '1')
+	first.Source, first.Collection, first.ExpectedIdentity = "chat", "offline", identity(t, p)
+	old := approve(t, p, first)
+	latest := chatDecision(t, p, Store, 1, '2')
+	for i := 0; i < 2; i++ {
+		s, err := p.Status()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, g := range s.Grants {
+			if g.ID == old.ID {
+				t.Error("旧许可不再有效，不能列入清单")
+			}
+		}
+		unlock, err := p.Acquire(t.Context(), Access{Action: Store, Grant: old.ID, Source: "chat", Collection: "offline", Record: sample})
+		if err == nil {
+			unlock()
+			t.Error("不得使用被覆盖的保存许可")
+		}
+		unlock, err = p.AcquireStore(t.Context(), old.ID, first)
+		if err == nil {
+			unlock()
+			t.Error("原命令不能恢复已被覆盖的许可")
+		}
+		if i == 0 {
+			approve(t, p, LocalCommand{Action: Revoke, RequestKey: decision(Read, 2, '3').RequestKey, ExpectedRevision: 2, Grant: latest.ID})
+		}
+	}
+}

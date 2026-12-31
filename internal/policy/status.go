@@ -26,7 +26,7 @@ type Grant struct {
 	Count int `json:"count"`
 	// IMEVersion 供用户区分词表的逐版许可。其他来源和临时接收不设值。
 	IMEVersion uint64 `json:"imeVersion,omitzero"`
-	// Expires 只给词典本机模拟记录标明失效时刻，按 Unix 秒计。
+	// Expires 给模拟批准与单次离线派发标明失效时刻，按 Unix 秒计。
 	Expires int64 `json:"expires,omitzero"`
 	// Time 记录当时的决定时间，不用于选择最新版本。
 	Time time.Time `json:"time"`
@@ -169,11 +169,13 @@ func (p *Policy) status(d decisions) Status {
 			}
 		}
 		if c.Source == "chat" && c.Action == Store {
-			if _, seen := result.chatStores[c.Records[0]]; !seen {
-				result.chatStores[c.Records[0]] = ""
-				if !revoked[id] {
-					result.chatStores[c.Records[0]] = id
-				}
+			// 即使最新决定已撤销，也不能重新列出更早的保存许可。
+			if _, seen := result.chatStores[c.Records[0]]; seen {
+				continue
+			}
+			result.chatStores[c.Records[0]] = ""
+			if !revoked[id] {
+				result.chatStores[c.Records[0]] = id
 			}
 		}
 		if c.Source == "ime" && c.Action == Store {
@@ -277,6 +279,10 @@ func (p *Policy) AcquireStore(ctx context.Context, grant string, c LocalCommand)
 	}
 	window := p.collect[c.Intake]
 	if c.Intake != "" && (!window.used || !p.now().Before(window.until) || d.revoked(c.Intake)) {
+		p.mu.Unlock()
+		return nil, ErrDenied
+	}
+	if c.Source == "chat" && (len(c.Records) != 1 || p.status(d).ChatStore(c.Records[0]) != grant) {
 		p.mu.Unlock()
 		return nil, ErrDenied
 	}

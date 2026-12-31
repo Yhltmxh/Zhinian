@@ -666,7 +666,8 @@ func (p *Policy) authorize(ctx context.Context, want Access) error {
 		if !slices.Contains(c.Records, want.Record) {
 			continue
 		}
-		if want.Action == Store && id != want.Grant {
+		// 每个离线会话只认最近的保存决定，撤销后不能跳回更早的许可。
+		if want.Action == Store && want.Source != "chat" && id != want.Grant {
 			continue
 		}
 		// 浏览按对应版本的最近决定，不能因撤销新决定而回退到更早的读权。
