@@ -562,6 +562,18 @@ export async function signAndRead(page, target, n, last = "") {
 const dispatchPath = "/api/ime/model-jobs";
 const offlinePanel = (page) =>
   page.getByRole("region", { name: "离线词条任务", exact: true });
+
+// 清单失联时无法证明模式。撤下模式、用量和候选，恢复后才按原离线任务查回。
+async function lostJobList(page) {
+  const panel = page.getByRole("region", { name: "词条任务", exact: true });
+  await panel.getByRole("alert").waitFor();
+  assert.equal(await offlinePanel(page).count(), 0);
+  assert.doesNotMatch(
+    await panel.innerText(),
+    /离线验证|正式请求|Token|重庆|PostgreSQL|znpg|zncs/u,
+  );
+}
+
 const offlineConsent = "我已核对本批范围，允许本机模拟派发一次";
 const offlineSend = "批准并提交离线任务";
 
@@ -850,7 +862,7 @@ async function offlineVisibility({ page, pair, step, file, posts }) {
     await page.route("**" + dispatchPath, (route) => route.abort(), {
       times: 1,
     });
-    await panel.getByRole("alert").waitFor();
+    await lostJobList(page);
     await code.waitFor({ state: "detached" });
     if (edited) await writeFile(file, noteText + "\n合成外改\n");
     const release = Promise.withResolvers();
@@ -1030,7 +1042,7 @@ async function offlineInFlight({ page, pair, file, step }, first) {
     await button(panel, first ? "接手审阅" : "重新核对").click();
     assert.equal(await before.promise, 200);
     fail.resolve();
-    await panel.getByRole("alert").waitFor();
+    await lostJobList(page);
     await writeFile(file, noteText + "\n原件变化\n");
     const returned = page.waitForResponse(
       (r) => r.url().endsWith(path) && r.status() === 200,

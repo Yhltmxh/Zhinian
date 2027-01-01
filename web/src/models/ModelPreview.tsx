@@ -223,7 +223,9 @@ export function ModelPreview(props: Props) {
         如需预览模型请求，请先<a href="#settings">设置模型 API</a>。
         {credentials.data.mode === "live"
           ? "请配置 DeepSeek。"
-          : "可使用离线示例。"}
+          : credentials.data.mode === "isolated"
+            ? "请配置 DeepSeek 并生成合成凭据。"
+            : "可使用离线示例。"}
       </p>
     );
   const { keys } = credentials.data;

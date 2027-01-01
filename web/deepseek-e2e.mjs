@@ -639,11 +639,22 @@ async function candidateFlow(c) {
 // 分开验证暂存、正式保存和读取。未批准阅读前，页面连候选数量也不应知道。
 async function wordsFlow(c, name) {
   const { page, step, count, posts, target } = c;
-  await settings(c, true);
+  if (name !== "unversioned") await settings(c, true);
   step("授权合成主库的两个字段");
   await link(page, "词表").click();
   if (name !== "unversioned") await firstVersion(page);
   await begin(page);
+  if (name === "unversioned") {
+    step("未配置时只提示本模式可用的设置，另一页配置仍需重新核对");
+    await link(page, "设置模型 API").waitFor();
+    const notice = await page.getByText(/如需预览模型请求/u).innerText();
+    assert.ok(notice.includes("DeepSeek") && !notice.includes("离线示例"));
+    assert.equal(notice.includes("合成凭据"), !c.service);
+    await count(0);
+    const other = await c.pair(true);
+    await settings({ ...c, page: other }, true);
+    await other.close();
+  }
   await button(page, "预览模型请求").click();
   const view = region(page, "模型请求预览");
   await view.waitFor();

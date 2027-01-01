@@ -226,11 +226,12 @@ export function verifyPreview(
   step: "chat.ask" | "dictionary.intent" = "chat.ask",
   mode: Mode = "",
 ) {
+  const template =
+    step === "chat.ask" ? "ask-v1" : mode ? "intent-v2" : "intent-v1";
   if (
     !record(v) ||
     v.step !== step ||
-    v.template !==
-      (step === "chat.ask" ? "ask-v1" : mode ? "intent-v2" : "intent-v1") ||
+    v.template !== template ||
     Object.keys(v).length !== ("retry" in v ? 9 : 8) ||
     (step === "dictionary.intent" && selected.length > 0) ||
     !sameHead(v.head, expected) ||
@@ -265,7 +266,7 @@ export function verifyPreview(
   });
   return {
     step,
-    template: v.template,
+    template,
     head: expected,
     scope: v.scope,
     pending: v.pending,
