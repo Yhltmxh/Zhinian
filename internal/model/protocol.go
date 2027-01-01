@@ -19,11 +19,11 @@ var trialNumber = regexp.MustCompile(`^trial-request-[1-9][0-9]{0,17}$`)
 // DeepSeek 只接收一种非流式文本回执。服务元数据不参与任务归属，工具与扩展字段不透传。
 type completionEnvelope struct {
 	// ID 核对长度和字符，不能用服务指定的值查找本机任务。
-	ID string `json:"id"`
+	ID jsontext.Value `json:"id"`
 	// Model 应当与本次批准的模型一致。
 	Model string `json:"model"`
 	// Object 不接受流式分片。
-	Object string `json:"object"`
+	Object jsontext.Value `json:"object"`
 	// Created 为服务可能返回的时间，不作为本机送达证据。
 	Created jsontext.Value `json:"created"`
 	// Fingerprint 是可选服务元数据，不作为服务身份或授权依据。
@@ -90,12 +90,13 @@ func completionReply(status int, media string, raw []byte, model string) Reply {
 	// 失败状态不交付回答。送达不明时只有完整的响应身份才能归属用量。
 	// 明确拒绝的错误对象可省去 id 和 object，但若提供就必须合法。
 	complete := status == 200 || bad.Finish == "timeout"
-	if (complete || value.ID != "") && !serviceID.MatchString(value.ID) ||
-		(complete || value.Object != "") && value.Object != "chat.completion" {
+	var id, object string
+	if (complete || len(value.ID) != 0) && (json.Unmarshal(value.ID, &id) != nil || !serviceID.MatchString(id)) ||
+		(complete || len(value.Object) != 0) && (json.Unmarshal(value.Object, &object) != nil || object != "chat.completion") {
 		return bad
 	}
-	if value.ID != "" {
-		bad.responseID = hashBytes([]byte(value.ID))
+	if id != "" {
+		bad.responseID = hashBytes([]byte(id))
 	}
 	if len(value.Usage) <= 8192 {
 		bad.Usage = string(value.Usage)

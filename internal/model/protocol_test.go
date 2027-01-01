@@ -139,3 +139,20 @@ func TestCompletionFailedStatusReceipt(t *testing.T) {
 		}
 	}
 }
+
+func TestFailureReceiptOptionalIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		member string
+		keep   bool
+	}{
+		{"", true}, {`"id":"ok","object":"chat.completion",`, true},
+		{`"id":"",`, false}, {`"id":null,`, false},
+		{`"object":"",`, false}, {`"object":null,`, false},
+	} {
+		raw := []byte(`{` + tc.member + `"model":"sample-1","usage":{"total_tokens":0}}`)
+		v := completionReply(429, "application/json", raw, "sample-1")
+		if v.Finish != "limit" || v.Content != "" || (usageOf([]byte(v.Usage)).counts().Total == 0) != tc.keep {
+			t.Error("错误身份与省略字段混淆", tc.member)
+		}
+	}
+}
