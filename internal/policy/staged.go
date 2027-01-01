@@ -29,7 +29,7 @@ func (r Staged) checkLocked(ctx context.Context, p *Policy) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if p == nil || p != r.owner || r.plan.mode != "isolated" || !versionPattern.MatchString(r.answer) || !versionPattern.MatchString(r.result) || r.available == nil {
+	if p == nil || p != r.owner || !r.plan.stages() || !versionPattern.MatchString(r.answer) || !versionPattern.MatchString(r.result) || r.available == nil {
 		return ErrDenied
 	}
 	d, err := p.load()

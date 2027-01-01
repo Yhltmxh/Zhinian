@@ -30,7 +30,7 @@ type protocolUsage struct {
 	Prompt jsontext.Value `json:"prompt_tokens"`
 	// Completion 同样不接受浮点数或字符串。
 	Completion jsontext.Value `json:"completion_tokens"`
-	// Total 仅在整个字段缺席时允许按本模拟协议相加。
+	// Total 仅在整个字段缺席时允许按协议相加。
 	Total jsontext.Value `json:"total_tokens"`
 }
 
@@ -45,7 +45,7 @@ func tokenValue(v jsontext.Value) int64 {
 	return n
 }
 
-// 仅在离线适配处传入 usage 子对象。明细、金额、未知扩展和原报文都不落盘。
+// 仅在协议适配处传入 usage 子对象。明细、金额、未知扩展和原报文都不落盘。
 func usageOf(raw []byte) reading {
 	var u protocolUsage
 	if len(raw) > 8192 || json.Unmarshal(raw, &u) != nil {
@@ -195,7 +195,7 @@ type ModelUsage struct {
 	Totals Totals `json:"totals"`
 }
 
-// TaskUsage 一次离线任务限一次尝试。未登记时不创建空回执。
+// TaskUsage 一次模型任务限一次尝试。未登记时不创建空回执。
 type TaskUsage struct {
 	// 在汇总前按原接收方和模式核对签收记录，不能只按模型名归属。
 	step, approval, result, mode, recipient, originalName string
@@ -207,6 +207,10 @@ type TaskUsage struct {
 	Started time.Time `json:"started"`
 	// State 描述传输证据，不能代替业务完成状态。
 	State string `json:"state"`
+	// ResponseDigest 为正式回执 ID 的摘要，缺失时不得猜测或为此补发。
+	ResponseDigest string `json:"responseDigest,omitzero"`
+	// RequestDigest 单独标识正式请求头回执。原响应头和服务原文都不交给工作台。
+	RequestDigest string `json:"requestDigest,omitzero"`
 	// RequestNumber 仅接收隔离程序约定的试验编号，不能展示任意响应头。
 	RequestNumber string `json:"requestNumber,omitzero"`
 	// Reason 只给出本机核实的下一步原因，不含服务返回的说明。
@@ -215,13 +219,13 @@ type TaskUsage struct {
 	ModelUsage
 }
 
-// Report 只含本机离线记录。查询不会派发、恢复或写入任何任务。
+// Report 按本机尝试核账。含正式与模拟两类任务时须先按模式筛选才有合计。查询不会派发、恢复或写入任何任务。
 type Report struct {
 	// rows 保留同一次核对的尝试，按用途重新汇总不再读盘。
 	rows []attempt
-	// Simulation 当前必须为真。后续实际调用须单独汇总。
+	// Simulation 区分模拟与正式报表。混合账本只供内部查账，不向页面交付。
 	Simulation bool `json:"simulation"`
-	// All 每份尝试仅计一次。
+	// All 每份尝试仅计一次，正式与模拟记录不合计。
 	All Totals `json:"all"`
 	// Tasks 逐个列出签收号和尝试号。
 	Tasks []TaskUsage `json:"tasks"`
@@ -270,7 +274,7 @@ func (r Report) ForMode(mode string) Report {
 			rows = append(rows, a)
 		}
 	}
-	return summarize(rows)
+	return filteredReport(rows, mode != "live")
 }
 
 // ForStep 从同一批已核对的尝试生成一种用途的任务与模型合计。
@@ -281,20 +285,32 @@ func (r Report) ForStep(step string) Report {
 			rows = append(rows, a)
 		}
 	}
+	return filteredReport(rows, r.Simulation)
+}
+
+func filteredReport(rows []attempt, simulation bool) Report {
+	if len(rows) == 0 {
+		return Report{Simulation: simulation}
+	}
 	return summarize(rows)
 }
 
 func summarize(rows []attempt) Report {
-	result := Report{Simulation: true, rows: rows}
+	live := slices.ContainsFunc(rows, func(a attempt) bool { return a.Intent.Mode == "live" })
+	mixed := live && slices.ContainsFunc(rows, func(a attempt) bool { return a.Intent.Mode != "live" })
+	result := Report{Simulation: !live, rows: rows}
 	groups := make(map[string]Totals)
 	for _, a := range rows {
 		name := DisplayName(a.Intent.Model)
 		t := TaskUsage{originalName: a.Intent.Model, RequestNumber: a.RequestNumber, mode: a.Intent.Mode, recipient: a.Intent.Recipient, Reason: a.Reason, step: a.Intent.Step, approval: a.Intent.Approval, result: a.Intent.Result, Job: a.Intent.Job, Attempt: a.ID, Started: a.Started, State: a.State}
+		if a.Intent.Mode == "live" {
+			t.ResponseDigest, t.RequestDigest = a.ResponseID, a.RequestID
+		}
 		t.Model = name
 		t.Totals.add(a)
 		result.Tasks = append(result.Tasks, t)
 		// 保留证实未发的任务供用户核对，汇总只列真正计入尝试次数的模型。
-		if t.Totals.Count == 0 {
+		if mixed || t.Totals.Count == 0 {
 			continue
 		}
 		totals := groups[name]
@@ -317,5 +333,5 @@ func (r Report) ForJobs(ids map[string]bool) Report {
 			rows = append(rows, a)
 		}
 	}
-	return summarize(rows)
+	return filteredReport(rows, r.Simulation)
 }

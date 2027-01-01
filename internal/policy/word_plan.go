@@ -120,7 +120,7 @@ func (n NoteProof) Bind(fields []Fragment, t WordTemplate, recipient string) (Mo
 	return ModelPlan{note: n, template: t.original, step: t.Step, recipient: recipient}, nil
 }
 
-// Digest 固定本机模拟用途、顺序、接收方和选项。未给重试或备用留出范围。
+// Digest 固定请求用途、顺序、接收方和选项。未给重试或备用留出范围。
 func (p ModelPlan) Digest() string {
 	if p.dialogue == nil && len(p.note.parts) == 0 {
 		return ""
@@ -191,7 +191,7 @@ func (n NoteProof) Empty() bool {
 
 // DeepSeek 由 model 按接收方的实际模式绑定协议和最终字节。暂存许可须独立核对。
 func (p ModelPlan) DeepSeek(mode, request string) ModelPlan {
-	if p.Digest() == "" || !versionPattern.MatchString(request) || p.mode != "" || mode != "local" && mode != "isolated" {
+	if p.Digest() == "" || !versionPattern.MatchString(request) || p.mode != "" || mode != "local" && mode != "isolated" && mode != "live" {
 		return ModelPlan{}
 	}
 	p.template = sum([]byte("deepseek-" + mode + "-v1\x00" + p.template + "\x00" + request))

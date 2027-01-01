@@ -21,10 +21,10 @@ func (o Outcome) AnswerDigest() string {
 	return o.answer
 }
 
-// ReadResponse 只供业务模块在原任务内续验隔离回答。重建时用原接收方、原许可和重新核过的业务输入。
+// ReadResponse 只供业务模块在原任务内续验暂存回答。重建时用原接收方、原许可和重新核过的业务输入。
 // 过期、撤权、清理中或正文已撤下时不返回任何内容。不能用重启后的设置或固定样本代替。
 func ReadResponse(ctx context.Context, d *local.Data, p *policy.Policy, q Request) (string, policy.Staged, error) {
-	if !p.BoundTo(d) || q.Recipient.Mode != "isolated" || !digestPattern.MatchString(q.Job) {
+	if !p.BoundTo(d) || !q.Recipient.Stages() || !digestPattern.MatchString(q.Job) {
 		return "", policy.Staged{}, ErrInvalid
 	}
 	plan, body, err := q.freeze()
@@ -46,7 +46,7 @@ func ReadResponse(ctx context.Context, d *local.Data, p *policy.Policy, q Reques
 		return "", policy.Staged{}, err
 	}
 	c := a.Intent
-	if a.State != received || a.Removal != "" || a.Response == "" || c.Mode != "isolated" || c.Job != q.Job || c.Approval != q.Approval || c.Scope != plan.Digest() || c.Step != plan.Step() || c.Result != key || c.Recipient != q.Recipient.Fingerprint() || c.Model != q.Recipient.Profile.Name || c.Request != hashBytes([]byte(body)) || !slices.Equal(c.Evidence, plan.Evidence()) {
+	if a.State != received || a.Removal != "" || a.Response == "" || c.Mode != q.Recipient.Mode || c.Job != q.Job || c.Approval != q.Approval || c.Scope != plan.Digest() || c.Step != plan.Step() || c.Result != key || c.Recipient != q.Recipient.Fingerprint() || c.Model != q.Recipient.Profile.Name || c.Request != hashBytes([]byte(body)) || !slices.Equal(c.Evidence, plan.Evidence()) {
 		return "", policy.Staged{}, ErrConflict
 	}
 	// 只捕获原尝试的摘要和编号，不能让回调在正文撤下后仍持有旧响应。
@@ -67,6 +67,8 @@ func ReadResponse(ctx context.Context, d *local.Data, p *policy.Policy, q Reques
 
 // ResponseRef 只供查重和清理时按原任务检查保留期限和发布状态。没有回答、凭据、发送许可或业务输入。
 type ResponseRef struct {
+	// Mode 取自原尝试。后台重开清理时必须核对原任务的同一模式。
+	Mode string
 	// Job 定位签收过的原任务。
 	Job string
 	// Approval 须匹配本次尝试的原批准。
@@ -81,7 +83,7 @@ type ResponseRef struct {
 
 func (a attempt) responseRef() ResponseRef {
 	i := a.Intent
-	return ResponseRef{Job: i.Job, Approval: i.Approval, Step: i.Step, Result: i.Result, answer: a.Answer, scope: i.Scope}
+	return ResponseRef{Mode: i.Mode, Job: i.Job, Approval: i.Approval, Step: i.Step, Result: i.Result, answer: a.Answer, scope: i.Scope}
 }
 
 // WithdrawExpired 仅在业务证据暂不可核时按原尝试撤下已失权的暂存。
@@ -118,7 +120,7 @@ func PendingResponses(ctx context.Context, d *local.Data) ([]ResponseRef, error)
 			continue
 		}
 		i := a.Intent
-		if i.Mode != "isolated" {
+		if !stagedMode(i.Mode) {
 			continue
 		}
 		if d.DiscardResponseWrites(id) != nil {

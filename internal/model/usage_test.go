@@ -246,3 +246,16 @@ func TestUsageLegacyModelName(t *testing.T) {
 		}
 	}
 }
+
+// 同名模型也不得把真实用量累加到演示报告。空白用途沿用查询的模式。
+func TestUsageLiveSeparate(t *testing.T) {
+	rows := []attempt{{State: received, Intent: intent{Mode: "live", Model: "same", Step: "chat.ask", Job: "real"}, Tokens: &reading{1, 2, 3}}, {State: received, Simulation: true, Intent: intent{Mode: "isolated", Model: "same", Step: "chat.ask", Job: "test"}, Tokens: &reading{10, 20, 30}}}
+	all := summarize(rows)
+	if len(all.Tasks) != 2 || all.All.Count != 0 || len(all.Models) != 0 {
+		t.Fatal("不同模式的尝试可以查账，但不应给出混合总数")
+	}
+	live, trial := all.ForMode("live"), all.ForMode("isolated")
+	if live.Simulation || !trial.Simulation || live.All.Total.Known != "3" || trial.All.Total.Known != "30" || live.ForStep("dictionary.intent").Simulation || live.ForJobs(nil).Simulation || (Report{}).ForMode("live").Simulation {
+		t.Fatal("筛选或空报表串用了模拟标记")
+	}
+}

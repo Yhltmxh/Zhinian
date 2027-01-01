@@ -37,6 +37,10 @@ func (r Recipient) service() string {
 	if err != nil {
 		return ""
 	}
+	// 本机接收端的限流和解除不能改变平台状态。正式请求仍按全平台拦截，不因账号变化而失效。
+	if r.Mode == "live" {
+		return hashBytes([]byte("live\x00" + strings.ToLower(u.Hostname())))
+	}
 	return hashBytes([]byte(strings.ToLower(u.Hostname())))
 }
 
@@ -58,7 +62,7 @@ func (q Request) Previous(ctx context.Context, d *local.Data) (Previous, error) 
 	lock := d.CommitLock()
 	lock.Lock()
 	defer lock.Unlock()
-	_, prev, err := q.scan(ctx, d, intent{Result: result, Service: q.Recipient.service(), Step: plan.Step(), Evidence: plan.Evidence()})
+	_, prev, err := q.scan(ctx, d, intent{Mode: q.Recipient.Mode, Result: result, Service: q.Recipient.service(), Step: plan.Step(), Evidence: plan.Evidence()})
 	return prev, err
 }
 
@@ -107,7 +111,7 @@ func (q Request) scan(ctx context.Context, d *local.Data, c intent) (attempt, Pr
 			if a.State == received && !a.failed() {
 				// 送达有据不等于原回答仍可复用。即使已经清完两代，正式结果也可能刚被移走。
 				// 绑定原尝试和回答摘要，不能用换钥、新会话或别的失败凭据绕过风险确认。
-				if a.Intent.Mode == "isolated" && (q.Available == nil || !q.Available(a.responseRef(), a.outcome())) {
+				if stagedMode(a.Intent.Mode) && (q.Available == nil || !q.Available(a.responseRef(), a.outcome())) {
 					if a.Response != "" {
 						// 许可已失效，清理还未结算。先暂停签收，待正式结果核清再决定是否另批。
 						prev.Pending = true

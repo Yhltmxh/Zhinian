@@ -32,6 +32,11 @@ type Recipient struct {
 	Profile Profile `json:"profile"`
 }
 
+func stagedMode(mode string) bool { return mode == "isolated" || mode == "live" }
+
+// Stages 表示必须按本次许可暂存并续验服务回答，不能借固定样本恢复。
+func (r Recipient) Stages() bool { return stagedMode(r.Mode) }
+
 // Valid 验证已登记的配置与模式组合，不表示当前凭据或审批仍有效。
 func (r Recipient) Valid() bool {
 	if r.Revision == 0 || !r.Profile.valid() {

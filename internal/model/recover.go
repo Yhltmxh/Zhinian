@@ -107,7 +107,7 @@ func checkOutcomeLocked(d *local.Data, ref ResponseRef, action, detail string) (
 	switch action {
 	case "recover":
 		// 临时件受损要独立报给清理循环，不能借它干预双槽已经证明的发送意图。
-		cleanupPending = a.Intent.Mode == "isolated" && d.DiscardResponseWrites(id) != nil
+		cleanupPending = stagedMode(a.Intent.Mode) && d.DiscardResponseWrites(id) != nil
 		switch old {
 		case prepared:
 			a.State = notSent
@@ -115,23 +115,23 @@ func checkOutcomeLocked(d *local.Data, ref ResponseRef, action, detail string) (
 			a.State = unknown
 		}
 	case "withdraw":
-		if a.Intent.Mode != "isolated" || a.State != received || a.Answer != ref.answer || a.Intent.Scope != ref.scope || a.Intent.Step != ref.Step {
+		if !stagedMode(a.Intent.Mode) || a.Intent.Mode != ref.Mode || a.State != received || a.Answer != ref.answer || a.Intent.Scope != ref.scope || a.Intent.Step != ref.Step {
 			return Outcome{}, ErrConflict
 		}
 		if a.Response != "" {
 			a.NeedsCheck = true
 		}
 	case "defer":
-		if a.Intent.Mode != "isolated" || a.State != received || a.Answer != detail || a.Response == "" {
+		if !stagedMode(a.Intent.Mode) || a.State != received || a.Answer != detail || a.Response == "" {
 			return Outcome{}, ErrConflict
 		}
 		a.NeedsCheck = true
 	case "release", "discard":
-		if !a.Intent.Loopback || a.State != received || a.Answer != detail {
+		if !a.Intent.storesResponse() || a.State != received || a.Answer != detail {
 			return Outcome{}, ErrConflict
 		}
 		if action == "discard" {
-			if a.Intent.Mode != "isolated" || a.Intent.Step != "chat.ask" && a.Intent.Step != "dictionary.intent" || a.Removal != "" && !deferred && a.Reason != "unavailable" {
+			if !stagedMode(a.Intent.Mode) || a.Intent.Step != "chat.ask" && a.Intent.Step != "dictionary.intent" || a.Removal != "" && !deferred && a.Reason != "unavailable" {
 				return Outcome{}, ErrConflict
 			}
 			a.Reason = "unavailable"
@@ -142,7 +142,7 @@ func checkOutcomeLocked(d *local.Data, ref ResponseRef, action, detail string) (
 			return Outcome{}, ErrConflict
 		}
 		if detail != "" {
-			if a.Intent.Mode != "isolated" || a.Intent.Step != "dictionary.suggest" || old == invalid && a.Reason != detail {
+			if !stagedMode(a.Intent.Mode) || a.Intent.Step != "dictionary.suggest" || old == invalid && a.Reason != detail {
 				return Outcome{}, ErrConflict
 			}
 			a.Reason = detail

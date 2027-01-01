@@ -2,13 +2,13 @@ package model
 
 import (
 	"context"
-	"crypto/tls"
+
 	"crypto/x509"
-	"io"
+
 	"net"
-	"net/http"
+
 	"net/http/httptest"
-	"strings"
+
 	"sync/atomic"
 	"testing"
 	"time"
@@ -64,56 +64,11 @@ func (s *Trial) destination() (string, bool) {
 	return s.target, true
 }
 
-// 接管在提交锁内，连接和等待在锁外。一次传输使用独立 HTTP/1 连接，不经 Client 跟随跳转，
-// 也不允许库按可重放正文、空闲连接或环境代理重新交接。
+// 仅移交已经核过监听身份的试用请求，不能从普通程序或正式传输复用此入口。
 func (s *Trial) accept(v delivery) func(context.Context) Reply {
-	address, roots, timeout := s.address, s.roots, s.timeout
-	s.handoffs.Add(1)
-	return func(ctx context.Context) Reply {
-		work, cancel := context.WithTimeout(ctx, timeout)
-		defer cancel()
-		unknownReply := Reply{Finish: "timeout"}
-		req, err := http.NewRequestWithContext(work, http.MethodPost, "https://"+address+"/chat/completions", strings.NewReader(v.body))
-		if err != nil {
-			return unknownReply
-		}
-		req.GetBody = nil
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Authorization", "Bearer "+v.credential)
-		protocols := new(http.Protocols)
-		protocols.SetHTTP1(true)
-		transport := &http.Transport{
-			Protocols: protocols, DisableKeepAlives: true, DisableCompression: true, MaxResponseHeaderBytes: 32 << 10,
-			TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}, TLSHandshakeTimeout: 5 * time.Second,
-			DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
-				// 只按已绑定的 IPv4 字面地址拨号。即使调用参数误换成官方地址也不能解析或外连。
-				if addr != address {
-					return nil, ErrInvalid
-				}
-				dial := net.Dialer{Timeout: 5 * time.Second}
-				return dial.DialContext(ctx, "tcp4", address)
-			},
-		}
-		defer transport.CloseIdleConnections()
-		res, err := transport.RoundTrip(req)
-		if err != nil {
-			return unknownReply
-		}
-		// 先核对响应头。即使正文随后中断也能按本机试验编号查账，禁止据此推断送达。
-		if ids := res.Header.Values("X-Request-ID"); len(ids) == 1 && serviceID.MatchString(ids[0]) {
-			unknownReply.requestID = hashBytes([]byte(ids[0]))
-			if trialNumber.MatchString(ids[0]) {
-				unknownReply.requestNumber = ids[0]
-			}
-		}
-		raw, readErr := io.ReadAll(io.LimitReader(res.Body, maxCompletion+1))
-		closeErr := res.Body.Close()
-		// 读满并正常关闭后到达的派发撤销不丢弃响应。连接超时、截断或超限仍按不明处理。
-		if readErr != nil || closeErr != nil || len(raw) > maxCompletion || work.Err() == context.DeadlineExceeded {
-			return unknownReply
-		}
-		reply := completionReply(res.StatusCode, res.Header.Get("Content-Type"), raw, v.recipient.Profile.Name)
-		reply.requestID, reply.requestNumber = unknownReply.requestID, unknownReply.requestNumber
-		return reply
+	if _, ok := s.destination(); !ok || v.recipient.Mode != "isolated" {
+		return nil
 	}
+	s.handoffs.Add(1)
+	return (httpsRoute{endpoint: "https://" + s.address + "/chat/completions", host: s.address, loopback: s.address, roots: s.roots, timeout: s.timeout}).wait(v)
 }

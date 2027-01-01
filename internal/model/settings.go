@@ -1,4 +1,4 @@
-// Package model 管理模型选项、本机请求预览、离线尝试和 Token 用量。当前只用合成凭据和离线传输替身。
+// Package model 管理模型选项、请求预览、单次传输、尝试和 Token 用量。正式派发只经 Call 交给 Windows 固定出口。
 package model
 
 import (
