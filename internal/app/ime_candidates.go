@@ -12,11 +12,11 @@ import (
 
 // IMEInput 限定一份可复核的笔记输入，不接受页面填写的原文或回答。
 type IMEInput struct {
-	// Selection 在本地挑词时只有该项，模拟建议则含这次使用的所有字段。
+	// Selection 在本地挑词时只有该项，模型建议则含本次使用的全部字段。
 	Selection IMEMaterials `json:"selection"`
-	// Mode 允许 local 或隔离实例的 sample、offline。
+	// Mode 用 local 表示本地挑选，sample 和 offline 标明试用，live 标明正式建议。
 	Mode string `json:"mode"`
-	// Task 仅为离线派发所需的原任务号，不代替来源或结果读权。
+	// Task 为 offline 和 live 派发所需的原任务号，不代替来源或结果读权。
 	Task string `json:"task,omitzero"`
 	// Pick 仅在本地挑词时提交一个按原文定位的片段。
 	Pick *distill.WordPick `json:"pick,omitzero"`
@@ -98,7 +98,7 @@ type IMECandidates struct {
 	Read string `json:"read"`
 	// Revision 只随本批用户决定与实际采用而递增。
 	Revision uint64 `json:"revision"`
-	// Items 原序呈现。中断、隔离回答尚未保存或已保存且未授权阅读时隐藏，获准后空数组表示没有建议。
+	// Items 原序呈现。中断、协议回答尚未保存或已保存且未授权阅读时隐藏，获准后空数组表示没有建议。
 	Items []IMECandidate `json:"items"`
 	// 原始输入和修订只在本次交接内保留，不依赖可变的返回切片。
 	query IMECandidateQuery
@@ -149,6 +149,8 @@ func (q IMEInput) clone() IMEInput {
 	return q
 }
 
+func (q IMEInput) modelResult() bool { return q.Mode == "offline" || q.Mode == "live" }
+
 // 调用方持有原件，核对实际传入的每一项用途。材料不包含其他标题、标签或正文。
 func (a *App) extractWords(ctx context.Context, s *library.WordSource, status policy.Status, q IMEInput) ([]library.WordField, distill.WordBatch, error) {
 	empty := distill.WordBatch{}
@@ -162,7 +164,7 @@ func (a *App) extractWords(ctx context.Context, s *library.WordSource, status po
 	if err := a.checkFields(ctx, s, status.Head, fields, true); err != nil {
 		return nil, empty, err
 	}
-	if q.Mode != "offline" && q.Task != "" {
+	if !q.modelResult() && q.Task != "" {
 		return nil, empty, ErrInvalid
 	}
 	var raw []byte
@@ -171,12 +173,12 @@ func (a *App) extractWords(ctx context.Context, s *library.WordSource, status po
 		if q.Pick == nil || len(fields) != 1 {
 			return nil, empty, ErrInvalid
 		}
-	case "offline":
-		if q.Pick != nil || a.trial == nil && !a.sampleFields(fields) {
+	case "offline", "live":
+		if q.Pick != nil || !a.protocol() && !a.sampleFields(fields) {
 			return nil, empty, ErrDenied
 		}
 		r, err := a.readModel(q.Task)
-		if err != nil || r.Recipient.Mode != a.mode() || r.Job.State != "waiting_review" || a.trial != nil && r.Job.Cancelled {
+		if err != nil || r.Recipient.Mode != a.mode() || r.wordAttempt().Mode() != q.Mode || r.Job.State != "waiting_review" || r.Recipient.Stages() && r.Job.Cancelled {
 			return nil, empty, ErrDenied
 		}
 		proof, err := s.ModelProof(fields)
@@ -275,8 +277,8 @@ func (a *App) checkCandidates(ctx context.Context, q IMECandidateQuery, previous
 	if err = a.resultFor(ctx, &now, batch, status); err != nil {
 		return IMECandidates{}, err
 	}
-	// 隔离回答暂存只供恢复。正式保存和阅读获准之前连候选条数也不能交付。
-	if a.trial != nil && q.Mode == "offline" && !now.Saved {
+	// 协议回答暂存只供恢复。正式保存和阅读获准之前连候选条数也不能交付。
+	if a.protocol() && q.modelResult() && !now.Saved {
 		task, err := a.readModel(q.Task)
 		if err != nil || task.Job.Cancelled || task.Job.State != "waiting_review" || task.WordRecord != batch.Record() {
 			return IMECandidates{}, ErrConflict

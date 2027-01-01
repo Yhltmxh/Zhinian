@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Yhltmxh/Zhinian/internal/app"
 	"github.com/Yhltmxh/Zhinian/internal/local"
 )
 
@@ -72,7 +73,7 @@ func TestStopDuringActivation(t *testing.T) {
 				grace = 30 * time.Millisecond
 			}
 			go func() {
-				err := run(ctx, observed, window, data, show, grace, false)
+				err := run(ctx, observed, window, data, show, grace, app.New)
 				done <- errors.Join(err, data.Close())
 			}()
 			select {

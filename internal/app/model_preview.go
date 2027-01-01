@@ -26,7 +26,7 @@ type ModelPreview struct {
 	Approved string `json:"approved"`
 	// Simulation 为真时沿用旧演示清单，不能向 DeepSeek 派发。
 	Simulation bool `json:"simulation"`
-	// Offline 仅隔离实例的合成选材允许另行提交离线任务。
+	// Offline 标明允许另行提交离线任务，正式请求单独核对接收方的 live 模式。
 	Offline bool `json:"offline,omitzero"`
 	// Existing 指向仍可续验或核实正式结果的原任务，实际使用仍须验权。
 	Existing string `json:"existing,omitzero"`
@@ -94,7 +94,7 @@ type modelInput struct {
 }
 
 // 先在应用锁外固定一篇笔记，取锁后分别核对目录和用途。
-// 回调仅可在放开应用锁后同步交接一次离线请求，等待用户或回复前须先释放原件。
+// 回调仅可在放开应用锁后同步交接一次获准请求，等待用户或回复前须先释放原件。
 func (a *App) withModelInput(ctx context.Context, q IMEMaterials, apply func(modelInput) error) error {
 	if len(q.Fields) == 0 || len(q.Fields) > 65 {
 		return ErrInvalid
@@ -153,7 +153,7 @@ func (a *App) modelPlan(ctx context.Context, in modelInput) (ModelPreview, polic
 	if err != nil {
 		return ModelPreview{}, policy.ModelPlan{}, chatError(err)
 	}
-	if a.trial != nil || a.sampleFields(in.fields) {
+	if a.protocol() || a.sampleFields(in.fields) {
 		if err := a.checkModelHistory(ctx, plan.Evidence(), recipient); err != nil {
 			return ModelPreview{}, policy.ModelPlan{}, err
 		}
@@ -161,7 +161,7 @@ func (a *App) modelPlan(ctx context.Context, in modelInput) (ModelPreview, polic
 		if err != nil {
 			return ModelPreview{}, policy.ModelPlan{}, modelError(err)
 		}
-		v.Offline, v.Existing, v.Pending, v.Retry = true, prior.Job, prior.Pending, prior.Retry
+		v.Offline, v.Existing, v.Pending, v.Retry = a.service == nil, prior.Job, prior.Pending, prior.Retry
 	}
 	v.Scope = plan.Digest()
 	v.Recorded = in.status.RecordedSimulation(v.Scope)

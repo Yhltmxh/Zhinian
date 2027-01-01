@@ -56,7 +56,9 @@ type App struct {
 	simulation model.Simulation
 	// imeDemo 只由隔离试用入口启用，普通工作台无法提交或请求模拟回答。
 	imeDemo bool
-	// trial 只能由离线测试程序在装配时指定。空值不能创建网络请求。
+	// service 只在启动时装配，正式出口与合成试用、固定演示互斥。
+	service *model.Official
+	// trial 只能由离线测试程序在装配时指定。
 	trial *model.Trial
 	// prompt 在不占用应用锁的窗口等待期间登记，用于拒绝并发录入和停服。
 	prompt context.CancelFunc

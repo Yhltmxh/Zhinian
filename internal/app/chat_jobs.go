@@ -50,8 +50,10 @@ type ChatPreview struct {
 	query   ChatQuery
 }
 
-// ChatSubmission 只批准一次核对过的离线发送。签收后重交只取原任务。
+// ChatSubmission 只批准一次核对过的发送，正式用途还要单独确认计费。签收后重交只取原任务。
 type ChatSubmission struct {
+	// Charge 只在正式派发时确认接受平台计费。缺失或为假不能借用离线批准。
+	Charge bool `json:"charge,omitzero"`
 	// Decision 约束原键、主体和批准修订。
 	Decision
 	// ChatQuery 重新解析所有引用，不接收请求载荷。
@@ -70,7 +72,7 @@ type ChatSubmission struct {
 
 // 只保存任务与冻结引用。原问题和回答由 chat 持有，送达和用量只查 model。
 type chatRecord struct {
-	// Schema 只允许当前离线签收格式。
+	// Schema 只允许当前签收格式。
 	Schema int `json:"schema"`
 	// Job 是签收与进度的唯一记录。
 	Job ModelJob `json:"job"`
@@ -364,7 +366,7 @@ func (a *App) SubmitChat(ctx context.Context, c ChatSubmission) (ModelJob, error
 	if err := a.canChat(); err != nil {
 		return ModelJob{}, err
 	}
-	if a.mode() == "local" || (a.trial != nil) != c.Stage {
+	if a.mode() == "local" || a.protocol() != c.Stage || c.Charge != (a.service != nil) {
 		return ModelJob{}, ErrDenied
 	}
 	id := policy.OfflineJob(c.ExpectedIdentity, c.RequestKey)
@@ -399,7 +401,10 @@ func (a *App) SubmitChat(ctx context.Context, c ChatSubmission) (ModelJob, error
 	cause.Retry = c.Retry
 	var grant policy.Receipt
 	var fresh bool
-	if a.trial != nil {
+	if a.service != nil {
+		cause.Action = policy.Outbound
+		grant, fresh, err = a.policy.ApproveLive(ctx, cause, plan, v.Scope, c.Ticket, c.Stage, c.Charge)
+	} else if a.trial != nil {
 		grant, fresh, err = a.policy.ApproveIsolated(ctx, cause, plan, v.Scope, c.Ticket, c.Stage)
 	} else {
 		grant, fresh, err = a.policy.ApproveOffline(ctx, cause, plan, v.Scope, c.Ticket)
@@ -435,7 +440,7 @@ func (a *App) chatPending(ctx context.Context, step, evidence string) (bool, err
 		return false, err
 	}
 	for _, r := range list {
-		if r.Job.State == "paused" && r.Step == step && r.Evidence == evidence {
+		if r.Recipient.Mode == a.mode() && r.Job.State == "paused" && r.Step == step && r.Evidence == evidence {
 			return true, nil
 		}
 	}

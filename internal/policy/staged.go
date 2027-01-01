@@ -79,10 +79,10 @@ func Origin(field, text, version string) WordOrigin {
 	return WordOrigin{field: field, text: sum([]byte(text)), version: version}
 }
 
-// CheckWordAnswerLocked 在词条正式保存许可的提交锁内核对原任务、查重键、全部字段与暂存。
+// CheckWordAnswerLocked 在词条正式保存许可的提交锁内核对正式或试用来源、原任务、查重键、全部字段与暂存。
 // 原件仍须由调用方持有。改动其中任意一个输入都不能沿用旧的回答。
-func (p *Policy) CheckWordAnswerLocked(ctx context.Context, r Staged, job, result, answer string, origins []WordOrigin) error {
-	if r.plan.step != wordStep || r.plan.dialogue != nil || r.job != job || r.result != result || r.answer != answer || len(r.plan.note.parts) != len(origins) {
+func (p *Policy) CheckWordAnswerLocked(ctx context.Context, r Staged, job, result, answer string, origins []WordOrigin, live bool) error {
+	if live != (r.plan.mode == "live") || r.plan.step != wordStep || r.plan.dialogue != nil || r.job != job || r.result != result || r.answer != answer || len(r.plan.note.parts) != len(origins) {
 		return ErrDenied
 	}
 	for i, part := range r.plan.note.parts {

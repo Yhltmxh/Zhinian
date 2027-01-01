@@ -17,7 +17,7 @@ type IMETrace struct {
 	ID string `json:"id"`
 	// Item 是原候选序号，从 1 起。
 	Item int `json:"item"`
-	// Mode 说明是本地挑选或模拟回答。
+	// Mode 说明本地挑选、模拟回答或正式建议。
 	Mode string `json:"mode"`
 	// Source 是命中字段的文字。
 	Source string `json:"source"`
@@ -29,7 +29,7 @@ type IMETrace struct {
 
 // 一次加入草稿时的来源。只包含引用，未携带正文、短码和文件路径。
 type imeSuggestion struct {
-	// IMEInput 绑定单个本地字段或本批全部模拟输入。
+	// IMEInput 绑定单个本地字段或本批全部建议输入。
 	IMEInput
 	// ID 不随改码或对照版改变。
 	ID string `json:"id"`

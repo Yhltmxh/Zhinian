@@ -43,7 +43,7 @@ func TestRestartAndPairToExistingTask(t *testing.T) {
 	ready := make(chan struct{})
 	done := make(chan error, 1)
 	go func() {
-		done <- run(ctx, l, &out, data, func(string) error { close(ready); return nil }, time.Second, false)
+		done <- run(ctx, l, &out, data, func(string) error { close(ready); return nil }, time.Second, app.New)
 	}()
 	defer func() {
 		cancel()
@@ -130,7 +130,7 @@ func TestWorkerFailureStopsServing(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
 	defer cancel()
-	if err := run(ctx, l, io.Discard, d, nil, time.Second, false); !errors.Is(err, app.ErrStorage) || ctx.Err() != nil {
+	if err := run(ctx, l, io.Discard, d, nil, time.Second, app.New); !errors.Is(err, app.ErrStorage) || ctx.Err() != nil {
 		t.Fatal("未随后台存储故障停止", err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "private", "run", "contact.json")); !errors.Is(err, os.ErrNotExist) {

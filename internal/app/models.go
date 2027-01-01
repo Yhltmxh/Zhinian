@@ -49,7 +49,7 @@ func (a *App) SetModelSettings(ctx context.Context, c ModelChange) (model.Settin
 	if a.stopped {
 		return model.Settings{}, ErrStopped
 	}
-	if a.imeDemo && c.Profiles.Global.DeepSeek() || a.trial != nil && !c.Profiles.Global.DeepSeek() {
+	if a.imeDemo && c.Profiles.Global.DeepSeek() || a.protocol() && !c.Profiles.Global.DeepSeek() {
 		return model.Settings{}, ErrDenied
 	}
 	v, err := model.Save(ctx, a.data, c)

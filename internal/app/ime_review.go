@@ -109,7 +109,7 @@ func (a *App) reviewLog() ([]imeDecisionRecord, error) {
 	}
 	seen := make(map[string]bool)
 	for _, e := range events {
-		if (e.Result != "" || e.Mode != "") && (!digestID.MatchString(e.Result) || e.Mode != "sample" && e.Mode != "local" && e.Mode != "offline") {
+		if (e.Result != "" || e.Mode != "") && (!digestID.MatchString(e.Result) || e.Mode != "sample" && e.Mode != "local" && e.Mode != "offline" && e.Mode != "live") {
 			return nil, ErrStorage
 		}
 		if !commandKey.MatchString(e.RequestKey) || seen[e.RequestKey] || !digestID.MatchString(e.Batch) || !digestID.MatchString(e.Hash) || e.Item < 1 || e.Item > 32 || e.Revision == 0 || reviewState(e.Choice) == "" {

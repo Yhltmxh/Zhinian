@@ -22,7 +22,7 @@ type ChatRead struct {
 
 // ChatSession 只列本机会话号和可撤销的许可，不含标题或消息。
 type ChatSession struct {
-	// ID 在本机离线模式中稳定。
+	// ID 随本机会话保存，不在不同启动模式间通用。
 	ID string `json:"id"`
 	// Created 用于按时间和编号区分无标题会话。
 	Created time.Time `json:"created"`
@@ -234,7 +234,7 @@ func (r chatRecord) intent(t chat.Turn) (chat.Intent, error) {
 	if r.Step != policy.Understand || t.Job != r.Job.ID {
 		return chat.Intent{}, ErrInvalid
 	}
-	if r.Recipient.Mode == "isolated" {
+	if r.Recipient.Stages() {
 		return chat.VerifyObjectIntent(t.Question, t.Answer)
 	}
 	return chat.VerifyIntent(t.Question, t.Answer)

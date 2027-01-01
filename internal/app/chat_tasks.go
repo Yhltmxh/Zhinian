@@ -19,8 +19,10 @@ type ChatActivity struct {
 	Session string `json:"session"`
 }
 
-// ChatJobs 在同一次核账中分列本机离线用途。笔记任务明细沿用词表入口。
+// ChatJobs 在同一次核账中分列本实例的三种用途。笔记任务明细沿用词表入口。
 type ChatJobs struct {
+	// Live 区分已装配官方服务与只提供预览的实例，不能当作发送许可。
+	Live bool `json:"live,omitzero"`
 	// Head 在交付时复核撤权和记录变化。
 	Head policy.Head `json:"head"`
 	// Simulation 在固定演示和本机 HTTPS 隔离验证中均表示合成用量。
@@ -60,7 +62,7 @@ func (a *App) listChatJobs(ctx context.Context) (ChatJobs, error) {
 	if err != nil {
 		return ChatJobs{}, permissionError(err)
 	}
-	out := ChatJobs{Head: s.Head, Simulation: a.mode() != "local", CleanupPending: a.cleanupPending}
+	out := ChatJobs{Head: s.Head, Simulation: a.imeDemo || a.trial != nil, Live: a.service != nil, CleanupPending: a.cleanupPending}
 	if a.mode() == "local" {
 		return out, nil
 	}
@@ -94,8 +96,8 @@ func (a *App) listChatJobs(ctx context.Context) (ChatJobs, error) {
 	slices.SortStableFunc(out.Jobs, func(a, b ChatActivity) int { return b.Task.Created.Compare(a.Task.Created) })
 	if out.Gap {
 		// 任何一份尝试缺失时，不能把仍可见的小计显示成全部。任务本身仍可单独核对。
-		out.Questions = model.Report{Simulation: true}
-		out.Intent = model.Report{Simulation: true}
+		out.Questions = model.Report{Simulation: out.Simulation}
+		out.Intent = model.Report{Simulation: out.Simulation}
 		return out, nil
 	}
 	out.Questions = report.ForStep(policy.Ask)

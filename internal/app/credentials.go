@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"testing"
 
 	"github.com/Yhltmxh/Zhinian/internal/local"
 	"github.com/Yhltmxh/Zhinian/internal/model"
@@ -13,7 +14,7 @@ type KeyChange = model.KeyChange
 
 // ModelAccess 给工作台展示本机能力，不确认平台连通性。
 type ModelAccess struct {
-	// Mode 为空沿用固定演示，local 只预览，isolated 使用本机接收端。
+	// Mode 为空沿用固定演示，local 只预览，isolated 使用本机接收端，live 须逐次批准官方派发。
 	Mode string `json:"mode"`
 	// Keys 只含配置修订、凭据状态与随机版本。
 	Keys model.Keys `json:"keys"`
@@ -29,7 +30,23 @@ func NewIsolated(d *local.Data, trial *model.Trial) (*App, error) {
 	return a, nil
 }
 
+// 协议任务共用暂存与恢复，固定回答没有网络接管或跨进程的回答副本。
+func (a *App) protocol() bool { return a.trial != nil || a.service != nil }
+
+func (a *App) transport() model.Transport {
+	if a.service != nil {
+		return a.service
+	}
+	if a.trial != nil {
+		return a.trial
+	}
+	return nil
+}
+
 func (a *App) mode() string {
+	if a.service != nil {
+		return "live"
+	}
 	if a.trial != nil {
 		return "isolated"
 	}
@@ -57,7 +74,11 @@ func (a *App) modelAccess(ctx context.Context) (ModelAccess, error) {
 	if v.Mode == "" {
 		return v, nil
 	}
-	keys, err := model.KeyStatus(a.data)
+	status := model.KeyStatus
+	if a.service != nil {
+		status = model.LiveKeyStatus
+	}
+	keys, err := status(a.data)
 	if err != nil {
 		return ModelAccess{}, modelError(err)
 	}
@@ -66,7 +87,7 @@ func (a *App) modelAccess(ctx context.Context) (ModelAccess, error) {
 }
 
 // ErrKeyInput 不回显窗口输入或系统诊断。
-var ErrKeyInput = errors.New("未完成录入，请使用本轮合成格式或取消操作")
+var ErrKeyInput = errors.New("未完成录入，请核对本机窗口与输入格式，或取消操作")
 
 // ErrKeyProtection 允许页面提示另选仅本次运行或暂停，不能自动切换。
 var ErrKeyProtection = local.ErrProtection
@@ -76,7 +97,7 @@ var ErrKeyProtection = local.ErrProtection
 func (a *App) ChangeModelKey(ctx context.Context, c KeyChange) (ModelAccess, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.imeDemo {
+	if a.imeDemo || c.Live != (a.service != nil) {
 		return ModelAccess{}, ErrDenied
 	}
 	if a.backup != "" {
@@ -112,6 +133,9 @@ func (a *App) ChangeModelKey(ctx context.Context, c KeyChange) (ModelAccess, err
 		}
 		if a.trial != nil {
 			input = local.TrialKey()
+		} else if a.service != nil && testing.Testing() {
+			// 测试装配只生成保留前缀的合成值，正式程序不能从测试或浏览器取得认证值。
+			input = local.ServiceTestKey()
 		} else {
 			if a.prompt != nil {
 				return ModelAccess{}, ErrConflict
@@ -119,7 +143,16 @@ func (a *App) ChangeModelKey(ctx context.Context, c KeyChange) (ModelAccess, err
 			work, cancel := context.WithCancel(ctx)
 			a.prompt = cancel
 			a.mu.Unlock()
-			input, err = local.PromptKey(work, label)
+			prompt := local.PromptKey
+			if c.Live {
+				prompt = local.PromptServiceKey
+				if c.Action == "protect" {
+					label = "本机保存 · " + label
+				} else {
+					label = "仅本次 · " + label
+				}
+			}
+			input, err = prompt(work, label)
 			cancel()
 			a.mu.Lock()
 			a.prompt = nil
@@ -158,13 +191,29 @@ func (a *App) resolveModel(dictionary, legacyPreview bool) (model.Recipient, err
 		if a.imeDemo {
 			return model.Recipient{}, ErrDenied
 		}
+		if a.service != nil {
+			return model.ResolveLive(a.data, dictionary)
+		}
 		return model.ResolveDeepSeek(a.data, dictionary, a.trial.Target())
 	}
-	if !a.imeDemo && (!legacyPreview || a.trial != nil) {
+	if !a.imeDemo && (!legacyPreview || a.protocol()) {
 		return model.Recipient{}, model.ErrInvalid
 	}
 	if dictionary {
 		return a.simulation.Resolve(a.data)
 	}
 	return a.simulation.ResolveChat(a.data)
+}
+
+// NewWindows 在普通 Windows 程序中启用固定出口，配置与每次派发仍须单独确认。
+// 测试与非 Windows 进程没有该出口，仍可预览和办理本机业务。
+func NewWindows(data *local.Data) *App {
+	return NewDeepSeek(data, model.WindowsService())
+}
+
+// NewDeepSeek 用已独占的数据根和固定 HTTPS 出口装配普通实例。没有出口时只允许本地预览。
+func NewDeepSeek(data *local.Data, service *model.Official) *App {
+	a := New(data)
+	a.service = service
+	return a
 }

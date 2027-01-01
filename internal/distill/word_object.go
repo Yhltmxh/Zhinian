@@ -14,15 +14,28 @@ const objectStep = "dictionary-v2"
 
 // WordAttempt 在相同选材和设置下区分原任务与另批的尝试。同一任务重开仍得到同一批次。
 type WordAttempt struct {
+	// Live 区分正式请求与本机合成试用，保存时还须与原暂存许可逐项匹配。
+	Live bool
 	// Result 是请求查重键，仍由模型入口核实。
 	Result string
 	// Job 是原签收号，一个词条任务只能派发一次。
 	Job string
 }
 
+// Mode 固定结果读写许可所属的集合。已保存的试用结果继续使用原集合。
+func (a WordAttempt) Mode() string {
+	if a.Live {
+		return "live"
+	}
+	return "offline"
+}
+
 func (a WordAttempt) key() string {
 	if !fingerprint.MatchString(a.Result) || !fingerprint.MatchString(a.Job) {
 		return ""
+	}
+	if a.Live {
+		return hash("live-words-v2\x00", []byte(a.Result+a.Job))
 	}
 	return hash("isolated-words-v2\x00", []byte(a.Result+a.Job))
 }
@@ -43,7 +56,7 @@ func ExtractWordObject(fields []WordInput, raw []byte, attempt WordAttempt, stag
 		return WordBatch{}, err
 	}
 	b.Key = key
-	b.result.Mode, b.result.Key, b.result.Step = "offline", b.Key, objectStep
+	b.result.Mode, b.result.Key, b.result.Step = attempt.Mode(), b.Key, objectStep
 	b.result.Answer = hash("", raw)
 	b.stage, b.attempt = stage, attempt
 	for _, f := range fields {
@@ -63,13 +76,13 @@ func WordObjectRef(attempt WordAttempt, record string) (WordBatch, error) {
 	if k == "" || !fingerprint.MatchString(record) {
 		return WordBatch{}, ErrWords
 	}
-	return WordBatch{Key: k, record: record, result: wordResult{Key: k, Step: objectStep, Mode: "offline"}}, nil
+	return WordBatch{Key: k, record: record, result: wordResult{Key: k, Step: objectStep, Mode: attempt.Mode()}}, nil
 }
 
 // PublishedObject 仅供清理暂存和查重时核实同一批结果是否正式发布。未曾批准保存、快照不全或
 // 摘要不符时一律保留现场，不能把同名入口当作发布回执，也不能据此回填正文。
 func (b WordBatch) PublishedObject(d *local.Data, status policy.Status) bool {
-	if _, known := status.ResultStore("offline", b.record); !known || b.result.Step != objectStep || b.Key != b.result.Key {
+	if _, known := status.ResultStore(b.result.Mode, b.record); !known || b.result.Step != objectStep || b.Key != b.result.Key {
 		return false
 	}
 	saved, err := b.Saved(d)
@@ -86,7 +99,7 @@ func (b WordBatch) OpenObject(ctx context.Context, d *local.Data, p *policy.Poli
 	if !p.BoundTo(d) || b.result.Step != objectStep || b.Key != b.result.Key || !fingerprint.MatchString(answer) {
 		return WordBatch{}, policy.ErrDenied
 	}
-	release, err := p.Acquire(ctx, policy.Access{Action: policy.Read, Source: "ime-result", Collection: "offline", Record: b.record, Grant: read})
+	release, err := p.Acquire(ctx, policy.Access{Action: policy.Read, Source: "ime-result", Collection: b.result.Mode, Record: b.record, Grant: read})
 	if err != nil {
 		return WordBatch{}, err
 	}
@@ -94,7 +107,7 @@ func (b WordBatch) OpenObject(ctx context.Context, d *local.Data, p *policy.Poli
 	release()
 	var v wordResult
 	if err != nil || snap.Revision != 1 || hash("word-result\x00", snap.Body) != b.record ||
-		json.Unmarshal(snap.Body, &v, json.RejectUnknownMembers(true)) != nil || v.Mode != "offline" || v.Step != objectStep || v.Key != b.Key || v.Answer != answer || v.Pick != nil ||
+		json.Unmarshal(snap.Body, &v, json.RejectUnknownMembers(true)) != nil || v.Mode != b.result.Mode || v.Step != objectStep || v.Key != b.Key || v.Answer != answer || v.Pick != nil ||
 		len(fields) != len(v.Evidence) || !validWords(fields, v.Items) {
 		return WordBatch{}, local.ErrDamaged
 	}

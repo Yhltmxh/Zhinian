@@ -12,14 +12,14 @@ import (
 )
 
 func (r modelRecord) wordAttempt() distill.WordAttempt {
-	return distill.WordAttempt{Result: r.Result, Job: r.Job.ID}
+	return distill.WordAttempt{Result: r.Result, Job: r.Job.ID, Live: r.Recipient.Mode == "live"}
 }
 
 // 先核对原尝试和选材。结果已保存时只认正式结果，未另批阅读时只返回申请许可所需的编号。
 // 没有正式结果才可使用仍在期限内的暂存，必须重建原清单，不得换成演示样本或当前设置。
 func (a *App) isolatedWords(ctx context.Context, in modelInput, r modelRecord) (distill.WordBatch, error) {
 	empty := distill.WordBatch{}
-	if a.trial == nil || r.Recipient.Mode != "isolated" || r.Job.Cancelled {
+	if !a.protocol() || r.Recipient.Mode != a.mode() || r.Job.Cancelled {
 		return empty, ErrDenied
 	}
 	q := in.request(r.Recipient)
@@ -50,10 +50,10 @@ func (a *App) isolatedWords(ctx context.Context, in modelInput, r modelRecord) (
 			return empty, ErrStorage
 		}
 		if saved {
-			if _, known := in.status.ResultStore("offline", r.WordRecord); !known {
+			if _, known := in.status.ResultStore(r.wordAttempt().Mode(), r.WordRecord); !known {
 				return empty, ErrStorage
 			}
-			read := in.status.ReadGrant("ime-result", "offline", r.WordRecord)
+			read := in.status.ReadGrant("ime-result", r.wordAttempt().Mode(), r.WordRecord)
 			if read == "" {
 				return ref, nil
 			}
@@ -206,7 +206,7 @@ const (
 // 完整回答刚落盘而业务尚未核对时没有结果编号，不替执行者写进度。
 func (a *App) reviewWordStage(r modelRecord, out model.Outcome, s policy.Status, sourceLost bool) (wordStageState, error) {
 	reason := wordDiscardReason(r, out, s, sourceLost)
-	if _, known := s.ResultStore("offline", r.WordRecord); r.WordRecord != "" && known {
+	if _, known := s.ResultStore(r.wordAttempt().Mode(), r.WordRecord); r.WordRecord != "" && known {
 		ref, err := distill.WordObjectRef(r.wordAttempt(), r.WordRecord)
 		if err != nil {
 			return wordStageDone, ErrStorage

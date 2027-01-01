@@ -391,7 +391,7 @@ func (d decisions) signedStore(grant string, c LocalCommand) bool {
 
 // ResultRef 只用于定位原有结果和选材依据。打开时仍须核对原件、用途及读权。
 type ResultRef struct {
-	// Mode 对应本地、样本或离线任务。
+	// Mode 对应本地挑选、固定样本、离线任务或正式建议。
 	Mode string
 	// Record 绑定已保存的原结果。
 	Record string

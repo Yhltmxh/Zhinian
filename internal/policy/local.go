@@ -241,7 +241,7 @@ func (c LocalCommand) valid() bool {
 	// 一批合格结果一次决定，不能借用词表、临时上传或原件的决定。
 	if c.Source == "ime-result" {
 		return (c.Action == Store || c.Action == Read) && c.Intake == "" && c.Grant == "" &&
-			(c.Collection == "local" || c.Collection == "sample" || c.Collection == "offline") && len(c.Records) == 1 && versionPattern.MatchString(c.Records[0])
+			(c.Collection == "local" || c.Collection == "sample" || c.Collection == "offline" || c.Collection == "live") && len(c.Records) == 1 && versionPattern.MatchString(c.Records[0])
 	}
 	// 单个显式属性的词条用途独立撤销，不能借目录读权或同文本的另一项代替。
 	if c.Source == "ime-note" {

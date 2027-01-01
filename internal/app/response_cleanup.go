@@ -109,7 +109,7 @@ func (a *App) checkResponse(ctx context.Context, ref model.ResponseRef) (int64, 
 
 // 查重和清理共用原任务的许可条件。仅撤派发不影响本机续验。
 func keepChatStage(r chatRecord, out model.Outcome, s policy.Status) bool {
-	return !r.Job.Cancelled && out.MayKeep(s, r.Job.Approval) && s.ChatIn(r.Session, "isolated") &&
+	return !r.Job.Cancelled && out.MayKeep(s, r.Job.Approval) && s.ChatIn(r.Session, r.Recipient.Mode) &&
 		s.ChatStore(r.Session) == r.Store && s.ReadGrant("chat", "offline", r.Session) == r.Read
 }
 
@@ -141,7 +141,7 @@ func (a *App) turnAnswerLocked(r chatRecord, active bool) (string, error) {
 	if active {
 		verify = func(job string) bool {
 			prev, err := a.readChatJob(job)
-			if err != nil || prev.Session != r.Session || prev.Seq >= r.Seq || prev.Step != policy.Ask || prev.Recipient.Mode != "isolated" || prev.Job.State != "completed" {
+			if err != nil || prev.Session != r.Session || prev.Seq >= r.Seq || prev.Step != policy.Ask || prev.Recipient.Mode != r.Recipient.Mode || prev.Job.State != "completed" {
 				return false
 			}
 			digest, e := chat.AnswerDigest(a.data, prev.Session, job, prev.Input, prev.Step, nil)
@@ -155,7 +155,7 @@ func (a *App) turnAnswerLocked(r chatRecord, active bool) (string, error) {
 func (a *App) responseAvailable(ref model.ResponseRef, out model.Outcome) bool {
 	if ref.Step == policy.Ask || ref.Step == policy.Understand {
 		r, err := a.readChatJob(ref.Job)
-		if err != nil || r.Step != ref.Step || r.Job.Approval != ref.Approval || r.Result != ref.Result || r.Recipient.Mode != "isolated" {
+		if err != nil || r.Step != ref.Step || r.Job.Approval != ref.Approval || r.Result != ref.Result || r.Recipient.Mode != ref.Mode || !r.Recipient.Stages() {
 			return false
 		}
 		s, err := a.policy.StatusLocked()
@@ -167,7 +167,7 @@ func (a *App) responseAvailable(ref model.ResponseRef, out model.Outcome) bool {
 		return err == nil && (saved || active)
 	}
 	r, err := a.readModel(ref.Job)
-	if err != nil || r.Job.Approval != ref.Approval || r.Result != ref.Result || r.Recipient.Mode != "isolated" {
+	if err != nil || r.Job.Approval != ref.Approval || r.Result != ref.Result || r.Recipient.Mode != ref.Mode || !r.Recipient.Stages() {
 		return false
 	}
 	s, err := a.policy.StatusLocked()
@@ -189,7 +189,7 @@ func (a *App) checkPublication(ref model.ResponseRef, s policy.Status) (int64, e
 	}
 	if ref.Step == policy.Ask || ref.Step == policy.Understand {
 		r, e := a.readChatJob(ref.Job)
-		if e != nil || r.Step != ref.Step || r.Job.Approval != ref.Approval || r.Result != ref.Result || r.Recipient.Mode != "isolated" {
+		if e != nil || r.Step != ref.Step || r.Job.Approval != ref.Approval || r.Result != ref.Result || r.Recipient.Mode != ref.Mode || !r.Recipient.Stages() {
 			return 0, ErrStorage
 		}
 		lost := !keepChatStage(r, out, s)
@@ -209,7 +209,7 @@ func (a *App) checkPublication(ref model.ResponseRef, s policy.Status) (int64, e
 		}
 	} else {
 		r, e := a.readModel(ref.Job)
-		if e != nil || r.Job.Approval != ref.Approval || r.Result != ref.Result || r.Recipient.Mode != "isolated" {
+		if e != nil || r.Job.Approval != ref.Approval || r.Result != ref.Result || r.Recipient.Mode != ref.Mode || !r.Recipient.Stages() {
 			return 0, ErrStorage
 		}
 		stage, e := a.reviewWordStage(r, out, s, false)
