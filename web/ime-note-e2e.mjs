@@ -216,7 +216,10 @@ async function instance(
 
 /** 从合成主库只选样本标题和标签，不提交正文。 */
 export async function begin(page) {
-  await button(page, "从笔记整理").press("Enter");
+  // 读取权限期间按钮已显示但仍禁用。直接按回车会落在原来的焦点上。
+  await page
+    .getByRole("button", { name: "从笔记整理", exact: true, disabled: false })
+    .press("Enter");
   await button(page, "允许读取主库并列出笔记").click();
   await page.getByLabel("选择主库笔记").selectOption({ label: "合成编号.md" });
   await check(page, "标题 重庆银行接口联调").press("Space");
