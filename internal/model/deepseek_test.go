@@ -113,3 +113,61 @@ func TestDeepSeekCredentialReference(t *testing.T) {
 		t.Fatal("换配置后仍能移除旧引用")
 	}
 }
+
+func TestDeepSeekLiveKeySelection(t *testing.T) {
+	d := open(t, t.TempDir())
+	c := command()
+	alt := deepProfile()
+	alt.Name = "deepseek-v4-pro"
+	c.Profiles = Profiles{Global: deepProfile(), Dictionary: &alt}
+	ctx := t.Context()
+	if _, err := Save(ctx, d, c); err != nil {
+		t.Fatal(err)
+	}
+	cmd := KeyChange{Revision: 1, Slot: "global", Action: "memory"}
+	preview, err := SetKey(ctx, d, cmd, local.TrialKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ResolveLive(d, false); err == nil {
+		t.Fatal("正式服务借用预览凭据")
+	}
+	cmd.Live = true
+	if _, err := SetKey(ctx, d, cmd, local.TrialKey()); err == nil {
+		t.Fatal("试用凭据误入正式全局槽")
+	}
+	k, err := SetKey(ctx, d, cmd, local.ServiceTestKey())
+	if err != nil {
+		t.Fatal("正式设置不能使用独立合成值", err)
+	}
+	s, err := LiveKeyStatus(d)
+	if err != nil || s.Global != k || s.Dictionary.State != "missing" {
+		t.Fatal("正式状态混入了试用槽")
+	}
+	r, err := ResolveLive(d, false)
+	if err != nil || r.Mode != "live" || r.KeyVersion != k.Version || !r.Valid() || r.Target != "" || r.Override {
+		t.Fatal("正式接收方无效", err)
+	}
+	r.Target = id("a")
+	if r.Valid() {
+		t.Fatal("正式模式带有替代地址")
+	}
+	if _, err := ResolveLive(d, true); err == nil {
+		t.Fatal("指定词典配置后借用了正式全局槽")
+	}
+	cmd.Slot = "dictionary"
+	if _, err := SetKey(ctx, d, cmd, local.ServiceTestKey()); err != nil {
+		t.Fatal(err)
+	}
+	w, err := ResolveLive(d, true)
+	if err != nil || !w.Override || w.Profile != alt || w.KeyVersion == k.Version {
+		t.Fatal("未独立解析词典配置", err)
+	}
+	old, err := ResolveDeepSeek(d, false, id("b"))
+	if err != nil || old.KeyVersion != preview.Version {
+		t.Fatal("试用配置混入了正式引用")
+	}
+	if ids, e := d.SnapshotIDs("attempts"); e != nil || len(ids) != 0 {
+		t.Fatal("设置过程中发生了请求")
+	}
+}

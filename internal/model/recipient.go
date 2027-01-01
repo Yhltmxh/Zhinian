@@ -18,7 +18,7 @@ type Simulation struct {
 
 // Recipient 绑定服务、模式与可核对的配置，不含密钥或测试地址。
 type Recipient struct {
-	// Mode 缺省仍为旧版固定回答。local 仅供配置和预览，isolated 只核对本机传输。
+	// Mode 缺省仍为旧版固定回答。local 仅供配置和预览，isolated 只核对本机传输，live 限官方服务。
 	Mode string `json:"mode,omitzero"`
 	// KeyVersion 是可失效的随机版本，不能恢复任何密钥片段。
 	KeyVersion string `json:"keyVersion,omitzero"`
@@ -40,7 +40,7 @@ func (r Recipient) Valid() bool {
 	if r.Mode == "" {
 		return r.KeyVersion == "" && r.Target == ""
 	}
-	return r.Profile.DeepSeek() && digestPattern.MatchString(r.KeyVersion) && (r.Mode == "local" && r.Target == "" || r.Mode == "isolated" && digestPattern.MatchString(r.Target))
+	return r.Profile.DeepSeek() && digestPattern.MatchString(r.KeyVersion) && ((r.Mode == "local" || r.Mode == "live") && r.Target == "" || r.Mode == "isolated" && digestPattern.MatchString(r.Target))
 }
 
 var hiddenModelName = regexp.MustCompile(`^hidden-model-[0-9a-f]{20}$`)

@@ -86,7 +86,7 @@ func TestCredentialMaskedWindow(t *testing.T) {
 	input := TrialKey()
 	masked := false
 	ctx, cancel := context.WithCancel(t.Context())
-	got, err := readKeyDialog(ctx, "合成账号", func(edit uintptr) {
+	got, err := readKeyDialog(ctx, "合成账号", false, func(edit uintptr) {
 		masked = dialogMessage(edit, 0x00d2, 0, 0) != 0
 		setTestInput(edit, input.text)
 	})
@@ -96,5 +96,45 @@ func TestCredentialMaskedWindow(t *testing.T) {
 	}
 	if _, err := PromptKey(ctx, "合成账号"); !errors.Is(err, context.Canceled) {
 		t.Fatal("已取消后不应打开录入窗口")
+	}
+}
+
+// 正式窗也只向测试线程自己的控件输入合成值。重开后只能由原槽和原版本取用。
+func TestServiceKeyWindowsDialog(t *testing.T) {
+	input := ServiceTestKey()
+	masked := false
+	read := func(value string, service bool) (KeyInput, error) {
+		return readKeyDialog(t.Context(), "合成窗口", service, func(edit uintptr) {
+			masked = dialogMessage(edit, 0x00d2, 0, 0) != 0
+			setTestInput(edit, value)
+		})
+	}
+	key, err := read(input.text, true)
+	if err != nil || !masked || key != input {
+		t.Fatal("正式窗未遮蔽或没有接收合成测试值", err)
+	}
+	if _, err := read(TrialKey().text, true); err == nil {
+		t.Fatal("试用值进入正式窗")
+	}
+	if _, err := read(input.text, false); err == nil {
+		t.Fatal("试用窗口接受正式输入")
+	}
+	root := t.TempDir()
+	d := keyData(t, root)
+	binding := digest([]byte("测试用户"))
+	k, err := d.ChangeKey("api-global", binding, "", "protect", key)
+	if err != nil || k.State != "protected" {
+		t.Fatal("未保护窗口输入", err)
+	}
+	closeKeyData(t, d)
+	noKeyBytes(t, root, key.text)
+	d = keyData(t, root)
+	defer closeKeyData(t, d)
+	ok := false
+	if err := d.WithKey("api-global", binding, k.Version, func(v string) { ok = v == key.text }); err != nil || !ok {
+		t.Fatal("重启未按原引用取用合成值")
+	}
+	if _, err := d.ChangeKey("api-global", binding, k.Version, "remove", KeyInput{}); err != nil {
+		t.Fatal(err)
 	}
 }

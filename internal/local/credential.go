@@ -8,12 +8,13 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"testing"
 )
 
 // ErrProtection 表示本机无法按当前用户安全保存，不允许自行改成仅本次使用。
 var ErrProtection = errors.New("本机保护未完成，请选择仅本次使用或暂停")
 
-// KeyInput 只在录入和移交时持有合成值，不可序列化。零值不表示同意移除。
+// KeyInput 只在本机录入和移交时持有认证值，不向页面提供可序列化的字段。零值不表示同意移除。
 type KeyInput struct{ text string }
 
 // String 不向诊断提供凭据片段。
@@ -25,8 +26,30 @@ func (k KeyInput) GoString() string { return k.String() }
 // TrialKey 只为本机隔离测试生成一次性合成值，不接收外部密钥。
 func TrialKey() KeyInput { return KeyInput{text: "ZHINIAN-OFFLINE-" + rand.Text()} }
 
-// 首轮仅允许专用合成标记，避免把误粘的真实凭据送入任何测试接收端。
+// 预览与本机接收端只接受独立合成标记，误粘的真实凭据不能进入试用槽。
 var trialPattern = regexp.MustCompile(`^ZHINIAN-OFFLINE-[A-Za-z0-9_-]{4,96}$`)
+
+// ServiceTestKey 仅为测试二进制生成独立的合成值。正式程序无法生成或使用这个前缀。
+func ServiceTestKey() KeyInput {
+	if !testing.Testing() {
+		return KeyInput{}
+	}
+	return KeyInput{text: "ZHINIAN-CHECK-" + rand.Text()}
+}
+
+// 只做本地输入和认证头边界检查。格式通过不代表平台已接受该账号。
+var bearerPattern = regexp.MustCompile(`^[A-Za-z0-9._~+/-]+={0,2}$`)
+
+func validKey(value string, service bool) bool {
+	if !service {
+		return trialPattern.MatchString(value)
+	}
+	if len(value) < 8 || len(value) > 120 || !bearerPattern.MatchString(value) || strings.HasPrefix(strings.ToUpper(value), "ZHINIAN-OFFLINE-") {
+		return false
+	}
+	// 正式与测试二进制的认证值不互通，不能把本机测试值交给官方出口或反向借用。
+	return strings.HasPrefix(strings.ToUpper(value), "ZHINIAN-CHECK-") == testing.Testing()
+}
 
 // KeyState 只反馈版本和本机状态，不向工作台返回任何密钥片段。
 type KeyState struct {
@@ -51,7 +74,7 @@ type savedKey struct {
 }
 
 func (d *Data) keyRecord(slot, binding string) (savedKey, uint64, error) {
-	if (slot != "global" && slot != "dictionary") || !validFingerprint(binding) {
+	if (slot != "global" && slot != "dictionary" && slot != "api-global" && slot != "api-dictionary") || !validFingerprint(binding) {
 		return savedKey{}, 0, errUnsafe
 	}
 	snap, err := d.ReadSnapshot("secrets", slot)
@@ -109,7 +132,7 @@ func (d *Data) changeKey(slot, binding, expected, action string, input KeyInput,
 		if input.text != "" || expected == "" {
 			return KeyState{}, errUnsafe
 		}
-	} else if (action != "memory" && action != "protect") || !trialPattern.MatchString(input.text) {
+	} else if (action != "memory" && action != "protect") || !validKey(input.text, strings.HasPrefix(slot, "api-")) {
 		return KeyState{}, errUnsafe
 	}
 	version := digest([]byte(rand.Text()))
@@ -178,7 +201,7 @@ func (d *Data) WithKey(slot, binding, version string, use func(string)) error {
 	} else if m := d.keys[slot]; m != nil && m.version == version {
 		value = m.value.text
 	}
-	if !trialPattern.MatchString(value) {
+	if !validKey(value, strings.HasPrefix(slot, "api-")) {
 		return errUnsafe
 	}
 	use(value)

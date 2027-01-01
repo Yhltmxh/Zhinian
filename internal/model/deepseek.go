@@ -19,7 +19,7 @@ func (p Profile) DeepSeek() bool {
 // 录入窗口之外只接收别名。显式拦截常见误粘，字符规则不能代替用户保密。
 func secretAlias(name string) bool {
 	s := strings.ToLower(name)
-	return strings.HasPrefix(s, "sk-") || strings.HasPrefix(s, "zhinian-offline-") || strings.HasPrefix(s, "bearer ")
+	return strings.HasPrefix(s, "sk-") || strings.HasPrefix(s, "zhinian-offline-") || strings.HasPrefix(s, "zhinian-check-") || strings.HasPrefix(s, "bearer ")
 }
 
 // 旧版仅用于预览的 .invalid 示例继续可保存，和 DeepSeek 配置整组互斥。
@@ -41,6 +41,8 @@ func (p Profile) accountID() string {
 
 // KeyChange 指定一个已核对的凭据槽。不从页面接收密钥。
 type KeyChange struct {
+	// Live 必须与当前实例一致。旧页面只能操作预览或本机试用的槽。
+	Live bool `json:"live,omitzero"`
 	// Revision 为用户开始操作时的设置修订。
 	Revision uint64 `json:"revision"`
 	// Slot 为 global 或 dictionary。词典专用凭据与全局独立。
@@ -75,6 +77,18 @@ func (s Settings) slot(name string) Profile {
 
 // KeyStatus 在同一提交锁内查询设置与两个槽，不读取明文，不验证平台账号。
 func KeyStatus(d *local.Data) (Keys, error) {
+	return keyStatus(d, false)
+}
+
+// 正式与合成凭据使用不同的快照和 DPAPI 内部绑定，换模式不复用原槽。
+func keySlot(slot string, live bool) string {
+	if live {
+		return "api-" + slot
+	}
+	return slot
+}
+
+func keyStatus(d *local.Data, live bool) (Keys, error) {
 	lock := d.CommitLock()
 	lock.Lock()
 	defer lock.Unlock()
@@ -82,11 +96,11 @@ func KeyStatus(d *local.Data) (Keys, error) {
 	if err != nil {
 		return Keys{}, err
 	}
-	g, err := d.KeyStatus("global", s.slot("global").accountID())
+	g, err := d.KeyStatus(keySlot("global", live), s.slot("global").accountID())
 	if err != nil {
 		return Keys{}, ErrStorage
 	}
-	w, err := d.KeyStatus("dictionary", s.slot("dictionary").accountID())
+	w, err := d.KeyStatus(keySlot("dictionary", live), s.slot("dictionary").accountID())
 	if err != nil {
 		return Keys{}, ErrStorage
 	}
@@ -112,7 +126,7 @@ func SetKey(ctx context.Context, d *local.Data, c KeyChange, input local.KeyInpu
 	if err := ctx.Err(); err != nil {
 		return local.KeyState{}, err
 	}
-	k, err := d.ChangeKey(c.Slot, p.accountID(), c.Expected, c.Action, input)
+	k, err := d.ChangeKey(keySlot(c.Slot, c.Live), p.accountID(), c.Expected, c.Action, input)
 	switch {
 	case err == nil:
 		return k, nil
@@ -132,11 +146,11 @@ func ResolveDeepSeek(d *local.Data, dictionary bool, target string) (Recipient, 
 	lock := d.CommitLock()
 	lock.Lock()
 	defer lock.Unlock()
-	return resolveDeepSeek(d, dictionary, target)
+	return resolveDeepSeek(d, dictionary, target, false)
 }
 
 // 预览和传输接管前都从原数据根核对，不能用调用者给出的 profile 代替现行设置。
-func resolveDeepSeek(d *local.Data, dictionary bool, target string) (Recipient, error) {
+func resolveDeepSeek(d *local.Data, dictionary bool, target string, live bool) (Recipient, error) {
 	s, err := Load(d)
 	if err != nil {
 		return Recipient{}, err
@@ -146,7 +160,12 @@ func resolveDeepSeek(d *local.Data, dictionary bool, target string) (Recipient, 
 	}
 	r := Recipient{Revision: s.Revision, Mode: "local", Override: dictionary && s.Profiles.Dictionary != nil}
 	r.Profile = s.slot(r.slot())
-	if target != "" {
+	if live {
+		if target != "" {
+			return Recipient{}, ErrInvalid
+		}
+		r.Mode = "live"
+	} else if target != "" {
 		if !digestPattern.MatchString(target) {
 			return Recipient{}, ErrInvalid
 		}
@@ -165,7 +184,18 @@ func resolveDeepSeek(d *local.Data, dictionary bool, target string) (Recipient, 
 
 func (r Recipient) slot() string {
 	if r.Override {
-		return "dictionary"
+		return keySlot("dictionary", r.Mode == "live")
 	}
-	return "global"
+	return keySlot("global", r.Mode == "live")
 }
+
+// ResolveLive 只按正式槽取得 DeepSeek 配置，不建立连接。
+func ResolveLive(d *local.Data, dictionary bool) (Recipient, error) {
+	lock := d.CommitLock()
+	lock.Lock()
+	defer lock.Unlock()
+	return resolveDeepSeek(d, dictionary, "", true)
+}
+
+// LiveKeyStatus 只读取正式槽的状态和随机版本，不解密。
+func LiveKeyStatus(d *local.Data) (Keys, error) { return keyStatus(d, true) }

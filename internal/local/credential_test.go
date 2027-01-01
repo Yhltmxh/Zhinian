@@ -107,3 +107,55 @@ func TestCredentialRemovalInvalidatesBothSlots(t *testing.T) {
 	closeKeyData(t, d)
 	noKeyBytes(t, root, "ZHINIAN-OFFLINE-")
 }
+
+// 用与任何平台账号无关的标记走正式槽。两类槽共用别名也不能替换、接管或移除对方。
+func TestServiceKeyNamespaces(t *testing.T) {
+	root := t.TempDir()
+	d := keyData(t, root)
+	binding := digest([]byte("同名合成账号"))
+	trial := TrialKey()
+	service := KeyInput{text: "ZHINIAN-CHECK-test-only-3C"}
+	for _, slot := range []string{"global", "dictionary"} {
+		offline, err := d.ChangeKey(slot, binding, "", "memory", trial)
+		if err != nil {
+			t.Fatal(err)
+		}
+		api := "api-" + slot
+		for _, bad := range []KeyInput{trial, {}, {text: service.text + "\n"}, {text: "Bearer " + service.text}, {text: strings.Repeat("x", 121)}} {
+			if _, err := d.ChangeKey(api, binding, "", "memory", bad); err == nil {
+				t.Fatal("不允许合成预览值或不安全的头字段进入正式槽")
+			}
+		}
+		k, err := d.ChangeKey(api, binding, "", "memory", service)
+		if err != nil || k.State != "memory" {
+			t.Fatal("独立槽无法接收合成的正式窗口输入", err)
+		}
+		used := 0
+		if d.WithKey(api, binding, k.Version, func(value string) {
+			if value == service.text {
+				used++
+			}
+		}) != nil || used != 1 {
+			t.Fatal("按正式槽与版本取用失败")
+		}
+		if d.WithKey(slot, binding, k.Version, func(string) { used++ }) == nil || d.WithKey(api, binding, offline.Version, func(string) { used++ }) == nil || used != 1 {
+			t.Fatal("版本跨槽生效")
+		}
+		if _, e := d.ChangeKey(slot, binding, offline.Version, "memory", service); e == nil {
+			t.Fatal("本机接收端允许借用正式输入")
+		}
+		if _, e := d.ChangeKey(slot, binding, offline.Version, "remove", KeyInput{}); e != nil {
+			t.Fatal(e)
+		}
+		if status, e := d.KeyStatus(api, binding); e != nil || status != k {
+			t.Fatal("移除试用值改变了正式槽")
+		}
+	}
+	closeKeyData(t, d)
+	noKeyBytes(t, root, service.text)
+	d = keyData(t, root)
+	defer closeKeyData(t, d)
+	if k, err := d.KeyStatus("api-global", binding); err != nil || k.State != "missing" {
+		t.Fatal("重启后仍在使用临时密钥")
+	}
+}

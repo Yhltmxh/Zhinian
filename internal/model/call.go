@@ -320,7 +320,7 @@ func (q Request) handoff(ctx context.Context, d *local.Data, p *policy.Policy, p
 			return nil, ErrConflict
 		}
 		// 登记后仍可换钥或改设置。与撤销共用锁，重读版本并只在最后一次核对通过时移交认证头。
-		current, err := resolveDeepSeek(d, c.Step != policy.Ask, r.Target)
+		current, err := resolveDeepSeek(d, c.Step != policy.Ask, r.Target, r.Mode == "live")
 		if err != nil || current != r {
 			return nil, ErrConflict
 		}
