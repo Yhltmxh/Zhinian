@@ -829,12 +829,53 @@ async function wordsFlow(c, name) {
     assert.ok(!posts.includes("/api/ime/save-result"));
   } else {
     step("先保存，再另准阅读");
-    await save.press("Enter");
-    await button(list, "允许读取本批结果").waitFor();
+    // 权限刷新可能先于本次核对完成。只在原决定已签收且页面明确撤下建议时查回一次。
+    async function confirmResult(action, decide, ready) {
+      const path = "/api/ime/" + action;
+      assert.ok(!posts.includes(path));
+      const [receipt] = await Promise.all([
+        page.waitForResponse(
+          (r) =>
+            new URL(r.url()).pathname === path &&
+            r.request().method() === "POST",
+        ),
+        decide(),
+      ]);
+      assert.equal(receipt.status(), 200);
+      const grant = await receipt.json();
+      assert.ok(
+        grant.revoked === false &&
+          Number.isSafeInteger(grant.revision) &&
+          grant.revision > 0 &&
+          grant.revision === grant.current,
+      );
+      const changed = list.getByRole("alert").filter({
+        hasText: /本批许可或审阅状态已变化.*未自动重发/u,
+      });
+      await ready.or(changed).waitFor();
+      if (await changed.isVisible()) {
+        await list.getByText(/旧建议已隐藏/u).waitFor();
+        await hidden();
+        await count(1);
+        await button(list, "重新核对").click();
+      }
+      await ready.waitFor();
+      assert.equal(await list.getByRole("alert").count(), 0);
+      assert.equal(posts.filter((p) => p === path).length, 1);
+    }
+    const read = button(list, "允许读取本批结果");
+    await confirmResult("save-result", () => save.press("Enter"), read);
     await hidden();
     assert.equal(await decline.count(), 0);
     assert.ok(!(await list.innerText()).includes("原回答只暂存至"));
-    await button(list, "允许读取本批结果").click();
+    assert.ok(!posts.includes("/api/ime/read-result"));
+    if (name === "unversioned") {
+      await confirmResult(
+        "read-result",
+        () => read.click(),
+        list.getByRole("article").nth(1),
+      );
+    } else await read.click();
     assert.equal(posts.filter((p) => p === "/api/ime/save-result").length, 1);
     if (name === "visibility") {
       step("另页撤销本批阅读后同时隐藏条数和内容");
