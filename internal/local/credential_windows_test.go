@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"golang.org/x/sys/windows"
+	"strings"
 	"testing"
 	"unsafe"
 )
@@ -112,6 +113,13 @@ func TestServiceKeyWindowsDialog(t *testing.T) {
 	key, err := read(input.text, true)
 	if err != nil || !masked || key != input {
 		t.Fatal("正式窗未遮蔽或没有接收合成测试值", err)
+	}
+	limit := input.text + strings.Repeat("v", 120-len(input.text))
+	if _, err := read(limit, true); err != nil {
+		t.Fatal("窗口拒绝合成上限输入")
+	}
+	if _, err := read(limit+"X", true); err == nil {
+		t.Fatal("窗口把过长输入截短后接受")
 	}
 	if _, err := read(TrialKey().text, true); err == nil {
 		t.Fatal("试用值进入正式窗")

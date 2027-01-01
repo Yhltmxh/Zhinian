@@ -114,14 +114,14 @@ func TestServiceKeyNamespaces(t *testing.T) {
 	d := keyData(t, root)
 	binding := digest([]byte("同名合成账号"))
 	trial := TrialKey()
-	service := KeyInput{text: "ZHINIAN-CHECK-test-only-3C"}
+	service := ServiceTestKey()
 	for _, slot := range []string{"global", "dictionary"} {
 		offline, err := d.ChangeKey(slot, binding, "", "memory", trial)
 		if err != nil {
 			t.Fatal(err)
 		}
 		api := "api-" + slot
-		for _, bad := range []KeyInput{trial, {}, {text: service.text + "\n"}, {text: "Bearer " + service.text}, {text: strings.Repeat("x", 121)}} {
+		for _, bad := range []KeyInput{trial, {}, {text: service.text + "\n"}, {text: "Bearer " + service.text}, {text: service.text + strings.Repeat("x", 121-len(service.text))}} {
 			if _, err := d.ChangeKey(api, binding, "", "memory", bad); err == nil {
 				t.Fatal("不允许合成预览值或不安全的头字段进入正式槽")
 			}
@@ -157,5 +157,24 @@ func TestServiceKeyNamespaces(t *testing.T) {
 	defer closeKeyData(t, d)
 	if k, err := d.KeyStatus("api-global", binding); err != nil || k.State != "missing" {
 		t.Fatal("重启后仍在使用临时密钥")
+	}
+}
+
+func TestServiceTokenBoundary(t *testing.T) {
+	prefix := "ZHINIAN-OFFLINE-3C."
+	full := prefix + strings.Repeat("v", 120-len(prefix))
+	if !validKey(full, true) || validKey(full+"z", true) || validKey(full, false) {
+		t.Fatal("120 位测试输入应只通过正式测试槽，超限一位应拒绝")
+	}
+	// 用无效的合成样本覆盖普通程序的格式规则，不在测试中建立正式认证值。
+	for _, value := range []string{"ordinary-example.only", strings.Repeat("v", 120)} {
+		if !serviceFormat(value, false) || validKey(value, true) {
+			t.Fatal("正式程序与试验程序的输入边界不分")
+		}
+	}
+	for _, value := range []string{"", "Bearer sample", "ZHINIAN-OFFLINE-TRIAL", full, "test-only\r", strings.Repeat("v", 121)} {
+		if serviceFormat(value, false) {
+			t.Fatal("正式程序允许了试用值或不安全输入")
+		}
 	}
 }

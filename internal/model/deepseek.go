@@ -19,7 +19,7 @@ func (p Profile) DeepSeek() bool {
 // 录入窗口之外只接收别名。显式拦截常见误粘，字符规则不能代替用户保密。
 func secretAlias(name string) bool {
 	s := strings.ToLower(name)
-	return strings.HasPrefix(s, "sk-") || strings.HasPrefix(s, "zhinian-offline-") || strings.HasPrefix(s, "zhinian-check-") || strings.HasPrefix(s, "bearer ")
+	return strings.HasPrefix(s, "sk-") || strings.HasPrefix(s, "zhinian-offline-") || strings.HasPrefix(s, "bearer ")
 }
 
 // 旧版仅用于预览的 .invalid 示例继续可保存，和 DeepSeek 配置整组互斥。
@@ -159,7 +159,6 @@ func resolveDeepSeek(d *local.Data, dictionary bool, target string, live bool) (
 		return Recipient{}, ErrInvalid
 	}
 	r := Recipient{Revision: s.Revision, Mode: "local", Override: dictionary && s.Profiles.Dictionary != nil}
-	r.Profile = s.slot(r.slot())
 	if live {
 		if target != "" {
 			return Recipient{}, ErrInvalid
@@ -171,7 +170,8 @@ func resolveDeepSeek(d *local.Data, dictionary bool, target string, live bool) (
 		}
 		r.Mode, r.Target = "isolated", target
 	}
-	k, err := d.KeyStatus(r.slot(), r.Profile.accountID())
+	r.Profile = s.slot(r.profileSlot())
+	k, err := d.KeyStatus(r.keySlot(), r.Profile.accountID())
 	if err != nil {
 		return Recipient{}, ErrStorage
 	}
@@ -182,14 +182,18 @@ func resolveDeepSeek(d *local.Data, dictionary bool, target string, live bool) (
 	return r, nil
 }
 
-func (r Recipient) slot() string {
+func (r Recipient) profileSlot() string {
 	if r.Override {
-		return keySlot("dictionary", r.Mode == "live")
+		return "dictionary"
 	}
-	return keySlot("global", r.Mode == "live")
+	return "global"
 }
 
+// 选项槽由用途决定，同名凭据还必须区分正式与试用实例。
+func (r Recipient) keySlot() string { return keySlot(r.profileSlot(), r.Mode == "live") }
+
 // ResolveLive 只按正式槽取得 DeepSeek 配置，不建立连接。
+// dictionary 为真且已指定词典配置时，必须使用整组专用选项和凭据，缺项不回退全局。
 func ResolveLive(d *local.Data, dictionary bool) (Recipient, error) {
 	lock := d.CommitLock()
 	lock.Lock()

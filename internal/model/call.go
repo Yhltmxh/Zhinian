@@ -324,7 +324,7 @@ func (q Request) handoff(ctx context.Context, d *local.Data, p *policy.Policy, p
 		if err != nil || current != r {
 			return nil, ErrConflict
 		}
-		if err = d.WithKey(r.slot(), r.Profile.accountID(), r.KeyVersion, func(key string) { msg.credential = key }); err != nil {
+		if err = d.WithKey(r.keySlot(), r.Profile.accountID(), r.KeyVersion, func(key string) { msg.credential = key }); err != nil {
 			return nil, ErrConflict
 		}
 		if ctx.Err() != nil || !g.Current() {
