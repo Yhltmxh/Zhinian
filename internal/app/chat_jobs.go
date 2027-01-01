@@ -43,14 +43,14 @@ type ChatPreview struct {
 	Recipient model.Recipient `json:"recipient"`
 	// Messages 为用户可以展开核对的全部消息。
 	Messages []policy.Message `json:"messages"`
-	// Retry 非空时须提示并确认已有失败的重复请求风险。
+	// Retry 非空时须提示并确认已有失败或无法取回原结果的重复请求风险。
 	Retry string `json:"retry,omitzero"`
-	// Pending 表示未决尝试，不可提交。
+	// Pending 表示原尝试的送达或保存尚待核对，不可提交。
 	Pending bool `json:"pending"`
 	query   ChatQuery
 }
 
-// ChatSubmission 只批准一次核对过的模拟发送。签收后重交只取原任务。
+// ChatSubmission 只批准一次核对过的离线发送。签收后重交只取原任务。
 type ChatSubmission struct {
 	// Decision 约束原键、主体和批准修订。
 	Decision
@@ -60,10 +60,12 @@ type ChatSubmission struct {
 	Scope string `json:"scope"`
 	// Ticket 不得跨进程或超时使用。
 	Ticket policy.PreviewSeal `json:"ticket"`
-	// Retry 仅在另行确认风险后返回本次预览所列失败证据。
+	// Retry 仅在另行确认风险后返回本次预览所列依据。
 	Retry string `json:"retry,omitzero"`
 	// Dispatch 必须由明确的用户操作置为真。
 	Dispatch bool `json:"dispatch"`
+	// Stage 独立同意在原预览期限内为该轮在本机暂存回答，固定演示不使用。
+	Stage bool `json:"stage,omitzero"`
 }
 
 // 只保存任务与冻结引用。原问题和回答由 chat 持有，送达和用量只查 model。
@@ -102,7 +104,7 @@ type chatRecord struct {
 
 func (r chatRecord) valid() bool {
 	j := r.Job
-	if _, err := (model.Profiles{Global: r.Recipient.Profile}).ForDictionary(); err != nil {
+	if !r.Recipient.Valid() || r.Recipient.Mode == "local" {
 		return false
 	}
 	if r.Schema != 1 || r.Recipient.Revision == 0 || !digestID.MatchString(r.Evidence) || j.Created.IsZero() || j.Revision == 0 || j.Model == "" || j.Model != r.Recipient.Profile.Name || j.Cancelled != (r.Cancel != nil) || r.Seq == 0 || (r.Step != policy.Ask && r.Step != policy.Understand) || r.Step == policy.Ask && r.Recipient.Override {
@@ -225,14 +227,18 @@ func (a *App) chatRequest(ctx context.Context, q ChatQuery, s ChatSession, prior
 	var err error
 	available := r.Profile.ContextTokens - r.Profile.OutputTokens
 	if q.Step == policy.Understand {
-		x, err = chat.Understand(base, q.Input, available)
+		if r.Mode != "" {
+			x, err = chat.UnderstandObject(base, q.Input, available)
+		} else {
+			x, err = chat.Understand(base, q.Input, available)
+		}
 	} else {
 		x, err = chat.Compose(ctx, a.data, a.policy, base, q.Input, complete, available)
 	}
 	if err != nil {
 		return model.Request{}, chatError(err)
 	}
-	return model.Request{Recipient: r, Dialogue: &x}, nil
+	return model.Request{Recipient: r, Dialogue: &x, Available: a.responseAvailable}, nil
 }
 
 // PreviewChat 只在本机核对问题与可用的完整问答，未提交内容不进入历史。
@@ -255,7 +261,7 @@ func (a *App) BeginChatBody(ctx context.Context, session, intake, seal string) e
 	if err != nil {
 		return permissionError(err)
 	}
-	current := chatSession(s, session)
+	current := a.chatSession(s, session)
 	if current.Store == "" || current.Read == "" {
 		return ErrDenied
 	}
@@ -312,23 +318,19 @@ func (a *App) previewChat(ctx context.Context, q ChatQuery, ticket *policy.Previ
 		err = e
 		return
 	}
-	resolve := a.simulation.ResolveChat
-	if q.Step == policy.Understand {
-		resolve = a.simulation.Resolve
-	}
-	r, e := resolve(a.data)
+	r, e := a.resolveModel(q.Step == policy.Understand, false)
 	if e != nil {
 		err = modelError(e)
 		return
 	}
 	q.History = slices.Clone(q.History)
-	req, err = a.chatRequest(ctx, q, chatSession(s, q.Session), jobs, r)
+	req, err = a.chatRequest(ctx, q, a.chatSession(s, q.Session), jobs, r)
 	if err != nil {
 		return
 	}
-	plan, e = req.Dialogue.Bind(r.Fingerprint())
+	plan, e = req.Plan()
 	if e != nil {
-		err = permissionError(e)
+		err = chatError(e)
 		return
 	}
 	seal, e := a.policy.PreviewChat(ctx, s.Head, plan, ticket)
@@ -362,6 +364,9 @@ func (a *App) SubmitChat(ctx context.Context, c ChatSubmission) (ModelJob, error
 	if err := a.canChat(); err != nil {
 		return ModelJob{}, err
 	}
+	if a.mode() == "local" || (a.trial != nil) != c.Stage {
+		return ModelJob{}, ErrDenied
+	}
 	id := policy.OfflineJob(c.ExpectedIdentity, c.RequestKey)
 	if id == "" || !c.Dispatch || !digestID.MatchString(c.Scope) {
 		return ModelJob{}, ErrInvalid
@@ -372,10 +377,10 @@ func (a *App) SubmitChat(ctx context.Context, c ChatSubmission) (ModelJob, error
 			return ModelJob{}, ErrConflict
 		}
 		s, e := a.policy.Status()
-		if e != nil || s.ReadGrant("chat", "offline", r.Session) == "" {
+		if e != nil || r.Recipient.Mode != a.mode() || a.chatSession(s, r.Session).Read == "" {
 			return ModelJob{}, ErrDenied
 		}
-		return r.Job, nil
+		return r.Job.forView(), nil
 	} else if !errors.Is(err, ErrNotFound) {
 		return ModelJob{}, err
 	}
@@ -392,7 +397,13 @@ func (a *App) SubmitChat(ctx context.Context, c ChatSubmission) (ModelJob, error
 	}
 	cause := c.command(policy.Offline)
 	cause.Retry = c.Retry
-	grant, fresh, err := a.policy.ApproveOffline(ctx, cause, plan, v.Scope, c.Ticket)
+	var grant policy.Receipt
+	var fresh bool
+	if a.trial != nil {
+		grant, fresh, err = a.policy.ApproveIsolated(ctx, cause, plan, v.Scope, c.Ticket, c.Stage)
+	} else {
+		grant, fresh, err = a.policy.ApproveOffline(ctx, cause, plan, v.Scope, c.Ticket)
+	}
 	if err != nil {
 		return ModelJob{}, permissionError(err)
 	}
@@ -407,14 +418,14 @@ func (a *App) SubmitChat(ctx context.Context, c ChatSubmission) (ModelJob, error
 	rec := chatRecord{
 		Job:     ModelJob{ID: id, Approval: grant.ID, Model: v.Recipient.Profile.Name, Created: time.Now().UTC()},
 		Session: c.Session, Read: req.Dialogue.Read, Store: req.Dialogue.Store, Recipient: v.Recipient, Step: plan.Step(), Seq: c.Revision + 1,
-		Schema: 1, Intake: c.Intake, Evidence: plan.Evidence()[0], Command: cmd, Input: chatDigest(c.Input), Scope: v.Scope, Result: result}
+		Schema: 1, Intake: c.Intake, Evidence: plan.Evidence()[0], Command: cmd, Input: c.Input.Digest(), Scope: v.Scope, Result: result}
 	saved, err := a.saveChatJob(rec, "queued")
 	if err != nil {
 		return ModelJob{}, err
 	}
 	a.policy.EndSelection(c.Intake)
 	a.notifyWorker()
-	return saved.Job, nil
+	return saved.Job.forView(), nil
 }
 
 // 任务已领取而尝试记录缺失时无法证明未发。换会话仍要核对，其他问题可继续。

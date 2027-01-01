@@ -26,6 +26,8 @@ type PreviewSeal struct {
 
 // 片段摘要依序存于 LocalCommand.Records，其余依据在同一次决定中固定。
 type simulationScope struct {
+	// Stage 只表示本次另有恢复许可。无此字段的旧离线记录不能用于新协议。
+	Stage bool `json:"stage,omitzero"`
 	// Template 绑定用途、步骤、模板版本和静态字节。
 	Template string `json:"template"`
 	// Recipient 覆盖接收方、设置修订、全部选项和指定来源。
@@ -50,7 +52,7 @@ func (c LocalCommand) validSimulation() bool {
 	s := c.Simulation
 	words := c.Source == "ime-model" && c.Collection == "dictionary"
 	dialogue := c.Source == "chat-model" && (c.Collection == Ask || c.Collection == Understand) && c.Action == Offline && len(c.Records) == 1
-	if c.Action != Simulate && c.Action != Offline || s == nil || (!words && !dialogue) ||
+	if c.Action != Simulate && c.Action != Offline || s == nil || s.Stage && c.Action != Offline || (!words && !dialogue) ||
 		c.Grant != "" || c.Backup != nil || c.Export != nil || c.Assignment != nil || c.Rule != nil ||
 		len(c.Records) == 0 || len(c.Records) > 65 || s.Expires <= 0 || !versionPattern.MatchString(s.Template) ||
 		!versionPattern.MatchString(s.Recipient) || !versionPattern.MatchString(s.Ticket) {
@@ -152,7 +154,7 @@ func (p *Policy) WordReceipt(ctx context.Context, c LocalCommand, n NoteProof, s
 // ApproveWords 只按原预览和重新取得的依据保存模拟决定。先核对同键回执，
 // 新决定必须复核原签名、许可、原件和期限。重启只能查回已落盘的原决定。
 func (p *Policy) ApproveWords(ctx context.Context, c LocalCommand, plan ModelPlan, scope string, ticket PreviewSeal) (Receipt, bool, error) {
-	if c.Action != Simulate || plan.dialogue != nil {
+	if plan.mode != "" || c.Action != Simulate || plan.dialogue != nil {
 		return Receipt{}, false, ErrDenied
 	}
 	return p.approvePlan(ctx, c, plan, scope, ticket)
@@ -167,7 +169,7 @@ func (p *Policy) approvePlan(ctx context.Context, c LocalCommand, plan ModelPlan
 		c.Source, c.Collection = "chat-model", plan.step
 	}
 	c.Records = plan.records()
-	c.Simulation = &simulationScope{Template: plan.template, Recipient: plan.recipient, Expires: ticket.Expires, Ticket: sum([]byte(ticket.Seal))}
+	c.Simulation = &simulationScope{Stage: plan.mode == "isolated", Template: plan.template, Recipient: plan.recipient, Expires: ticket.Expires, Ticket: sum([]byte(ticket.Seal))}
 	return p.decide(ctx, c, &simulationDecision{scope: scope, plan: plan, ticket: ticket})
 }
 

@@ -184,7 +184,7 @@ func (a *App) reviewIME(ctx context.Context, c IMEReview, scope *reviewScope) (I
 		return IMEReviewed{}, err
 	}
 	defer picked.source.Close()
-	if c.ID != picked.batch.Key || c.Item > len(picked.batch.Items) {
+	if c.ID != picked.batch.Key {
 		return IMEReviewed{}, ErrConflict
 	}
 	a.mu.Lock()
@@ -204,13 +204,18 @@ func (a *App) reviewIME(ctx context.Context, c IMEReview, scope *reviewScope) (I
 	if b.status.Head != picked.status.Head {
 		return IMEReviewed{}, ErrConflict
 	}
-	v := IMECandidates{IMEInput: c.IMEInput, ID: c.ID, Items: make([]IMECandidate, len(picked.batch.Items))}
+	v := IMECandidates{IMEInput: c.IMEInput, ID: c.ID}
 	if err = a.resultFor(ctx, &v, picked.batch, b.status); err != nil {
 		return IMEReviewed{}, err
 	}
 	if v.Read != c.Read {
 		return IMEReviewed{}, ErrDenied
 	}
+	// 序号是否存在也属于结果内容，只有本批读权有效时才能区分。
+	if c.Item > len(picked.batch.Items) {
+		return IMEReviewed{}, ErrConflict
+	}
+	v.Items = make([]IMECandidate, len(picked.batch.Items))
 	events, err := a.reviewLog()
 	if err != nil {
 		return IMEReviewed{}, err

@@ -2,6 +2,7 @@
 import { count, grantID, invalid, nonempty, record } from "../api.ts";
 import { digest, type Grant, type Head } from "../permissions.ts";
 import { sameHead } from "../ime/versions.ts";
+import { currentKey, type Access, type Mode } from "./credentials.ts";
 import type { Available } from "../ime/notes.ts";
 
 /** 仅支持一个完整的非流式 HTTPS 接收方。 */
@@ -24,7 +25,7 @@ export interface Profiles {
 /** 未设置时修订为零，随后只使用最新设置。 */
 export interface Settings {
   /** 独立于策略修订。 */ revision: number;
-  /** 从未配置时为空。 */ profiles: Profiles | null;
+  /** 首次设置前为空。旧设置不适用时仅保留修订供重配。 */ profiles: Profiles | null;
 }
 
 function alias(v: unknown): v is string {
@@ -61,8 +62,19 @@ function endpoint(v: unknown): v is string {
   );
 }
 
-/** 表单和返回值共用同一组字段限制，未知字段整组拒绝。 */
-export function profile(v: unknown): v is Profile {
+/** 普通和隔离实例只采用这个服务及固定端点。 */
+export const deepSeek: Profile = {
+  provider: "DeepSeek",
+  account: "",
+  endpoint: "https://api.deepseek.com/chat/completions",
+  protocol: "chat-completions",
+  name: "deepseek-flash",
+  contextTokens: 65536,
+  outputTokens: 2048,
+};
+
+// 旧离线配置允许任意合法的服务商名称。名称本身不能改变旧会话的模式。
+function storedProfile(v: unknown): v is Profile {
   return (
     record(v) &&
     Object.keys(v).length === 7 &&
@@ -80,8 +92,32 @@ export function profile(v: unknown): v is Profile {
   );
 }
 
+const sensitive = (name: string) =>
+  /^(?:sk-|zhinian-offline-|bearer )/iu.test(name);
+
+/** 新提交只接受固定 DeepSeek 选项或完整的离线示例。 */
+export function profile(v: unknown): v is Profile {
+  return (
+    storedProfile(v) &&
+    !sensitive(v.account) &&
+    !sensitive(v.provider) &&
+    (v.provider !== "DeepSeek"
+      ? /^https:\/\/[^/:]+\.invalid(?::\d+)?(?:\/|$)/u.test(v.endpoint) &&
+        !sensitive(v.name) &&
+        !/^hidden-model-[0-9a-f]{20}$/u.test(v.name)
+      : v.endpoint === deepSeek.endpoint &&
+        (v.name === deepSeek.name || v.name === "deepseek-v4-pro") &&
+        v.contextTokens <= 1000000 &&
+        v.outputTokens <= 384000)
+  );
+}
+
 /** 设置必须是明确的初始状态或完整的一组有效选项。 */
 export function settings(value: unknown): Settings {
+  return parseSettings(value, false);
+}
+
+function parseSettings(value: unknown, stored: boolean): Settings {
   if (
     !record(value) ||
     Object.keys(value).length !== 2 ||
@@ -89,15 +125,26 @@ export function settings(value: unknown): Settings {
   )
     return invalid();
   const { revision, profiles } = value;
-  if (revision === 0 && profiles === null) return { revision, profiles };
+  if ((revision === 0 || stored) && profiles === null)
+    return { revision, profiles };
   if (
     !revision ||
     !record(profiles) ||
     Object.keys(profiles).length !== 2 ||
-    !profile(profiles.global) ||
-    !(profiles.dictionary === null || profile(profiles.dictionary))
+    !storedProfile(profiles.global) ||
+    (profiles.dictionary !== null && !storedProfile(profiles.dictionary))
   )
     return invalid();
+  if (
+    !profile(profiles.global) ||
+    (profiles.dictionary !== null &&
+      (!profile(profiles.dictionary) ||
+        (profiles.dictionary.provider === "DeepSeek") !==
+          (profiles.global.provider === "DeepSeek")))
+  ) {
+    // 不再支持的新提交格式仍允许显式重配。只保留原修订，避免把旧字段用作当前许可。
+    return stored ? { revision, profiles: null } : invalid();
+  }
   return {
     revision,
     profiles: { global: profiles.global, dictionary: profiles.dictionary },
@@ -138,8 +185,55 @@ export const modelQuery = {
   channel: "zhinian-models",
   interval: 3000,
   timeout: "核对模型设置超时，请刷新。",
-  parse: settings,
+  parse: (value: unknown) => parseSettings(value, true),
 };
+
+/** 按启动模式核对完整接收方。历史核对不要求原凭据仍在，预览另查当前版本。 */
+export function recipient(v: unknown, dictionary: boolean, mode: Mode) {
+  if (
+    !record(v) ||
+    !count(v.revision) ||
+    !v.revision ||
+    typeof v.override !== "boolean" ||
+    (!dictionary && v.override) ||
+    !storedProfile(v.profile) ||
+    (!!mode && !profile(v.profile))
+  )
+    return invalid();
+  const base = {
+    profile: v.profile,
+    revision: v.revision,
+    override: v.override,
+  };
+  if (!mode) {
+    if (Object.keys(v).length !== 3) return invalid();
+    // 兼容旧服务返回的合法离线别名。疑似凭据不得进入页面或派发选项。
+    const p = v.profile;
+    return {
+      ...base,
+      profile: {
+        ...p,
+        provider: sensitive(p.provider) ? "旧服务商已隐藏" : p.provider,
+        account: sensitive(p.account) ? "旧别名已隐藏" : p.account,
+      },
+    };
+  }
+  if (
+    v.mode !== mode ||
+    v.profile.provider !== "DeepSeek" ||
+    !digest(v.keyVersion) ||
+    (mode === "isolated"
+      ? !digest(v.target) || Object.keys(v).length !== 6
+      : Object.keys(v).length !== 5)
+  )
+    return invalid();
+  return {
+    ...base,
+    mode,
+    keyVersion: v.keyVersion,
+    ...(mode === "isolated" ? { target: v.target } : {}),
+  };
+}
 
 /** 只在本页核对的原文、设置、策略和后台预览全部吻合时显示。 */
 export async function preview(
@@ -149,7 +243,15 @@ export async function preview(
   current: Settings,
   grants: Grant[] = [],
   demo = false,
+  access?: Access,
 ) {
+  const mode =
+    current.profiles?.global.provider === "DeepSeek" ? access?.mode : "";
+  if (
+    mode === undefined ||
+    (current.profiles?.global.provider === "DeepSeek" && !mode)
+  )
+    return invalid();
   if (
     !record(value) ||
     Object.keys(value).some(
@@ -170,19 +272,23 @@ export async function preview(
           "retry",
         ].includes(k),
     ) ||
-    ("offline" in value && (!demo || value.offline !== true)) ||
+    (mode === "isolated" && value.offline !== true) ||
+    ("offline" in value &&
+      (!((demo && !mode) || mode === "isolated") || value.offline !== true)) ||
     (("existing" in value || "pending" in value || "retry" in value) &&
       !value.offline) ||
     ("existing" in value && !digest(value.existing)) ||
     ("pending" in value && value.pending !== true) ||
     ("retry" in value && !digest(value.retry)) ||
-    value.simulation !== true ||
+    value.simulation !== !mode ||
+    (!!mode && (value.approved !== "" || value.recorded !== "")) ||
     !sameHead(value.head, head) ||
     !digest(value.scope) ||
     !current.profiles
   )
     return invalid();
-  const { recipient, template, fields, approved, recorded, ticket } = value;
+  const { template, fields, approved, recorded, ticket } = value;
+  const target = recipient(value.recipient, true, mode);
   const now = Math.floor(Date.now() / 1000);
   if (
     !record(ticket) ||
@@ -214,12 +320,13 @@ export async function preview(
     return invalid();
   const chosen = current.profiles.dictionary ?? current.profiles.global;
   if (
-    !record(recipient) ||
-    Object.keys(recipient).length !== 3 ||
-    recipient.revision !== current.revision ||
-    recipient.override !== (current.profiles.dictionary !== null) ||
-    !profile(recipient.profile) ||
-    !same(recipient.profile, chosen)
+    target.revision !== current.revision ||
+    target.override !== (current.profiles.dictionary !== null) ||
+    !same(target.profile, chosen) ||
+    (!!mode &&
+      (!("keyVersion" in target) ||
+        target.keyVersion !==
+          currentKey(access, target.override, current.revision)))
   )
     return invalid();
   if (
@@ -227,7 +334,8 @@ export async function preview(
     Object.keys(template).length !== 4 ||
     template.purpose !== "为选中笔记建议词条" ||
     template.step !== "dictionary.suggest" ||
-    template.version !== "1" ||
+    typeof template.version !== "string" ||
+    template.version !== (mode ? "2" : "1") ||
     !nonempty(template.instruction) ||
     template.instruction.length > 1024
   )
@@ -250,7 +358,9 @@ export async function preview(
   ).join("");
   if (
     fingerprint !==
-    "655cd2cd644e4ddb8bf33ed071ab6819127ad991722acbfa0b96228c1a6dc585"
+    (mode
+      ? "6aa09861bcb30fdf89c0320490783bbe08c041d41055a00abf5a28f13207c960"
+      : "655cd2cd644e4ddb8bf33ed071ab6819127ad991722acbfa0b96228c1a6dc585")
   )
     return invalid();
   const data = items.map((item, i) => {
@@ -275,12 +385,8 @@ export async function preview(
     ticket: { seal: ticket.seal, expires },
     approved,
     recorded,
-    simulation: true,
-    recipient: {
-      revision: current.revision,
-      override: recipient.override,
-      profile: chosen,
-    },
+    simulation: !mode,
+    recipient: target,
     template: {
       purpose: template.purpose,
       step: template.step,
@@ -289,4 +395,26 @@ export async function preview(
     },
     fields: data,
   };
+}
+
+/** 本次签收的三个决定独立记录在当前表单。 */
+export interface Choices {
+  /** 已核对原清单并同意派发一次。 */ send: boolean;
+  /** 只允许本批在本机短期暂存。 */ stage: boolean;
+  /** 已核对本次失败或无法取回原结果的证据。 */ retry: boolean;
+}
+
+/** 复用只查原任务。新派发和暂存分别确认，已有失败或原结果无法取回时还须确认重复调用风险。 */
+export function wordDispatch(
+  view: Awaited<ReturnType<typeof preview>>,
+  choice: Choices,
+) {
+  if (!view.offline) return null;
+  const previous = view.retry ? { retry: view.retry } : {};
+  if (view.existing)
+    return { dispatch: false, reuse: view.existing, ...previous };
+  if (view.pending || !choice.send || (view.retry && !choice.retry))
+    return null;
+  if (view.simulation) return { dispatch: true, ...previous };
+  return choice.stage ? { dispatch: true, stage: true, ...previous } : null;
 }

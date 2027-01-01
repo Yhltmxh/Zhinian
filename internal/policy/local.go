@@ -90,6 +90,8 @@ type LocalCommand struct {
 	Collection string `json:"collection,omitzero"`
 	// Records 绑定原文版本、库根身份、单项字段依据或整批词条结果指纹。采集与撤销时为空。
 	Records []string `json:"records,omitzero"`
+	// ChatMode 只在建立会话时固定运行模式。空值沿用原演示。
+	ChatMode string `json:"chatMode,omitzero"`
 	// WordInput 仅在批准词条结果时，另绑定这次选择和各个用途许可。不得混入稳定结果键。
 	WordInput string `json:"wordInput,omitzero"`
 	// Intake 是从预检发起永久保存时消费过的接收许可，重交不能更换清单。
@@ -108,7 +110,7 @@ type LocalCommand struct {
 	Rule *Rule `json:"rule,omitzero"`
 	// Simulation 保存本机演示或单次离线派发的范围摘要和期限，不含原文。
 	Simulation *simulationScope `json:"simulation,omitzero"`
-	// Retry 仅在用户确认已有失败的重复调用风险后关联该组失败证据。
+	// Retry 仅在用户确认重复调用风险后关联本组失败或结果无法取回的证据。
 	Retry string `json:"retry,omitzero"`
 	// Grant 在撤销或移除规则时给出对应的原决定号。
 	Grant string `json:"grant,omitzero"`
@@ -186,6 +188,9 @@ func KnownSource(source, collection string) bool {
 }
 
 func (c LocalCommand) valid() bool {
+	if c.ChatMode != "" && (c.Source != "chat" || c.Action != Store || c.ChatMode != "local" && c.ChatMode != "isolated") {
+		return false
+	}
 	if !keyPattern.MatchString(c.RequestKey) || c.IMEVersion != 0 && c.Source != "ime" {
 		return false
 	}
@@ -277,7 +282,11 @@ func (d decisions) revoked(id string) bool {
 
 func (d decisions) canRevoke(id string, action Action) bool {
 	for _, e := range d.Entries {
-		if d.grantID(e.Command.RequestKey) == id {
+		approval := d.grantID(e.Command.RequestKey)
+		if e.Command.Simulation != nil && e.Command.Simulation.Stage && ResponseGrant(approval) == id {
+			return action == Revoke && !d.revoked(id)
+		}
+		if approval == id {
 			return action.canEnd(e.Command.Action) && !d.revoked(id)
 		}
 	}
@@ -310,6 +319,7 @@ func (p *Policy) load() (decisions, error) {
 	}
 	active := make(map[string]Action, len(d.Entries))
 	intakes := make(map[string]LocalCommand)
+	chatModes := make(map[string]string)
 	wordResults := make(map[string]bool)
 	imeRecords := make(map[string]uint64)
 	imeReads := make(map[string]string)
@@ -321,6 +331,12 @@ func (p *Policy) load() (decisions, error) {
 		}
 		if c.Simulation != nil && !c.Simulation.validAt(e.Time) {
 			return decisions{}, ErrUnverified
+		}
+		if c.Source == "chat" && c.Action == Store {
+			if mode, exists := chatModes[c.Records[0]]; exists && mode != c.ChatMode {
+				return decisions{}, ErrUnverified
+			}
+			chatModes[c.Records[0]] = c.ChatMode
 		}
 		if c.Source == "ime-result" {
 			key := c.Collection + c.Records[0]
@@ -366,6 +382,14 @@ func (p *Policy) load() (decisions, error) {
 				return decisions{}, ErrUnverified
 			}
 			active[c.Grant] = ""
+		}
+		if c.Simulation != nil && c.Simulation.Stage {
+			// 同一份签收原子保存两个许可。两种撤销各消耗一次依据，不能撤销一项后连带丢失另一项。
+			response := ResponseGrant(id)
+			if _, duplicate := active[response]; duplicate {
+				return decisions{}, ErrUnverified
+			}
+			active[response] = Store
 		}
 		active[id] = c.Action
 	}
@@ -508,6 +532,12 @@ func (p *Policy) decide(ctx context.Context, c LocalCommand, simulation *simulat
 	}
 	if hash == "" || !c.valid() || (c.Action.ends() && !d.canRevoke(c.Grant, c.Action)) {
 		return Receipt{}, false, ErrDenied
+	}
+	if c.Source == "chat" && c.Action == Store {
+		// 重授保存不能把原会话及其已有读权转到另一种运行模式。
+		if mode, exists := p.status(d).chatModes[c.Records[0]]; exists && mode != c.ChatMode {
+			return Receipt{}, false, ErrConflict
+		}
 	}
 	if c.Source == "ime" && c.IMEVersion > 0 {
 		// 核对保存依据，撤销保存不会擦除旧版本或自动撤回单独授予的读权。

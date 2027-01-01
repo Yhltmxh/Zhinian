@@ -23,10 +23,12 @@ type ChatActivity struct {
 type ChatJobs struct {
 	// Head 在交付时复核撤权和记录变化。
 	Head policy.Head `json:"head"`
-	// Simulation 仅隔离实例启用。
+	// Simulation 在固定演示和本机 HTTPS 隔离验证中均表示合成用量。
 	Simulation bool `json:"simulation"`
 	// Gap 表示有任务缺少原尝试，仍可查进度，但不能将空汇总理解为零次。
 	Gap bool `json:"gap"`
+	// CleanupPending 提醒本机暂存清理或发布状态仍待核实，不提供任何目录、任务或回答线索。
+	CleanupPending bool `json:"cleanupPending,omitzero"`
 	// Jobs 只含会话签收的轮次。
 	Jobs []ChatActivity `json:"jobs"`
 	// Questions 只计普通问答。
@@ -58,8 +60,8 @@ func (a *App) listChatJobs(ctx context.Context) (ChatJobs, error) {
 	if err != nil {
 		return ChatJobs{}, permissionError(err)
 	}
-	out := ChatJobs{Head: s.Head, Simulation: a.imeDemo}
-	if !a.imeDemo {
+	out := ChatJobs{Head: s.Head, Simulation: a.mode() != "local", CleanupPending: a.cleanupPending}
+	if a.mode() == "local" {
 		return out, nil
 	}
 	words, err := a.modelRecords(ctx)
@@ -77,11 +79,14 @@ func (a *App) listChatJobs(ctx context.Context) (ChatJobs, error) {
 		return ChatJobs{}, err
 	}
 	for _, j := range jobs {
+		if j.Recipient.Mode != a.mode() {
+			continue
+		}
 		if j.Job.State == "paused" {
 			out.Gap = true
 		}
-		row := ChatActivity{Task: j.Job, Step: j.Step}
-		if chatSession(s, j.Session).Read != "" {
+		row := ChatActivity{Task: j.Job.forView(), Step: j.Step}
+		if a.chatSession(s, j.Session).Read != "" {
 			row.Session = j.Session
 		}
 		out.Jobs = append(out.Jobs, row)

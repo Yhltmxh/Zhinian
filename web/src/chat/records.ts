@@ -1,7 +1,8 @@
 /** 对话页只展示同一会话的原始纯文本。勾选历史用轮次标识，正文由后台重读。 */
 import { count, grantID, instant, invalid, nonempty, record } from "../api.ts";
 import { digest, type Head } from "../permissions.ts";
-import { profile } from "../models/options.ts";
+import { recipient, type Choices } from "../models/options.ts";
+import type { Mode } from "../models/credentials.ts";
 import {
   progress,
   verifyUsage,
@@ -36,26 +37,17 @@ export function sessions(v: unknown) {
     !record(v) ||
     typeof v.simulation !== "boolean" ||
     !Array.isArray(v.sessions) ||
-    (!v.simulation && v.sessions.length)
+    (v.simulation ? "mode" in v : v.mode !== "local" && v.mode !== "isolated")
   )
     return invalid();
   const list = v.sessions.map(session);
   if (new Set(list.map((s) => s.id)).size !== list.length) return invalid();
-  return { head: head(v.head), simulation: v.simulation, sessions: list };
-}
-
-function recipient(v: unknown, intent: boolean) {
-  if (
-    !record(v) ||
-    Object.keys(v).length !== 3 ||
-    !count(v.revision) ||
-    !v.revision ||
-    typeof v.override !== "boolean" ||
-    (!intent && v.override) ||
-    !profile(v.profile)
-  )
-    return invalid();
-  return { profile: v.profile, revision: v.revision, override: v.override };
+  return {
+    head: head(v.head),
+    simulation: v.simulation,
+    sessions: list,
+    mode: (v.mode ?? "") as Mode,
+  };
 }
 
 const states = { ...progress, completed: "已回答" };
@@ -143,7 +135,7 @@ function hint(v: unknown, text: string) {
     return invalid();
   return { action: v.action, value: v.value };
 }
-function turn(v: unknown, completed: string[]) {
+function turn(v: unknown, completed: string[], mode: Mode) {
   if (
     !record(v) ||
     !digest(v.job) ||
@@ -154,7 +146,7 @@ function turn(v: unknown, completed: string[]) {
   )
     return invalid();
   const intent = v.step === "dictionary.intent";
-  const target = recipient(v.recipient, intent);
+  const target = recipient(v.recipient, intent, mode);
   const task = chatTask(v.task, target.profile.name, v.job);
   const answer = v.answer;
   const done = task.state === "completed";
@@ -187,7 +179,7 @@ function turn(v: unknown, completed: string[]) {
 }
 
 /** 已签收轮次、可见回答和本会话的用量必须一一对应。 */
-export function conversation(v: unknown, id: string) {
+export function conversation(v: unknown, id: string, mode: Mode = "") {
   if (
     !record(v) ||
     !count(v.revision) ||
@@ -198,7 +190,7 @@ export function conversation(v: unknown, id: string) {
   const current = session(v.session);
   if (current.id !== id || !current.read) return invalid();
   const completed: string[] = [];
-  const turns = v.turns.map((t: unknown) => turn(t, completed));
+  const turns = v.turns.map((t: unknown) => turn(t, completed, mode));
   const usage = verifyUsage(
     v.usage,
     turns.map((t) => t.task),
@@ -208,6 +200,7 @@ export function conversation(v: unknown, id: string) {
   );
   return {
     session: current,
+    mode,
     head: head(v.head),
     revision: v.revision,
     turns,
@@ -222,6 +215,7 @@ export function verifyPreview(
   text: string,
   selected: Pick<ReturnType<typeof turn>, "question" | "answer">[],
   step: "chat.ask" | "dictionary.intent" = "chat.ask",
+  mode: Mode = "",
 ) {
   if (
     !record(v) ||
@@ -266,7 +260,7 @@ export function verifyPreview(
     retry: digest(v.retry) ? v.retry : undefined,
     ticket: { seal: v.ticket.seal, expires: v.ticket.expires },
     messages,
-    recipient: recipient(v.recipient, step === "dictionary.intent"),
+    recipient: recipient(v.recipient, step === "dictionary.intent", mode),
   };
 }
 
@@ -291,7 +285,8 @@ function activity(v: unknown) {
 export function chatJobs(v: unknown) {
   if (
     !record(v) ||
-    Object.keys(v).length !== 10 ||
+    Object.keys(v).length !== ("cleanupPending" in v ? 11 : 10) ||
+    ("cleanupPending" in v && v.cleanupPending !== true) ||
     typeof v.gap !== "boolean" ||
     typeof v.simulation !== "boolean" ||
     !Array.isArray(v.jobs)
@@ -330,10 +325,28 @@ export function chatJobs(v: unknown) {
     head: head(v.head),
     simulation: v.simulation,
     gap: v.gap,
+    cleanupPending: v.cleanupPending === true,
     jobs,
     questions,
     intent,
     words,
     ...summary,
   };
+}
+
+/** 只能从当次核过的接收方生成派发决定。普通实例不能靠传入勾选启用派发。 */
+export function chatDispatch(
+  plan: ReturnType<typeof verifyPreview>,
+  choice?: Choices,
+) {
+  if (plan.pending || plan.ticket.expires * 1000 <= Date.now()) return null;
+  if (!("mode" in plan.recipient)) return choice ? null : { dispatch: true };
+  if (
+    plan.recipient.mode !== "isolated" ||
+    !choice?.send ||
+    !choice.stage ||
+    (plan.retry && !choice.retry)
+  )
+    return null;
+  return { dispatch: true, stage: true };
 }

@@ -3,6 +3,8 @@ package chat
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json/v2"
 	"errors"
 	"os"
@@ -23,9 +25,42 @@ type Record struct {
 	Turn
 }
 
-// Save 按本次保存许可写入原问题或补齐回答。调用者串行化同一会话及其阅读许可。
+// Save 按本次保存许可写入原问题或补齐旧演示回答。调用者串行化同一会话及其阅读许可。
 // 重交完全相同的记录只核对，不能替换问题或覆盖回复。
 func (r Record) Save(ctx context.Context, d *local.Data, p *policy.Policy, store string) error {
+	return r.save(ctx, d, p, store, policy.Staged{})
+}
+
+// SaveStaged 在同会话首代输入后保存已校验的原回答。原尝试、回答字节与本地权利须在提交时仍相符。
+func (r Record) SaveStaged(ctx context.Context, d *local.Data, p *policy.Policy, store string, stage policy.Staged) error {
+	if !r.validAnswer(stage.Step()) {
+		return ErrInput
+	}
+	return r.save(ctx, d, p, store, stage)
+}
+
+// 业务校验与回执摘要缺一不可。提交和发布核对都按原用途解释，问答文本不当作指令。
+func (r Record) validAnswer(step string) bool {
+	if !textOK(r.Answer) {
+		return false
+	}
+	switch step {
+	case policy.Ask:
+		return true
+	case policy.Understand:
+		_, err := VerifyObjectIntent(r.Question, r.Answer)
+		return len(r.History) == 0 && err == nil
+	default:
+		return false
+	}
+}
+
+func textDigest(value string) string {
+	d := sha256.Sum256([]byte(value))
+	return hex.EncodeToString(d[:])
+}
+
+func (r Record) save(ctx context.Context, d *local.Data, p *policy.Policy, store string, stage policy.Staged) error {
 	if !p.BoundTo(d) || !digest.MatchString(r.Session) || !digest.MatchString(r.Job) || !textOK(r.Question) || r.Answer != "" && !textOK(r.Answer) {
 		return ErrInput
 	}
@@ -48,15 +83,59 @@ func (r Record) Save(ctx context.Context, d *local.Data, p *policy.Policy, store
 			return policy.ErrConflict
 		}
 	} else {
+		answer := textDigest(r.Answer)
 		r.Answer = ""
 		first, encode := json.Marshal(r)
 		if err != nil || encode != nil || old.Revision != 1 || !bytes.Equal(first, old.Body) {
 			return policy.ErrConflict
 		}
+		if err := p.CheckChatAnswerLocked(ctx, stage, r.Session, store, r.Job, textDigest(r.Question), answer); err != nil {
+			return err
+		}
 		rev = 1
 	}
 	_, err = d.SaveSnapshot("chat", r.Job, rev, raw)
 	return err
+}
+
+// Digest 固定签收时的问题和有序上文编号。签收、发布核对及授权读取沿用同一编码。
+func (in Input) Digest() string {
+	raw, err := json.Marshal(in)
+	if err != nil {
+		return ""
+	}
+	return textDigest(string(raw))
+}
+
+// AnswerDigest 只供核对原消息的发布情况。首代输入须与签收时一致，返回空摘要。
+// 第二代只返回本机回答的摘要，调用者还须比对原尝试。此处不交付正文或授予读权。
+// 隔离回答按原 step 验证，空用途只供拒绝迟到的停止决定，不证明业务成功。
+// 仅在原任务还有权续验时传入 verify。首代未补回答时按顺序交给它核实选中的轮次号。
+func AnswerDigest(d *local.Data, session, job, input, step string, verify func(string) bool) (string, error) {
+	if !digest.MatchString(session) || !digest.MatchString(job) || !digest.MatchString(input) {
+		return "", ErrInput
+	}
+	r, err := readRecord(d, session, job)
+	if err != nil {
+		return "", err
+	}
+	if r.Input.Digest() != input {
+		return "", local.ErrDamaged
+	}
+	if r.Answer != "" {
+		if step != "" && !r.validAnswer(step) {
+			return "", local.ErrDamaged
+		}
+		return textDigest(r.Answer), nil
+	}
+	if verify != nil {
+		for _, prior := range r.History {
+			if !verify(prior) {
+				return "", local.ErrDamaged
+			}
+		}
+	}
+	return "", nil
 }
 
 // Load 绑定会话读权和原任务。返回的值不含派发许可，交付时仍须复核。
@@ -69,12 +148,23 @@ func Load(ctx context.Context, d *local.Data, p *policy.Policy, read, session, j
 		return Turn{}, err
 	}
 	defer release()
+	r, err := readRecord(d, session, job)
+	return r.Turn, err
+}
+
+// 仅在会话模块内解码。核对发布和授权读取须对同一代消息做相同的结构与身份检查。
+func readRecord(d *local.Data, session, job string) (Record, error) {
 	snap, err := d.ReadSnapshot("chat", job)
 	var r Record
 	if err != nil || json.Unmarshal(snap.Body, &r, json.RejectUnknownMembers(true)) != nil || r.Session != session || r.Job != job || !textOK(r.Question) || !(snap.Revision == 1 && r.Answer == "" || snap.Revision == 2 && textOK(r.Answer)) {
-		return Turn{}, local.ErrDamaged
+		return Record{}, local.ErrDamaged
 	}
-	return r.Turn, nil
+	// 缺省历史和空数组能解出等值输入。派发和续写均只能使用原件的完整编码。
+	raw, err := json.Marshal(r)
+	if err != nil || !bytes.Equal(raw, snap.Body) {
+		return Record{}, local.ErrDamaged
+	}
+	return r, nil
 }
 
 // Sample 只根据核准过的消息选择内置回答，供离线接管和重启时逐字核对。

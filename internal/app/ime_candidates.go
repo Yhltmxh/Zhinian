@@ -88,6 +88,8 @@ type IMECandidates struct {
 	IMEInput
 	// Interrupted 表示曾批准保存但未找到已提交快照，单独批准恢复前不交付候选。
 	Interrupted bool `json:"interrupted"`
+	// StagedUntil 非零表示本机接收的回答仍在等待单独保存，只展示截止时刻，不交付候选。
+	StagedUntil int64 `json:"stagedUntil,omitzero"`
 	// Saved 表示这批结果已经单独保存，不代表可以阅读。
 	Saved bool `json:"saved"`
 	// Store 为当前可记录审阅决定的许可，空串时不能写决定。
@@ -96,7 +98,7 @@ type IMECandidates struct {
 	Read string `json:"read"`
 	// Revision 只随本批用户决定与实际采用而递增。
 	Revision uint64 `json:"revision"`
-	// Items 原序呈现。中断或已保存且未授权阅读时为空，其他情况下空数组表示本次没有建议。
+	// Items 原序呈现。中断、隔离回答尚未保存或已保存且未授权阅读时隐藏，获准后空数组表示没有建议。
 	Items []IMECandidate `json:"items"`
 	// 原始输入和修订只在本次交接内保留，不依赖可变的返回切片。
 	query IMECandidateQuery
@@ -170,18 +172,18 @@ func (a *App) extractWords(ctx context.Context, s *library.WordSource, status po
 			return nil, empty, ErrInvalid
 		}
 	case "offline":
-		if q.Pick != nil || !a.sampleFields(fields) {
+		if q.Pick != nil || a.trial == nil && !a.sampleFields(fields) {
 			return nil, empty, ErrDenied
 		}
 		r, err := a.readModel(q.Task)
-		if err != nil || r.Job.State != "waiting_review" {
+		if err != nil || r.Recipient.Mode != a.mode() || r.Job.State != "waiting_review" || a.trial != nil && r.Job.Cancelled {
 			return nil, empty, ErrDenied
 		}
 		proof, err := s.ModelProof(fields)
 		if err != nil {
 			return nil, empty, permissionError(err)
 		}
-		batch, err := a.offlineWords(modelInput{selection: q.Selection, fields: fields, status: status, proof: proof}, r)
+		batch, err := a.offlineWords(ctx, modelInput{selection: q.Selection, fields: fields, status: status, proof: proof}, r)
 		return fields, batch, err
 	case "sample":
 		if !a.sampleFields(fields) {
@@ -273,7 +275,17 @@ func (a *App) checkCandidates(ctx context.Context, q IMECandidateQuery, previous
 	if err = a.resultFor(ctx, &now, batch, status); err != nil {
 		return IMECandidates{}, err
 	}
-	if !now.Interrupted && (!now.Saved || now.Read != "") {
+	// 隔离回答暂存只供恢复。正式保存和阅读获准之前连候选条数也不能交付。
+	if a.trial != nil && q.Mode == "offline" && !now.Saved {
+		task, err := a.readModel(q.Task)
+		if err != nil || task.Job.Cancelled || task.Job.State != "waiting_review" || task.WordRecord != batch.Record() {
+			return IMECandidates{}, ErrConflict
+		}
+		now.StagedUntil = b.status.ResponseDeadline(task.Job.Approval, task.Job.ID)
+		if now.StagedUntil == 0 {
+			return IMECandidates{}, ErrDenied
+		}
+	} else if !now.Interrupted && (!now.Saved || now.Read != "") {
 		now.Items, err = reviewWords(batch, fields, before, q.Codes)
 		if err != nil {
 			return IMECandidates{}, err
@@ -312,7 +324,7 @@ func (a *App) deliverCandidates(ctx context.Context, v IMECandidates) error {
 }
 
 func (v IMECandidates) matches(now IMECandidates) bool {
-	if !v.IMEInput.same(now.IMEInput) || v.Interrupted != now.Interrupted || v.Saved != now.Saved || v.Store != now.Store || v.Read != now.Read || v.Revision != now.Revision {
+	if !v.IMEInput.same(now.IMEInput) || v.Interrupted != now.Interrupted || v.StagedUntil != now.StagedUntil || v.Saved != now.Saved || v.Store != now.Store || v.Read != now.Read || v.Revision != now.Revision {
 		return false
 	}
 	return v.Head == now.Head && v.ID == now.ID && v.Against == now.Against && v.Compared == now.Compared && slices.EqualFunc(v.Items, now.Items, func(a, b IMECandidate) bool {

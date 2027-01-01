@@ -49,6 +49,8 @@ type Status struct {
 	// 只在进程内关联清单与阅读许可，不能把版本指纹序列化给页面。
 	// chatStores 保留被撤销的会话号，空许可只能查看仍获准的既有消息。
 	chatStores map[string]string
+	// chatModes 与保存决定同时恢复，不能根据当前设置猜测旧会话模式。
+	chatModes map[string]string
 	// chatCreated 用原保存决定定位会话，撤销保存后仍可按读权打开。
 	chatCreated map[string]time.Time
 	reads       map[string]string
@@ -65,6 +67,8 @@ type Status struct {
 	simulated map[string]Grant
 	// 只认本进程的每份单次派发批准。与演示记录分开判断。
 	offline map[string]OfflinePermit
+	// responses 按派发号查临时范围，重启后只用于原尝试，不能获得派发权。
+	responses map[string]responseScope
 	// 本次列举已观察到时钟回拨时，必须重建清单，不能在同次决定中假定时间已经恢复。
 	simulationTime bool
 	// 所有词表导出决定只供应用复核，不在工作台列出路径、来源记录或命令。
@@ -100,6 +104,12 @@ func (s Status) ReadGrant(source, collection, record string) string {
 func (p *Policy) Status() (Status, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	return p.StatusLocked()
+}
+
+// StatusLocked 仅供持本实例提交锁的执行者核对当前许可，不能以此代替实际使用时的判权。
+// 查重时原暂存可能已失权，不能沿用预览时的状态，也不能再次申请同一把锁。
+func (p *Policy) StatusLocked() (Status, error) {
 	d, err := p.load()
 	if err != nil {
 		return Status{}, err
@@ -109,7 +119,8 @@ func (p *Policy) Status() (Status, error) {
 
 // 当前修订内重建有效决定。单次备份由签收任务展示和撤销，不列作可继续使用的权限。
 func (p *Policy) status(d decisions) Status {
-	result := Status{chatCreated: make(map[string]time.Time), chatStores: make(map[string]string), Head: p.head(d), simulated: make(map[string]Grant), offline: make(map[string]OfflinePermit), reads: make(map[string]string), categories: make(map[string]string), imeStores: make(map[string]string), resultStores: make(map[string]string)}
+	result := Status{chatModes: make(map[string]string), chatCreated: make(map[string]time.Time), chatStores: make(map[string]string), Head: p.head(d), simulated: make(map[string]Grant), offline: make(map[string]OfflinePermit), reads: make(map[string]string), categories: make(map[string]string), imeStores: make(map[string]string), resultStores: make(map[string]string)}
+	result.responses = make(map[string]responseScope)
 	result.usedKeys = make(map[string]bool, len(d.Entries))
 	resultOffset := map[string]int{}
 	revoked := map[string]bool{}
@@ -153,6 +164,15 @@ func (p *Policy) status(d decisions) Status {
 					result.simulated[key] = Grant{ID: id}
 				}
 			}
+			// 是否允许取回本机暂存只看原许可、用途和时间，不能要求仍有外发权或沿用旧进程的发送许可。
+			if c.Simulation.Stage && !revoked[ResponseGrant(id)] && result.simulationTime && !now.Before(e.Time) && now.Unix() < c.Simulation.Expires {
+				step := wordStep
+				if c.Source == "chat-model" {
+					step = c.Collection
+				}
+				result.responses[id] = responseScope{job: OfflineJob(c.ExpectedIdentity, c.RequestKey), digest: key, expires: c.Simulation.Expires}
+				result.Grants = append(result.Grants, Grant{ID: ResponseGrant(id), Action: Store, Source: "model-response", Collection: step, Count: 1, Time: e.Time, Expires: c.Simulation.Expires})
+			}
 			if revoked[id] {
 				continue
 			}
@@ -185,11 +205,13 @@ func (p *Policy) status(d decisions) Status {
 			}
 		}
 		if c.Source == "chat" && c.Action == Store {
+			// 逆序遍历到最早的记录，创建时间不能因重新授予保存而移动。
+			result.chatCreated[c.Records[0]] = e.Time
 			// 即使最新决定已撤销，也不能重新列出更早的保存许可。
 			if _, seen := result.chatStores[c.Records[0]]; seen {
 				continue
 			}
-			result.chatCreated[c.Records[0]] = e.Time
+			result.chatModes[c.Records[0]] = c.ChatMode
 			result.chatStores[c.Records[0]] = ""
 			if !revoked[id] {
 				result.chatStores[c.Records[0]] = id

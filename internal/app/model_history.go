@@ -29,7 +29,7 @@ func (a *App) modelHistory(ctx context.Context, records []modelRecord, evidence 
 	}
 	for _, r := range records {
 		row := attempts[r.Job.ID]
-		if row.Job != "" && !row.Belongs("dictionary.suggest", r.Job.Approval, r.Result) {
+		if row.Job != "" && !row.Belongs("dictionary.suggest", r.Job.Approval, r.Result, r.Recipient) {
 			return model.Report{}, ErrStorage
 		}
 		state := row.State
@@ -64,7 +64,7 @@ func (a *App) modelHistory(ctx context.Context, records []modelRecord, evidence 
 	}
 	for _, r := range chats {
 		row := attempts[r.Job.ID]
-		if row.Job != "" && !row.Belongs(r.Step, r.Job.Approval, r.Result) {
+		if row.Job != "" && !row.Belongs(r.Step, r.Job.Approval, r.Result, r.Recipient) {
 			return model.Report{}, ErrStorage
 		}
 		delete(attempts, r.Job.ID)
@@ -75,7 +75,7 @@ func (a *App) modelHistory(ctx context.Context, records []modelRecord, evidence 
 	if len(attempts) > 0 {
 		return model.Report{}, ErrStorage
 	}
-	return report, nil
+	return report.ForMode(a.mode()), nil
 }
 
 func (a *App) checkModelHistory(ctx context.Context, evidence []string, recipient model.Recipient) error {
@@ -113,7 +113,7 @@ func (a *App) recordReuse(id, cmd string, job ModelJob) error {
 
 func (a *App) priorModel(id, cmd string) (ModelJob, error) {
 	if prior, err := a.readModel(id); err == nil {
-		if prior.Command != cmd {
+		if prior.Recipient.Mode != a.mode() || prior.Command != cmd {
 			return ModelJob{}, ErrConflict
 		}
 		return prior.Job, nil
@@ -136,7 +136,7 @@ func (a *App) priorModel(id, cmd string) (ModelJob, error) {
 		return ModelJob{}, ErrConflict
 	}
 	prior, err := a.readModel(ref.Job)
-	if err != nil {
+	if err != nil || prior.Recipient.Mode != a.mode() {
 		return ModelJob{}, ErrStorage
 	}
 	return prior.Job, nil
@@ -151,7 +151,7 @@ func (a *App) reuseModel(ctx context.Context, in modelInput, r modelRecord) (Mod
 	if r.Job.State != "waiting_review" && r.Job.State != "restricted" {
 		return ModelJob{}, ErrConflict
 	}
-	batch, err := a.offlineWords(in, r)
+	batch, err := a.offlineWords(ctx, in, r)
 	if errors.Is(err, ErrInvalid) && r.Job.State == "restricted" {
 		if err := model.Reject(a.data, r.Job.ID, r.Job.Approval, r.Result); err != nil {
 			return ModelJob{}, modelError(err)

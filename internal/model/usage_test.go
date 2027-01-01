@@ -222,3 +222,27 @@ func TestUnsentNotInModelTotals(t *testing.T) {
 		}
 	}
 }
+
+func TestUsageLegacyModelName(t *testing.T) {
+	var rows []attempt
+	var recipients []Recipient
+	for _, name := range []string{"sk-sample", "SK-SAMPLE", "demo-v1"} {
+		c := firstIntent()
+		r := Recipient{Profile: sampleProfile(), Revision: 1}
+		c.Model, r.Profile.Name = name, name
+		c.Recipient = r.Fingerprint()
+		recipients = append(recipients, r)
+		rows = append(rows, attempt{Intent: c, State: unknown})
+	}
+	summary := summarize(rows)
+	raw, err := json.Marshal(summary)
+	if err != nil || strings.Contains(strings.ToLower(string(raw)), "sk-sample") || len(summary.Models) != 3 || summary.All.Count != 3 {
+		t.Fatal("旧模型名未遮蔽或误合并", err)
+	}
+	for i, row := range summary.Tasks {
+		r, c := recipients[i], rows[i].Intent
+		if !row.Belongs(c.Step, c.Approval, c.Result, r) || row.Belongs(c.Step, c.Approval, c.Result, recipients[(i+1)%len(rows)]) || row.Model != r.ForHistory().Profile.Name {
+			t.Fatal("展示名不能改变用量的原始归属")
+		}
+	}
+}

@@ -18,8 +18,12 @@ const leaseName = ".zhinian.lock"
 
 // Data 持有一个数据目录。目录句柄约束私有文件访问，执行者退出前不得释放。
 type Data struct {
-	mu        sync.RWMutex
-	commit    sync.Mutex
+	mu     sync.RWMutex
+	commit sync.Mutex
+	// observe 仅供测试进程确认真实快照已发布，不传递名称或正文。由 mu 保护。
+	observe func(string, uint64)
+	// keys 只由持有 commit 的执行者使用。关闭实例或切换凭据后丢弃。
+	keys      map[string]*memoryKey
 	selected  string
 	libraryMu sync.Mutex
 	vault     *Vault
@@ -195,6 +199,7 @@ func openPrivateName(parent *os.Root, name string, create bool) (*os.Root, error
 
 // Close 关闭私有目录，最后释放目录锁。锁文件保留，防止竞争者各锁不同文件。
 func (d *Data) Close() error {
+	clear(d.keys)
 	var err error
 	if d.sources != nil {
 		err = d.sources.close()

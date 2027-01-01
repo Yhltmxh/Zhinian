@@ -11,9 +11,11 @@ import (
 
 // 只保留获准字段的证据摘要和核对过的原建议。人工编码、笔记路径和原始回答都不在这里。
 type wordResult struct {
-	// Step 指定本地提取规则和固定样本版本。
+	// Step 区分本地提取与固定样本、第二版隔离对象。
 	Step string `json:"step"`
-	// Mode 区分本地挑词和模拟建议。
+	// Answer 仅在第二版记录原尝试的回答摘要，用于重开后核对归属。
+	Answer string `json:"answer,omitzero"`
+	// Mode 区分本地挑词、固定样本和单次离线建议。
 	Mode string `json:"mode"`
 	// Key 绑定本次输入及步骤。阅读许可还绑定整份结果。
 	Key string `json:"key"`
@@ -90,6 +92,11 @@ func (b WordBatch) Save(ctx context.Context, data *local.Data, p *policy.Policy,
 	defer release()
 	if !proof.Valid() {
 		return ErrWords
+	}
+	if b.result.Step == objectStep {
+		if err := p.CheckWordAnswerLocked(ctx, b.stage, b.attempt.Job, b.attempt.Result, b.result.Answer, b.origins); err != nil {
+			return err
+		}
 	}
 	if _, err := data.SaveSnapshot("results", "word-"+b.Key, 0, raw); err != nil {
 		return local.ErrDamaged

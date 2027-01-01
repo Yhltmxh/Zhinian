@@ -21,6 +21,9 @@ type Operation struct {
 	To uint64 `json:"to,omitzero"`
 }
 
+// 本机词典操作和模型意图在分词前按同一原句字节上限检查。
+const dictionaryInputBytes = 2048
+
 var (
 	compareRequest = regexp.MustCompile(`^(?:比较|对比)\s*第?\s*(\d+)\s*版?\s*(?:和|与|到|→|、)\s*第?\s*(\d+)\s*版?(?:的)?(?:差异|区别)?$`)
 	findRequest    = regexp.MustCompile(`^(?:有没有|查一下|查一查|查找|查询|按拼音查|按短码查|查短码|查拼音|查词条|查词|短码|拼音|查)\s*[:：]?\s*(.+)$`)
@@ -28,7 +31,7 @@ var (
 
 // Recognize 只识别约定的词典句式或手工指定的查询条件。没有匹配时请人说明，不自动发送。
 func Recognize(text, mode string) (Operation, error) {
-	if !textOK(text) || len(text) > 2048 || (mode != "" && mode != "query" && mode != "edit") {
+	if !textOK(text) || len(text) > dictionaryInputBytes || (mode != "" && mode != "query" && mode != "edit") {
 		return Operation{}, ErrInput
 	}
 	q := strings.TrimSpace(strings.TrimRight(strings.TrimSpace(text), "？?。！!"))

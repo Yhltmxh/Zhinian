@@ -22,7 +22,7 @@ export const progress = {
 function state(v: unknown): v is keyof typeof progress {
   return typeof v === "string" && Object.hasOwn(progress, v);
 }
-/** 核对任务和分组实际使用的模型标识。 */
+/** 核对任务和用量分组的展示标识。旧演示的疑似敏感模型名可能已换成编号。 */
 export function modelName(v: unknown): v is string {
   return (
     typeof v === "string" && /^[a-zA-Z0-9][a-zA-Z0-9_./:-]{0,127}$/u.test(v)
@@ -33,7 +33,7 @@ export function modelName(v: unknown): v is string {
 export function modelJob(
   value: unknown,
   expected?: {
-    /** 已确认的模型标识。 */ model: string;
+    /** 与回执一致的模型展示标识。 */ model: string;
     /** 只复用时必须查回原任务。 */ existing?: string;
   },
 ) {
@@ -137,10 +137,40 @@ const statuses = [
   "unknown",
 ];
 
-function taskUsage(v: unknown) {
+/** 服务拒绝和本机清理只映射到固定提示，不展示原始错误。 */
+export const refusal = {
+  unavailable:
+    "回答已送达，但未能正式保存，暂存已清除。再次发送有重复调用风险。",
+  declined: "本批未保存，已清除暂存回答。仍可核对原请求与用量。",
+  stage: "暂存许可已到期或撤销，本批未保存，已清除暂存回答。",
+  source: "笔记原件或选材许可已变化，本批未保存，已清除暂存回答。",
+  auth: "合成凭据未获接受。请核对账号和凭据，重新预览后另行决定。",
+  balance: "模拟余额不足。实际余额请到原平台核对，知年不查询余额。",
+  rate: "模拟服务限流。已暂停同一服务的请求，不会自动重试或改用其他模型。",
+};
+
+function taskUsage(v: unknown, words: boolean) {
   if (
     !record(v) ||
-    Object.keys(v).length !== 6 ||
+    Object.keys(v).length !==
+      6 + Number("reason" in v) + Number("requestNumber" in v) ||
+    ("reason" in v &&
+      !(
+        (!words && v.state === "received" && v.reason === "unavailable") ||
+        (words &&
+          v.state === "invalid" &&
+          (v.reason === "declined" ||
+            v.reason === "stage" ||
+            v.reason === "source")) ||
+        (v.state === "rejected" &&
+          (v.reason === "auth" || v.reason === "balance")) ||
+        (v.state === "limited" && v.reason === "rate")
+      )) ||
+    ("requestNumber" in v &&
+      !(
+        typeof v.requestNumber === "string" &&
+        /^trial-request-[1-9][0-9]{0,17}$/u.test(v.requestNumber)
+      )) ||
     !digest(v.job) ||
     !digest(v.attempt) ||
     !instant(v.started) ||
@@ -158,11 +188,23 @@ function taskUsage(v: unknown) {
     return invalid();
   return {
     ...g,
+    reason:
+      v.reason === "auth" ||
+      v.reason === "balance" ||
+      v.reason === "rate" ||
+      v.reason === "unavailable" ||
+      v.reason === "declined" ||
+      v.reason === "stage" ||
+      v.reason === "source"
+        ? v.reason
+        : undefined,
+    requestNumber:
+      typeof v.requestNumber === "string" ? v.requestNumber : undefined,
     job: v.job,
     attempt: v.attempt,
     started: v.started,
     state: v.state,
-  };
+  } as const;
 }
 
 // 只核对同一响应中的分项和汇总。禁止把先前页面读数累加到最新一轮。
@@ -242,7 +284,7 @@ export function modelJobs(value: unknown) {
     simulation,
     gap,
     jobs,
-    usage: verifyUsage(usage, jobs, simulation, gap, matches),
+    usage: verifyUsage(usage, jobs, simulation, gap, matches, "words"),
     head: { identity: value.head.identity, revision: value.head.revision },
   };
 }
@@ -251,7 +293,7 @@ export function modelJobs(value: unknown) {
 export function verifyUsage<
   T extends {
     /** 签收任务号。 */ id: string;
-    /** 同一次尝试核准的模型标识。 */ model: string;
+    /** 同一次尝试的模型展示标识。 */ model: string;
   },
 >(
   usage: unknown,
@@ -259,6 +301,7 @@ export function verifyUsage<
   simulation: boolean,
   gap: boolean,
   consistent: (job: T, state: string | undefined) => boolean,
+  purpose: "words" | "chat" = "chat",
 ) {
   if (
     !record(usage) ||
@@ -269,7 +312,7 @@ export function verifyUsage<
   )
     return invalid();
   const all = totals(usage.all),
-    tasks = usage.tasks.map(taskUsage),
+    tasks = usage.tasks.map((v: unknown) => taskUsage(v, purpose === "words")),
     models = usage.models.map((raw: unknown) => {
       if (!record(raw) || Object.keys(raw).length !== 2) return invalid();
       return grouped(raw);
@@ -319,7 +362,8 @@ export function selectionFor(
     !digest(note) ||
     !grantID(read) ||
     !Array.isArray(fields) ||
-    fields.length !== 2
+    fields.length === 0 ||
+    fields.length > 65
   )
     return invalid();
   const selection = {
@@ -332,7 +376,8 @@ export function selectionFor(
   };
   if (
     !allowed(selection, status) ||
-    new Set(selection.fields.map((f) => f.id)).size !== 2
+    new Set(selection.fields.map((f) => f.id)).size !== fields.length ||
+    new Set(selection.fields.map((f) => f.grant)).size !== fields.length
   )
     return invalid();
   return selection;

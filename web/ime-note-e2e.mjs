@@ -28,9 +28,17 @@ const link = (p, name) => p.getByRole("link", { name, exact: true });
 const check = (p, name) => p.getByRole("checkbox", { name, exact: true });
 
 // 每次单独起空白实例，三个根互不嵌套，不继承个人环境。
-async function instance(browser, executable, run, simulation = false) {
+async function instance(
+  browser,
+  executable,
+  run,
+  simulation = false,
+  blank = false,
+  restartDemo,
+  existingData,
+) {
   const dir = await mkdtemp(join(tmpdir(), "知年选材-"));
-  const data = join(dir, "data"),
+  const data = existingData ?? join(dir, "data"),
     vault = join(dir, "合成主库"),
     target = join(dir, "合成导出"),
     profile = join(dir, "用户区");
@@ -50,10 +58,7 @@ async function instance(browser, executable, run, simulation = false) {
     [
       "-data",
       data,
-      "-vault",
-      vault,
-      "-ime-export",
-      target,
+      ...(blank ? [] : ["-vault", vault, "-ime-export", target]),
       "-no-browser",
       ...(simulation ? ["-ime-demo"] : []),
     ],
@@ -171,6 +176,26 @@ async function instance(browser, executable, run, simulation = false) {
       );
     }
     assert.ok(!bad);
+    if (restartDemo) {
+      stage = "演示模式重开当前设置";
+      await context.close();
+      child.kill("SIGINT");
+      const timer = setTimeout(() => child.kill("SIGKILL"), 8000);
+      try {
+        await done;
+      } finally {
+        clearTimeout(timer);
+      }
+      await instance(
+        browser,
+        executable,
+        restartDemo,
+        true,
+        false,
+        undefined,
+        data,
+      );
+    }
     return result;
   } catch (e) {
     const line = /ime-note-e2e\.mjs:(\d+):/u.exec(e.stack ?? "")?.[1];
@@ -189,7 +214,8 @@ async function instance(browser, executable, run, simulation = false) {
   }
 }
 
-async function begin(page) {
+/** 从合成主库只选样本标题和标签，不提交正文。 */
+export async function begin(page) {
   await button(page, "从笔记整理").press("Enter");
   await button(page, "允许读取主库并列出笔记").click();
   await page.getByLabel("选择主库笔记").selectOption({ label: "合成编号.md" });
@@ -333,7 +359,8 @@ const reviewList = (page) =>
   page.getByRole("region", { name: "待审词条", exact: true });
 const phonetics = "chong qing yin hang";
 
-async function firstVersion(page, open = true) {
+/** 手填合成基准版，按需要另行申请读取。 */
+export async function firstVersion(page, open = true) {
   await button(page, "快捷短语").click();
   await labeled(page, "短语").fill("知年评估");
   await labeled(page, "短码").fill("znpg");
@@ -504,7 +531,8 @@ async function trialFiles(root, job) {
   );
 }
 
-async function signAndRead(page, target, n, last = "") {
+/** 对照独立目录的发布次数，返回获准导出的两张表。 */
+export async function signAndRead(page, target, n, last = "") {
   await labeled(page, "历史版本").selectOption(String(n));
   await button(page, (last ? "回退导出第 " : "导出第 ") + n + " 版").click();
   await labeled(page, "部署基准").selectOption(last || "first");
@@ -815,6 +843,8 @@ async function offlineVisibility({ page, pair, step, file, posts }) {
   const list = reviewList(page),
     code = labeled(list, "候选 2 短码");
   await code.fill("zncs");
+  const heading = list.getByRole("heading", { level: 3 });
+  assert.match(await heading.innerText(), /2 项/u);
   for (const edited of [false, true]) {
     step(edited ? "清单失联时另改原件" : "清单恢复须先查原件再恢复改码");
     await page.route("**" + dispatchPath, (route) => route.abort(), {
@@ -848,6 +878,7 @@ async function offlineVisibility({ page, pair, step, file, posts }) {
       assert.equal(await code.inputValue(), "zncs");
     } else {
       await list.getByText(/旧建议已隐藏/u).waitFor();
+      assert.doesNotMatch(await heading.innerText(), /\d+ 项/u);
       assert.equal(await code.count(), 0);
     }
   }
@@ -2210,8 +2241,98 @@ async function lostApprovalDuringRevocation({ page, pair, step }) {
   await other.getByRole("button", { name: /撤销模拟批准/u }).waitFor();
 }
 
+/** 普通实例不挂载两库或输出目录，无模型时仍能新建会话。不得打开真实密钥窗口。 */
+export async function checkLocalDeepSeek(browser, executable) {
+  await instance(
+    browser,
+    executable,
+    async ({ page, step, posts }) => {
+      step("空白实例的本机会话与查词");
+      await link(page, "对话").click();
+      await button(page, "新建并允许本机保存").click();
+      await button(page, "允许读取并打开").click();
+      await page.getByLabel("本轮输入", { exact: true }).fill("查看词典");
+      const response = page.waitForResponse(
+        (r) => r.url().endsWith("/api/chat/dictionary") && r.ok(),
+        { timeout: 7000 },
+      );
+      await button(page, "允许接收并在本机核对").click();
+      await response;
+      step("固定接收方与合成账号");
+      await page.setViewportSize({ width: 360, height: 800 });
+      await link(page, "设置").click();
+      const s = page.getByRole("region", { name: "模型 API 设置" });
+      await s.getByText(/模型训练、评估和改进/u).waitFor();
+      await button(s, "编辑模型设置").click();
+      const group = s.getByRole("group", { name: "全局默认" });
+      const endpoint = group.getByLabel("HTTPS 端点");
+      const fixedAddress = "https://api.deepseek.com/chat/completions";
+      assert.equal(await endpoint.inputValue(), fixedAddress);
+      assert.equal(await endpoint.isEditable(), false);
+      assert.equal(
+        await group.getByLabel("模型标识").inputValue(),
+        "deepseek-flash",
+      );
+      await group.getByLabel("账号标识").fill("合成预览");
+      await check(s, "词典使用专用设置").check();
+      const dict = s.getByRole("group", { name: "词典专用" });
+      step("窄窗同时看全两组固定端点，不用在只读框内滚动");
+      for (const target of [group, dict]) {
+        const address = target.getByLabel("HTTPS 端点");
+        assert.equal(await address.inputValue(), fixedAddress);
+        assert.equal(await address.isEditable(), false);
+        assert.ok(
+          await address.evaluate(
+            (el) =>
+              el.scrollWidth <= el.clientWidth &&
+              el.scrollHeight <= el.clientHeight,
+          ),
+        );
+      }
+      assert.equal(await dict.getByLabel("账号标识").inputValue(), "");
+      await dict.getByLabel("账号标识").fill("独立词典");
+      await dict.getByLabel("模型标识").selectOption("deepseek-v4-pro");
+      await button(s, "保存模型设置").click();
+      await s.getByText(/已保存模型设置/u).waitFor();
+      await s.getByText(/独立词典/u).waitFor();
+      assert.equal(await s.locator("input").count(), 0);
+      assert.equal(await button(s, "仅本次运行").count(), 2);
+      assert.equal(await button(s, "在本机保存").count(), 2);
+      assert.equal(await s.getByText("未配置", { exact: true }).count(), 2);
+      assert.ok(
+        await page.evaluate(() => document.body.scrollWidth <= innerWidth),
+      );
+      assert.ok(
+        !posts.some((p) =>
+          [
+            "/api/chat/send",
+            "/api/settings/credentials",
+            "/api/ime/model-jobs",
+          ].includes(p),
+        ),
+      );
+    },
+    false,
+    true,
+    async ({ page, step, posts }) => {
+      step("已保存 DeepSeek 后切回演示并明确选择示例");
+      await link(page, "设置").click();
+      const s = page.getByRole("region", { name: "模型 API 设置" });
+      await s.getByText(/deepseek-v4-pro/u).waitFor();
+      await button(s, "编辑模型设置").click();
+      await button(s, "填入离线示例").click();
+      await button(s, "保存模型设置").click();
+      await s.getByText(/已保存模型设置，修订 2/u).waitFor();
+      await s.getByText(/demo-general/u).waitFor();
+      assert.equal(posts.filter((p) => p === "/api/settings/models").length, 1);
+      assert.ok(!posts.includes("/api/settings/credentials"));
+    },
+  );
+}
+
 /** 只在新建的临时数据根运行模型设置与本机请求试用。 */
 export async function checkModelFlow(browser, executable) {
+  await checkLocalDeepSeek(browser, executable);
   await instance(browser, executable, lostApprovalDuringRevocation);
   await instance(browser, executable, modelDraftConflict);
   await instance(browser, executable, modelApprovalFlow);

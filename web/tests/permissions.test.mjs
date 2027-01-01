@@ -265,3 +265,83 @@ test("本机会话和问答派发的决定独立展示，不能借用笔记批�
   ])
     assert.throws(() => permissions({ head, grants: [g] }));
 });
+
+test("三种离线用途的暂存许可只准同一条回应，不能充作派发、保存结果或阅读", () => {
+  const at = Math.floor(Date.parse(grant.time) / 1000);
+  const read = (x) => permissions({ head, grants: [x] }).grants[0];
+  for (const collection of [
+    "chat.ask",
+    "dictionary.intent",
+    "dictionary.suggest",
+  ]) {
+    const stage = {
+      ...grant,
+      source: "model-response",
+      action: "store",
+      collection,
+      count: 1,
+      expires: at + 900,
+    };
+    assert.deepEqual(read(stage), stage);
+    assert.match(sourceLabel(stage), /暂存/u);
+    for (const patch of [
+      { expires: undefined },
+      { expires: at },
+      { expires: at + 901 },
+      { action: "offline" },
+      { action: "read" },
+      { collection: "other" },
+      { count: 2 },
+      { reply: "原文" },
+    ])
+      assert.throws(() => read({ ...stage, ...patch }));
+  }
+});
+
+test("一次签收的派发与暂存可同时展示，也可各自撤销和重开", () => {
+  const reading = {
+    ...grant,
+    source: "markdown",
+    action: "read",
+    collection: "vault",
+  };
+  const field = {
+    ...reading,
+    id: "G" + "b".repeat(64),
+    source: "ime-note",
+    collection: "title",
+  };
+  const dispatch = {
+    ...grant,
+    id: "G" + "c".repeat(64),
+    source: "ime-model",
+    action: "offline",
+    collection: "dictionary",
+    expires: Math.floor(Date.parse(grant.time) / 1000) + 600,
+  };
+  const stage = {
+    ...dispatch,
+    id: "G" + "d".repeat(64),
+    source: "model-response",
+    action: "store",
+    collection: "dictionary.suggest",
+  };
+  const read = (grants, revision = 3) =>
+    permissions({ head: { ...head, revision }, grants }).grants;
+  const all = [stage, dispatch, field, reading];
+  assert.deepEqual(read(all), all);
+  assert.deepEqual(read([stage, field, reading]), [stage, field, reading]);
+  assert.deepEqual(read([dispatch, field, reading], 4), [
+    dispatch,
+    field,
+    reading,
+  ]);
+  for (const malformed of [
+    [stage, stage, field, reading],
+    [stage, dispatch, field, reading, { ...stage, id: "G" + "e".repeat(64) }],
+    [{ ...stage, collection: "chat.ask" }, dispatch, field, reading],
+    [{ ...stage, expires: stage.expires - 1 }, dispatch, field, reading],
+  ])
+    assert.throws(() => read(malformed));
+  assert.throws(() => read(all, 2));
+});

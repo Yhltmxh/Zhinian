@@ -10,7 +10,32 @@ import (
 	"github.com/Yhltmxh/Zhinian/internal/policy"
 )
 
-// 问答与理解本句均不使用笔记证据。查询只核本用途，派发还须核同服务限流。
+// 打开会话只核对本会话的任务和原尝试。其他模式的中断不能阻止纯本机查询。
+func (a *App) sessionUsage(ctx context.Context, jobs []chatRecord) (model.Report, error) {
+	if len(jobs) == 0 {
+		return model.Report{Simulation: true}, ctx.Err()
+	}
+	report, err := model.UsageReport(ctx, a.data)
+	if err != nil {
+		return model.Report{}, modelError(err)
+	}
+	attempts := make(map[string]model.TaskUsage, len(report.Tasks))
+	for _, row := range report.Tasks {
+		if _, exists := attempts[row.Job]; exists {
+			return model.Report{}, ErrStorage
+		}
+		attempts[row.Job] = row
+	}
+	for _, r := range jobs {
+		row := attempts[r.Job.ID]
+		if row.Job != "" && !row.Belongs(r.Step, r.Job.Approval, r.Result, r.Recipient) || !a.chatMatches(r, row.State) {
+			return model.Report{}, ErrStorage
+		}
+	}
+	return report, nil
+}
+
+// 问答与理解本句均不使用笔记证据。预览和派发仍需核对所有模式的未决任务和同服务限流。
 func (a *App) chatUsage(ctx context.Context, recipient model.Recipient) (model.Report, error) {
 	words, err := a.modelRecords(ctx)
 	if err != nil {
@@ -45,7 +70,7 @@ func (a *App) CancelChat(ctx context.Context, c ModelCancellation) (ModelJob, er
 	if !c.valid() || !digestID.MatchString(c.Job) || c.Item > 1 {
 		return ModelJob{}, ErrInvalid
 	}
-	if !a.imeDemo || a.stopped {
+	if a.mode() == "local" || a.stopped {
 		return ModelJob{}, ErrDenied
 	}
 	s, err := a.policy.Status()
@@ -62,13 +87,21 @@ func (a *App) CancelChat(ctx context.Context, c ModelCancellation) (ModelJob, er
 	if err != nil {
 		return ModelJob{}, err
 	}
-	if chatSession(s, r.Session).Read == "" {
+	if r.Recipient.Mode != a.mode() || a.chatSession(s, r.Session).Read == "" {
 		return ModelJob{}, ErrDenied
 	}
 	if r.Cancel != nil && *r.Cancel == c.CancelCommand {
-		return r.Job, nil
+		return r.Job.forView(), nil
 	}
 	if r.Cancel != nil || r.Job.Revision != c.ExpectedRevision || r.Job.State != "queued" && r.Job.State != "running" {
+		return ModelJob{}, ErrConflict
+	}
+	// 正式回答与进度分开提交。强停后若回答已落稳，只能补进度，不能再接受停止决定。
+	savedAnswer, err := chat.AnswerDigest(a.data, r.Session, r.Job.ID, r.Input, "", nil)
+	if err != nil {
+		return ModelJob{}, chatError(err)
+	}
+	if savedAnswer != "" {
 		return ModelJob{}, ErrConflict
 	}
 	r.Cancel = &c.CancelCommand
@@ -81,12 +114,15 @@ func (a *App) CancelChat(ctx context.Context, c ModelCancellation) (ModelJob, er
 	if a.inFlight.approval == r.Job.Approval && a.inFlight.cancel != nil {
 		a.inFlight.cancel()
 	}
-	return saved.Job, err
+	if a.trial != nil {
+		a.notifyCleanup()
+	}
+	return saved.Job.forView(), err
 }
 
 // 使用已有的单一后台循环。一轮在途时不领取下一轮，网络等待不持有任务锁。
 func (a *App) runChats(ctx context.Context) error {
-	if !a.imeDemo {
+	if a.mode() == "local" {
 		return nil
 	}
 	a.mu.Lock()
@@ -98,7 +134,7 @@ func (a *App) runChats(ctx context.Context) error {
 	// 排队前的核账依赖所有中断项都已有明确结论，不能让会话号决定能否恢复。
 	for _, phase := range []string{"running", "paused", "restricted", "queued"} {
 		for _, r := range jobs {
-			if r.Job.State != phase || r.Job.Cancelled && phase == "restricted" {
+			if r.Recipient.Mode != a.mode() || r.Job.State != phase || r.Job.Cancelled && phase == "restricted" {
 				continue
 			}
 			if err := a.processChat(ctx, r); err != nil {
@@ -115,7 +151,7 @@ func (a *App) restoreChat(ctx context.Context, r chatRecord) (model.Request, cha
 	if err != nil {
 		return model.Request{}, chat.Turn{}, permissionError(err)
 	}
-	s := chatSession(status, r.Session)
+	s := a.chatSession(status, r.Session)
 	if s.Read != r.Read || s.Store != r.Store {
 		return model.Request{}, chat.Turn{}, ErrDenied
 	}
@@ -136,8 +172,30 @@ func (a *App) restoreChat(ctx context.Context, r chatRecord) (model.Request, cha
 	if err != nil || result != r.Result {
 		return model.Request{}, chat.Turn{}, ErrConflict
 	}
+	plan, err := req.Plan()
+	if err != nil || plan.Digest() != r.Scope || len(plan.Evidence()) != 1 || plan.Evidence()[0] != r.Evidence {
+		return model.Request{}, chat.Turn{}, ErrConflict
+	}
 	req.Job, req.Approval = r.Job.ID, r.Job.Approval
+	if r.Recipient.Mode == "isolated" {
+		req.CheckTurn = func() bool { return a.originalTurnLocked(r) }
+	}
 	return req, t, nil
+}
+
+// 出队时先重建请求再登记领取。接管和保存时须仍是那一版运行任务及其原始消息。
+// 回调在提交锁内工作，不能获取应用锁，也不能让暂存依据持有原文。
+func (a *App) originalTurnLocked(want chatRecord) bool {
+	if want.Job.State == "queued" {
+		want.Job.Revision++
+		want.Job.State = "running"
+	}
+	r, err := a.readChatJob(want.Job.ID)
+	if err != nil || r != want || r.Job.State != "running" || r.Job.Cancelled {
+		return false
+	}
+	answer, err := a.turnAnswerLocked(r, true)
+	return err == nil && answer == ""
 }
 
 func (a *App) processChat(ctx context.Context, want chatRecord) error {
@@ -175,21 +233,33 @@ func (a *App) processChat(ctx context.Context, want chatRecord) error {
 		if err != nil {
 			return err
 		}
-		send := a.transfer
-		if send == nil {
-			send = model.Fixed(chat.Simulate(*req.Dialogue))
+		var send model.Transport
+		var work context.Context
+		var cancel context.CancelFunc
+		if a.trial != nil {
+			send = a.trial
+			work, cancel = context.WithCancel(ctx)
+		} else {
+			transfer := a.transfer
+			if transfer == nil {
+				transfer = model.Fixed(chat.Simulate(*req.Dialogue))
+			}
+			send = transfer
+			work, cancel = context.WithTimeout(ctx, 30*time.Second)
 		}
-		work, cancel := context.WithTimeout(ctx, 30*time.Second)
-		a.inFlight = modelFlight{approval: r.Job.Approval, chatRead: r.Read, chatStore: r.Store, cancel: cancel}
+		transport := a.startFlight(work, modelFlight{recipient: r.Recipient, approval: r.Job.Approval, chatRead: r.Read, chatStore: r.Store, cancel: cancel})
 		a.mu.Unlock()
 		wait, e := model.Call(work, a.data, a.policy, req, send)
 		before = e != nil
 		if e == nil {
-			_, e = wait(work)
+			_, e = wait(transport)
 		}
 		cancel()
 		a.mu.Lock()
 		a.inFlight = modelFlight{}
+		if a.trial != nil {
+			a.notifyCleanup()
+		}
 		r, err = a.readChatJob(r.Job.ID)
 		if err != nil {
 			return err
@@ -199,7 +269,7 @@ func (a *App) processChat(ctx context.Context, want chatRecord) error {
 		}
 	}
 	// 重启见到 running 只核实原尝试。即使没有留下足够证据，也不从头执行。
-	out, err := model.Recover(a.data, r.Job.ID, r.Job.Approval, r.Result)
+	out, err := a.recoverResponse(r.Job, r.Result)
 	if err != nil {
 		return modelError(err)
 	}
@@ -214,6 +284,9 @@ func (a *App) processChat(ctx context.Context, want chatRecord) error {
 			state = "not_sent"
 		}
 	case "received":
+		if r.Recipient.Mode == "isolated" {
+			return a.finishIsolatedChat(ctx, r, out)
+		}
 		state = "restricted"
 		if !r.Job.Cancelled {
 			// 回答已保存而任务进度未更新时，按当前读权核对即可。撤销保存不能使已有回答消失。
@@ -221,7 +294,7 @@ func (a *App) processChat(ctx context.Context, want chatRecord) error {
 			if e != nil {
 				return permissionError(e)
 			}
-			if read := chatSession(s, r.Session).Read; read != "" {
+			if read := a.chatSession(s, r.Session).Read; read != "" {
 				stored, e := a.openTurn(ctx, r, read)
 				if e != nil {
 					return e
@@ -264,4 +337,98 @@ func (a *App) processChat(ctx context.Context, want chatRecord) error {
 	}
 	_, err = a.saveChatJob(r, state)
 	return err
+}
+
+// 持应用锁先核对已落稳的原消息，再续验暂存。清理两代之后才更新任务，
+// 中断后只核对已有正式回答，不能从已撤下的暂存或演示样本补造内容。
+func (a *App) finishIsolatedChat(ctx context.Context, r chatRecord, out model.Outcome) error {
+	// 已按原尝试确认送达。消息暂不可核时保留原进度，清理循环仍按期撤下暂存。
+	// 下次只复查原任务，不重发。其他任务仍须分别通过核账、查重和接管前复核。
+	if _, err := a.chatPublished(r, out); err != nil {
+		a.notifyCleanup()
+		return ctx.Err()
+	}
+	state, err := a.verifyChatResponse(ctx, r, out)
+	switch {
+	case ctx.Err() != nil:
+		return ctx.Err()
+	case errors.Is(err, ErrDenied), errors.Is(err, policy.ErrDenied):
+		state = "restricted"
+	case err != nil:
+		return err
+	}
+	if state == "invalid" {
+		err = model.Reject(a.data, r.Job.ID, r.Job.Approval, r.Result)
+	} else if out.Staged || out.NeedsCheck {
+		err = a.releaseChat(r, out)
+	}
+	if err != nil {
+		return modelError(err)
+	}
+	if r.Job.State != state {
+		_, err = a.saveChatJob(r, state)
+	}
+	return err
+}
+
+// 提交后撤读不影响已保存的正式回答。只有确实还停在首代输入时，清除暂存才会失去结果。
+func (a *App) releaseChat(r chatRecord, out model.Outcome) error {
+	saved, err := a.chatPublished(r, out)
+	if err != nil {
+		return model.ErrStorage
+	}
+	if !saved {
+		return model.DiscardChat(a.data, r.Job.ID, r.Job.Approval, out)
+	}
+	return model.ClearResponse(a.data, r.Job.ID, r.Job.Approval, out)
+}
+
+func (a *App) verifyChatResponse(ctx context.Context, r chatRecord, out model.Outcome) (string, error) {
+	s, err := a.policy.Status()
+	if err != nil {
+		return "", permissionError(err)
+	}
+	session := a.chatSession(s, r.Session)
+	if session.Read == "" {
+		return "restricted", nil
+	}
+	stored, err := a.openTurn(ctx, r, session.Read)
+	if err != nil {
+		return "", err
+	}
+	if stored.Answer != "" {
+		if !out.Matches(stored.Answer) {
+			return "", ErrStorage
+		}
+		if r.Step == policy.Understand {
+			if _, err := r.intent(stored); err != nil {
+				return "", ErrStorage
+			}
+		}
+		return "completed", nil
+	}
+	if r.Job.Cancelled || !out.Staged || !s.CanStage(r.Job.Approval, r.Scope) {
+		return "restricted", nil
+	}
+	req, t, err := a.restoreChat(ctx, r)
+	if err != nil {
+		return "", err
+	}
+	answer, stage, err := model.ReadResponse(ctx, a.data, a.policy, req)
+	if err != nil {
+		return "", modelError(err)
+	}
+	if !out.Matches(answer) {
+		return "", ErrStorage
+	}
+	// 由会话保存入口按暂存清单的原用途验证原句。合法回执也可能含有不可用的意图。
+	t.Answer = answer
+	msg := chat.Record{Session: r.Session, Turn: t}
+	if err = msg.SaveStaged(ctx, a.data, a.policy, r.Store, stage); err != nil {
+		if errors.Is(err, chat.ErrInput) {
+			return "invalid", nil
+		}
+		return "", chatError(err)
+	}
+	return "completed", nil
 }

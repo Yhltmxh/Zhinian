@@ -1,6 +1,7 @@
 /** 任务页只展示进度和用量。打开原会话后才能读取问题及回答。 */
 import { useAction } from "../action.ts";
 import { request, requestKey } from "../api.ts";
+import { refusal } from "../models/jobs.ts";
 import { Usage } from "../models/Usage.tsx";
 import { useVisibleQuery } from "../useVisibleQuery.ts";
 import { chatJobs, chatTask } from "./records.ts";
@@ -22,7 +23,7 @@ const source = {
   timeout: "核对问答和用量超时。",
 };
 
-/** 本机模拟进度与三种用途的合计。单一任务仅在自己的一组中列明细。 */
+/** 固定演示和本机 HTTPS 验证的进度与三种用途合计。单一任务仅在自己的一组中列明细。 */
 export function ChatTasks({
   token,
   expire,
@@ -32,7 +33,12 @@ export function ChatTasks({
 }) {
   const { data, error, refresh } = useVisibleQuery(token, expire, source);
   const action = useAction(expire);
-  if (!data?.simulation) return error ? <p role="alert">{error}</p> : null;
+  const warning = data?.cleanupPending ? (
+    <p role="alert">
+      本机暂存清理或正式结果仍需核对，后台会重查。请检查存储状态，保留现场。
+    </p>
+  ) : null;
+  if (!data?.simulation) return error ? <p role="alert">{error}</p> : warning;
   function stop(t: Task) {
     const c = {
       job: t.id,
@@ -67,6 +73,7 @@ export function ChatTasks({
           核对模拟用量
         </button>
       </div>
+      {warning}
       {data.gap ? (
         <p role="alert">任务缺少原尝试记录。仅列进度，用量合计暂不可用。</p>
       ) : (
@@ -114,6 +121,8 @@ export function ChatTasks({
                 {t.approval.slice(-8)}
               </p>
               {u && <Usage value={u.totals} />}
+              {u?.reason && <p>{refusal[u.reason]}</p>}
+              {u?.requestNumber && <small>本机请求号 {u.requestNumber}</small>}
               <details>
                 <summary>任务与尝试编号</summary>
                 <p>任务 {t.id}</p>

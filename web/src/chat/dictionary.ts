@@ -327,3 +327,29 @@ function requestedChange(x: unknown) {
     ...(x.code !== undefined ? { code: x.code } : {}),
   };
 }
+
+/** 当前页在本句发送前保留的对象只对一次查询和一次意图理解有效。 */
+interface Match {
+  /** 意图签收号，空串仅在本页预览尚未提交时使用。 */ job: string;
+  /** 当前会话与它的阅读许可。 */ session: string;
+  /** 重授后不得沿用旧读权。 */ read: string;
+  /** 本页重新查询或选择时递增。 */ generation: number;
+}
+
+/** 不含词面、行号、原句或编码。确认理解时只作为本机重新查找的依据。 */
+export interface IntentFocus extends Match {
+  /** 后台绑定会话、版本与词条的本机引用。 */ focus: string;
+  /** 不长于本次预览。 */ expires: number;
+}
+
+/** 此处只筛掉过期或串位的指向，真实词条和读权必须在本机交接时重新核实。 */
+export function hintFocus(saved: IntentFocus | null, now: Match) {
+  return saved &&
+    saved.job === now.job &&
+    saved.session === now.session &&
+    saved.read === now.read &&
+    saved.generation === now.generation &&
+    saved.expires * 1000 > Date.now()
+    ? saved.focus
+    : "";
+}

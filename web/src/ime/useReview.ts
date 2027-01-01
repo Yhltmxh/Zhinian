@@ -84,6 +84,15 @@ export function useReview(
       result.current.focus();
     }
   });
+  const expires = batch?.review.stagedUntil;
+  useEffect(() => {
+    if (!expires) return;
+    const timer = window.setTimeout(
+      () => setUncertain(true),
+      Math.max(0, expires * 1000 - Date.now()),
+    );
+    return () => window.clearTimeout(timer);
+  }, [expires]);
   const base = list?.versions[0];
   const sources = useSourceCheck(token, status, expire, {
     versions:
@@ -152,6 +161,7 @@ export function useReview(
           next.revision !== review.revision ||
           next.saved !== review.saved ||
           next.interrupted !== review.interrupted ||
+          next.stagedUntil !== review.stagedUntil ||
           next.read !== review.read ||
           next.store !== review.store
         ) {

@@ -104,12 +104,12 @@ type IMEOpened struct {
 }
 
 // 只根据已提交的清单查回，不打开正文或重做原命令。
-func (b imeBook) saved(cmd IMESave) (IMESaved, error) {
+func (a *App) savedIME(b imeBook, cmd IMESave) (IMESaved, error) {
 	for i, e := range b.index.Entries {
 		if e.Command.RequestKey != cmd.RequestKey {
 			continue
 		}
-		if cmd.Edit.ID != "" && chatSession(b.status, cmd.Edit.Session).Read == "" {
+		if cmd.Edit.ID != "" && a.chatSession(b.status, cmd.Edit.Session).Read == "" {
 			return IMESaved{}, ErrDenied
 		}
 		if e.Command != cmd {
@@ -136,7 +136,7 @@ func (a *App) SaveIME(ctx context.Context, cmd IMESave) (IMESaved, error) {
 	if err != nil {
 		return IMESaved{}, err
 	}
-	if r, err := b.saved(cmd); r.Version != 0 || err != nil {
+	if r, err := a.savedIME(b, cmd); r.Version != 0 || err != nil {
 		return r, err
 	}
 	if a.backup != "" {
@@ -157,7 +157,7 @@ func (a *App) SaveIME(ctx context.Context, cmd IMESave) (IMESaved, error) {
 			if check != nil {
 				return IMESaved{}, check
 			}
-			if r, check := current.saved(cmd); r.Version != 0 || check != nil {
+			if r, check := a.savedIME(current, cmd); r.Version != 0 || check != nil {
 				return r, check
 			}
 		}

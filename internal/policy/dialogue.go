@@ -18,6 +18,12 @@ type Message struct {
 // ChatStore 返回该会话当前的保存许可，空值禁止追加。
 func (s Status) ChatStore(session string) string { return s.chatStores[session] }
 
+// ChatIn 只核实该模式下确有此会话，另需按用途核对读写许可。
+func (s Status) ChatIn(session, mode string) bool {
+	current, ok := s.chatModes[session]
+	return ok && current == mode
+}
+
 // ChatSessions 返回已建离线会话的标识，不授予消息读权。
 func (s Status) ChatSessions() []string {
 	var ids []string
@@ -59,7 +65,7 @@ type dialogueProof struct {
 
 // Bind 绑定消息角色、顺序、引用、用途与接收方。仅保留摘要，禁止调用者修改底层切片影响原清单。
 func (q Dialogue) Bind(recipient string) (ModelPlan, error) {
-	if q.Step == Understand && (len(q.History) != 0 || q.Template != "intent-v1") {
+	if q.Step == Understand && (len(q.History) != 0 || q.Template != "intent-v1" && q.Template != "intent-v2") {
 		return ModelPlan{}, ErrDenied
 	}
 	if (q.Step != Ask && q.Step != Understand) || q.Template == "" || !versionPattern.MatchString(q.Version) || !versionPattern.MatchString(q.Session) || !versionPattern.MatchString(recipient) || q.Store == "" || q.Read == "" || len(q.History) > 32 || len(q.Messages) != 2+2*len(q.History) {

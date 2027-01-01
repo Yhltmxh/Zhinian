@@ -49,7 +49,7 @@ func (a *App) editBook(ctx context.Context, session string, write bool) (imeBook
 	if err != nil {
 		return imeBook{}, nil, err
 	}
-	s := chatSession(b.status, session)
+	s := a.chatSession(b.status, session)
 	if !digestID.MatchString(session) || s.Read == "" || write && s.Store == "" {
 		return imeBook{}, nil, ErrDenied
 	}
@@ -129,7 +129,7 @@ func (a *App) appendEdit(ctx context.Context, b imeBook, log []editEvent, e edit
 	if err != nil || len(body) > local.SnapshotLimit || !e.Cancelled && len(body) > local.SnapshotLimit/2 {
 		return ErrCapacity
 	}
-	if chatSession(b.status, e.Session).Store == "" {
+	if a.chatSession(b.status, e.Session).Store == "" {
 		return ErrDenied
 	}
 	release, err := a.policy.AcquireReads(ctx, b.status.Head, b.proof.wants)
@@ -206,7 +206,7 @@ func (a *App) changeDictionary(ctx context.Context, c EditCommand) (EditRef, err
 	if b.status.HasDecision(c.RequestKey) {
 		return EditRef{}, ErrConflict
 	}
-	if chatSession(b.status, c.Session).Store == "" {
+	if a.chatSession(b.status, c.Session).Store == "" {
 		return EditRef{}, ErrDenied
 	}
 	if b.status.Head.Identity != c.ExpectedIdentity || b.status.Head.Revision != c.ExpectedRevision {

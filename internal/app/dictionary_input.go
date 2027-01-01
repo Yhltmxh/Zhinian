@@ -9,6 +9,13 @@ func (a *App) AllowEditInput(ctx context.Context, c DictionaryAccess) (string, e
 	if err := a.canChat(); err != nil {
 		return "", err
 	}
+	s, e := a.policy.Status()
+	if e != nil {
+		return "", permissionError(e)
+	}
+	if !s.ChatIn(c.Session, a.mode()) {
+		return "", ErrDenied
+	}
 	id, err := a.policy.AllowEditInput(ctx, c.Head, c.Session)
 	return id, permissionError(err)
 }

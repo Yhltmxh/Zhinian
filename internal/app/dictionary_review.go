@@ -73,7 +73,7 @@ func (a *App) checkReviewScope(b imeBook, s reviewScope) error {
 	if err := a.policy.CheckLookup(s.session, s.Intake, false); err != nil {
 		return permissionError(err)
 	}
-	if chatSession(b.status, s.session).Read != s.Read || b.ref(b.revision()) != s.Origin.Against {
+	if a.chatSession(b.status, s.session).Read != s.Read || b.ref(b.revision()) != s.Origin.Against {
 		return ErrConflict
 	}
 	return nil
@@ -108,7 +108,7 @@ func (a *App) ReviewDictionary(ctx context.Context, c DictionaryReview) (Diction
 
 func (a *App) reviewed(scope reviewScope, r IMEReviewed) DictionaryReviewed {
 	q := scope.Origin
-	ref := a.candidateRef(dictionaryPlan{session: scope.session, read: scope.Read}, q.Against, IMECandidates{ID: q.ID, Read: q.Read, Store: q.Store, Revision: r.Revision}, q.Item)
+	ref := a.candidateRef(dictionaryPlan{session: scope.session, read: scope.Read}, q.Against, IMECandidates{IMEInput: q.IMEInput, ID: q.ID, Read: q.Read, Store: q.Store, Revision: r.Revision}, q.Item)
 	return DictionaryReviewed{IMEReviewed: r, Ref: ref}
 }
 
@@ -124,7 +124,7 @@ func (a *App) reviewReceipt(ctx context.Context, c DictionaryReview, hash string
 		return DictionaryReviewed{}, err
 	}
 	defer b.proof.close()
-	if chatSession(b.status, c.Session).Read == "" {
+	if a.chatSession(b.status, c.Session).Read == "" {
 		return DictionaryReviewed{}, ErrDenied
 	}
 	events, err := a.reviewLog()

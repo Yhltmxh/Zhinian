@@ -296,11 +296,13 @@ func TestLoopbackProtocolThreePurposesAndUsage(t *testing.T) {
 		if e != nil {
 			t.Fatal(e)
 		}
-		if e := releaseResponse(d, first.Job, first.Approval, a.Intent.Result, "错误回执"); e == nil {
+		other := v
+		other.answer = hashBytes([]byte("错误回执"))
+		if e := ClearResponse(d, first.Job, first.Approval, other); e == nil {
 			t.Fatal("不能用另一结果清除原暂存")
 		}
 		for range 2 {
-			if e := releaseResponse(d, first.Job, first.Approval, a.Intent.Result, saved.Answer); e != nil {
+			if e := ClearResponse(d, first.Job, first.Approval, v); e != nil || !v.Matches(saved.Answer) {
 				t.Fatal(e)
 			}
 		}

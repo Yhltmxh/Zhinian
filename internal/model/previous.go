@@ -24,7 +24,7 @@ type Previous struct {
 	Job string
 	// Pending 表示证据重叠，暂停新派发。与可读的已有结果分别判断。
 	Pending bool
-	// Retry 非空时须提示可能重复调用，并将核对过的这组失败证据交给用户另批。
+	// Retry 非空时须提示可能重复调用，并将失败或无法取回的证据交给用户另批。
 	Retry string
 	limit string
 	// 同组限流刚由另一项解除时，已批准过该组限制的并发请求仍可继续。
@@ -58,16 +58,17 @@ func (q Request) Previous(ctx context.Context, d *local.Data) (Previous, error) 
 	lock := d.CommitLock()
 	lock.Lock()
 	defer lock.Unlock()
-	_, prev, err := scan(ctx, d, intent{Result: result, Service: q.Recipient.service(), Step: plan.Step(), Evidence: plan.Evidence()})
+	_, prev, err := q.scan(ctx, d, intent{Result: result, Service: q.Recipient.service(), Step: plan.Step(), Evidence: plan.Evidence()})
 	return prev, err
 }
 
 func (a attempt) failed() bool {
-	return a.State == limited || a.State == rejected || a.State == invalid
+	// 已确认送达但在正式保存前被清除的回答不能复用。保留原送达状态，按失败证据另批。
+	return a.State == limited || a.State == rejected || a.State == invalid || a.Reason == "unavailable"
 }
 
-// 调用方持提交锁。签收回执按原任务核对，失败依据按稳定顺序累计，不能靠挑选旧记录另发。
-func scan(ctx context.Context, d *local.Data, c intent) (attempt, Previous, error) {
+// 调用方持提交锁。签收回执按原任务核对，风险依据按稳定顺序累计，不能靠挑选旧记录另发。
+func (q Request) scan(ctx context.Context, d *local.Data, c intent) (attempt, Previous, error) {
 	ids, err := d.SnapshotIDs("attempts")
 	if err != nil {
 		return attempt{}, Previous{}, ErrStorage
@@ -102,9 +103,22 @@ func scan(ctx context.Context, d *local.Data, c intent) (attempt, Previous, erro
 			prior = a
 		case a.Intent.Approval == c.Approval:
 			return attempt{}, Previous{}, ErrConflict
-		case a.State == received && a.Intent.Result == c.Result:
-			prev.Job = a.Intent.Job
 		case c.overlaps(a.Intent):
+			if a.State == received && !a.failed() {
+				// 送达有据不等于原回答仍可复用。即使已经清完两代，正式结果也可能刚被移走。
+				// 绑定原尝试和回答摘要，不能用换钥、新会话或别的失败凭据绕过风险确认。
+				if a.Intent.Mode == "isolated" && (q.Available == nil || !q.Available(a.responseRef(), a.outcome())) {
+					if a.Response != "" {
+						// 许可已失效，清理还未结算。先暂停签收，待正式结果核清再决定是否另批。
+						prev.Pending = true
+					} else {
+						failures.WriteString(a.ID)
+						failures.WriteString(a.Answer)
+					}
+				} else if a.Intent.Result == c.Result {
+					prev.Job = a.Intent.Job
+				}
+			}
 			if a.State == prepared || a.State == sending || a.State == unknown {
 				prev.Pending = true
 			}
@@ -128,4 +142,18 @@ func scan(ctx context.Context, d *local.Data, c intent) (attempt, Previous, erro
 		prev.Retry = hashBytes([]byte(failures.String()))
 	}
 	return prior, prev, ctx.Err()
+}
+
+// 登记与接管前共用。风险证据有变时须回到预览，不能借旧决定派发。
+func (p Previous) check(retry string) error {
+	if p.Job != "" {
+		return &Reuse{Job: p.Job}
+	}
+	if p.Pending {
+		return ErrPending
+	}
+	if p.Retry != retry && (p.resolvedRetry == "" || p.resolvedRetry != retry) {
+		return ErrConflict
+	}
+	return nil
 }

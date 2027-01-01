@@ -1,0 +1,332 @@
+package httpui
+
+import (
+	"bufio"
+	"context"
+	"flag"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Yhltmxh/Zhinian/internal/app"
+	"github.com/Yhltmxh/Zhinian/internal/local"
+	"github.com/Yhltmxh/Zhinian/internal/model"
+)
+
+// 只有 Go 测试二进制提供这项参数。不能指定接收地址、凭据、请求内容或文件位置。
+var workbenchCase = flag.String("offline-sample", "", "隔离工作台合成样本")
+
+// 默认自动从 Go 签收并核实。浏览器另从独立进程交接，真正结束进程后才允许重开。
+func TestDeepSeekWorkbench(t *testing.T) {
+	sample := *workbenchCase
+	root := t.TempDir()
+	var output, vault string
+	if sample != "" {
+		dir, err := os.Getwd()
+		if err != nil || !strings.HasPrefix(filepath.Base(dir), "zhinian-3b-") || os.Getenv("LOCALAPPDATA") != filepath.Join(dir, "profile") {
+			t.Fatal("须从隔离试用目录启动")
+		}
+		root = dir
+		switch sample {
+		case "words", "empty", "decline", "visibility", "candidate", "first-candidate":
+			vault = filepath.Join(root, "vault")
+			output = filepath.Join(root, "output")
+		case "intent", "other", "manual":
+			output = filepath.Join(root, "output")
+		case "first", "second", "close", "start-go", "continue", "cancel", "lost", "check-go", "finish-go":
+		default:
+			t.Fatal("未知试用样本")
+		}
+	} else {
+		sample = "start-go"
+		t.Setenv("LOCALAPPDATA", t.TempDir())
+	}
+	d, err := local.OpenWorkspaceWithIME(filepath.Join(root, "data"), vault, "", "", output)
+	if err != nil {
+		t.Fatal("未能打开隔离目录")
+	}
+	t.Cleanup(func() {
+		if d.Close() != nil {
+			t.Error("隔离目录关闭失败")
+		}
+	})
+	name := sample
+	if name == "finish-go" {
+		name = "continue"
+	}
+	a, receiver := newReceiver(t, d, name)
+	startOfflineWorker(t, &Server{App: a})
+	switch sample {
+	case "start-go":
+		c := previewFromGo(t, a)
+		receiver.check(t, 0)
+		if _, err = a.SubmitChat(t.Context(), c); err != nil {
+			t.Fatal(err)
+		}
+		waitConversation(t, a, c.Session, 1)
+		checkGoChat(t, a, "start-go")
+		receiver.check(t, 1)
+		if *workbenchCase == "" {
+			return
+		}
+	case "continue", "finish-go", "second", "check-go":
+		previous := "start-go"
+		if sample == "second" {
+			previous = "first"
+		}
+		if sample == "check-go" {
+			previous = "continue"
+		}
+		v := checkGoChat(t, a, previous)
+		receiver.check(t, 0)
+		if sample == "finish-go" {
+			finishFromGo(t, a, v)
+			receiver.check(t, 1)
+		}
+	}
+	runWorkbench(t, a, receiver, d, sample)
+}
+
+// 由 Go 重读原轮次和三项 Token，用原任务追溯回答，不能从接收端或浏览器缓存补出记录。
+func checkGoChat(t *testing.T, a *app.App, sample string) app.ChatView {
+	t.Helper()
+	ctx := t.Context()
+	list, err := a.ListChats(ctx)
+	if err != nil || a.ConfirmDelivery(ctx, list) != nil || len(list.Sessions) != 1 || list.Mode != "isolated" {
+		t.Fatal("原会话不可重开")
+	}
+	names := []string{sample}
+	if sample == "second" {
+		names = []string{"first", "second"}
+	}
+	if sample == "continue" || sample == "finish-go" {
+		names = []string{"start-go", "continue"}
+	}
+	v, err := a.ChatTurns(ctx, list.Sessions[0].ID)
+	if err != nil || a.ConfirmDelivery(ctx, v) != nil || len(v.Turns) != len(names) || len(v.Usage.Tasks) != len(names) {
+		t.Fatal("会话轮次不符")
+	}
+	for i, row := range v.Turns {
+		expected := sampleResponse(names[i])
+		if row.Question != expected.turns[len(expected.turns)-1] || row.Answer != expected.answer || row.Task.ID != row.Job || row.Task.State != "completed" || len(row.History) != i || i == 1 && row.History[0] != v.Turns[0].Job {
+			t.Fatal("未重读完整的原始一轮")
+		}
+		index := slices.IndexFunc(v.Usage.Tasks, func(u model.TaskUsage) bool { return u.Job == row.Job })
+		if index < 0 {
+			t.Fatal("原尝试丢失")
+		}
+		checkUsage(t, v.Usage.Tasks[index], expected)
+	}
+	return v
+}
+
+func checkUsage(t *testing.T, u model.TaskUsage, s localAnswer) {
+	t.Helper()
+	v := u.Totals
+	if u.State != "received" || u.RequestNumber != "trial-request-"+strconv.Itoa(s.number) || v.Count != 1 || v.Uncertain != 0 || v.Input.Known != strconv.Itoa(s.input) || v.Output.Known != strconv.Itoa(s.output) || v.Total.Known != strconv.Itoa(s.input+s.output) || v.Input.Missing+v.Output.Missing+v.Total.Missing != 0 {
+		t.Fatal("原请求与三项用量不符")
+	}
+}
+
+func finishFromGo(t *testing.T, a *app.App, v app.ChatView) {
+	t.Helper()
+	ctx := t.Context()
+	access, err := a.ModelAccess(ctx)
+	if err != nil || access.Keys.Revision != 1 || access.Keys.Global.State != "missing" || access.Keys.Global.Version == "" {
+		t.Fatal("重启后应只有上次的凭据版本")
+	}
+	if _, err = a.ChangeModelKey(ctx, app.KeyChange{Revision: 1, Slot: "global", Action: "memory", Expected: access.Keys.Global.Version}); err != nil {
+		t.Fatal(err)
+	}
+	in, err := a.AllowChatInput(ctx, app.ChatRead{Decision: testDecision(t, a, "7"), Session: v.Session.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := app.ChatQuery{Session: v.Session.ID, Step: "chat.ask", Revision: v.Revision, Intake: in.ID}
+	q.Question, q.History = goNext, []string{v.Turns[0].Job}
+	preview, err := a.PreviewChat(ctx, q)
+	if err != nil || a.ConfirmDelivery(ctx, preview) != nil || len(preview.Messages) != 4 || preview.Messages[2].Content != goReply {
+		t.Fatal("Go 未核对原回答")
+	}
+	cmd := app.ChatSubmission{ChatQuery: q, Decision: testDecision(t, a, "8"), Ticket: preview.Ticket, Scope: preview.Scope, Dispatch: true, Stage: true}
+	if _, err = a.SubmitChat(ctx, cmd); err != nil {
+		t.Fatal(err)
+	}
+	waitConversation(t, a, q.Session, 2)
+	checkGoChat(t, a, "continue")
+}
+
+// 测试驱动与工作台只共用已配对的 HTTP 入口。控制管道只报告计数、解除接收等待或退出。
+// 终端显示和正式启动器相同的临时配对信息，不把地址和配对码写入测试日志。
+func runWorkbench(t *testing.T, a *app.App, receiver *receiver, d *local.Data, sample string) {
+	t.Helper()
+	socket, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal("回环监听失败")
+	}
+	address := socket.Addr().String()
+	s := New(address, func(pin string) error { _, e := fmt.Println("配对码", pin); return e })
+	s.App = a
+	server := http.Server{Handler: s, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 30 * time.Second}
+	stopped := make(chan error, 1)
+	go func() { stopped <- server.Serve(socket) }()
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if server.Shutdown(ctx) != nil || <-stopped != http.ErrServerClosed {
+			t.Error("本机工作台未正常退出")
+		}
+	}()
+	fmt.Printf("知年 http://%s/\n", address)
+	if s.PairingCode() != nil {
+		t.Fatal("本机配对不可用")
+	}
+	scanner := bufio.NewScanner(os.Stdin)
+	for scanner.Scan() {
+		switch scanner.Text() {
+		case "counts":
+			fmt.Println("计数", receiver.wire.Handoffs(), receiver.arrived.Load(), receiver.valid.Load())
+		case "release":
+			select {
+			case receiver.release <- struct{}{}:
+			default:
+				t.Fatal("接收端不在等待")
+			}
+		case "check":
+			checkWorkbench(t, a, d, sample)
+			fmt.Println("核对完成")
+		case "stop":
+			return
+		default:
+			t.Fatal("无效控制命令")
+		}
+	}
+}
+
+func checkWorkbench(t *testing.T, a *app.App, d *local.Data, sample string) {
+	t.Helper()
+	switch sample {
+	case "first", "second", "start-go", "continue", "close", "lost", "finish-go", "check-go":
+		if sample == "check-go" {
+			sample = "continue"
+		}
+		checkGoChat(t, a, sample)
+	case "intent", "other", "words", "manual":
+		verifyWorkbenchVersion(t, a, sample)
+	case "cancel":
+		v, err := a.ListChatJobs(t.Context())
+		if err != nil || v.Gap || len(v.Jobs) != 1 || v.Jobs[0].Task.State != "unknown" || !v.Jobs[0].Task.Cancelled || v.Overall.Count != 1 || v.Overall.Uncertain != 1 || v.Overall.Total.Missing != 1 {
+			t.Fatal("停止后没有保留原尝试与未知用量")
+		}
+	case "candidate", "first-candidate":
+		list, e := a.ListChats(t.Context())
+		if e != nil || len(list.Sessions) != 1 {
+			t.Fatal("未找到候选改码会话")
+		}
+		turns, e := a.ChatTurns(t.Context(), list.Sessions[0].ID)
+		if e != nil || len(turns.Turns) != 1 || len(turns.Usage.Tasks) != 1 || a.ConfirmDelivery(t.Context(), turns) != nil {
+			t.Fatal("无法按会话核对候选改码")
+		}
+		row := turns.Turns[0]
+		if row.Question != codeRequest || row.Hint == nil || row.Hint.Action != "code" || row.Hint.Value != "pgdb" || row.Task.State != "completed" {
+			t.Fatal("改码建议与原句不符")
+		}
+		checkUsage(t, turns.Usage.Tasks[0], sampleResponse(sample))
+		versions, e := a.ListIME(t.Context())
+		var version uint64
+		if sample == "candidate" {
+			version = 1
+		}
+		if e != nil || versions.Revision != version {
+			t.Fatal("核对候选时写入了词典")
+		}
+	case "empty", "decline", "visibility":
+		v, err := a.ListModelJobs(t.Context())
+		if err != nil || v.Gap || len(v.Jobs) != 1 || len(v.Usage.Tasks) != 1 {
+			t.Fatal("不能核实唯一请求")
+		}
+		if sample == "empty" || sample == "visibility" {
+			checkUsage(t, v.Usage.Tasks[0], sampleResponse(sample))
+		} else if v.Jobs[0].State != "invalid" || v.Usage.Tasks[0].Reason != "declined" || v.Usage.All.Total.Known != "220" {
+			t.Fatal("未拒存或丢失用量")
+		}
+	}
+	want := 0
+	if sample == "words" || sample == "empty" || sample == "visibility" || sample == "candidate" || sample == "first-candidate" {
+		want = 1
+	}
+	if ids, e := d.SnapshotIDs("results"); e != nil || len(ids) != want {
+		t.Fatal("正式词条结果数量不符")
+	}
+}
+
+// 用另一个业务入口确认两页操作落在同一份词典上。正式版与对照版都按用户给出的读权重开。
+func verifyWorkbenchVersion(t *testing.T, a *app.App, sample string) {
+	t.Helper()
+	ctx := t.Context()
+	list, e := a.ListIME(ctx)
+	if e != nil || len(list.Versions) != 2 || list.Revision != 2 || a.ConfirmDelivery(ctx, list) != nil {
+		t.Fatal("已确认版本数不符")
+	}
+	open := func(i int) app.IMEOpened {
+		v, e := a.OpenIME(ctx, list.Versions[i].IMERef)
+		if e != nil || v.Version != uint64(2-i) || a.ConfirmDelivery(ctx, v) != nil {
+			t.Fatal("用户没有允许读取此版本")
+		}
+		return v
+	}
+	one, two := open(1), open(0)
+	if len(one.Rows) != 1 || one.Rows[0].Kind != "phrase" || one.Rows[0].Text != "知年评估" || one.Rows[0].Code != "znpg" || !one.Rows[0].Selected {
+		t.Fatal("第一版不是合成基准")
+	}
+	if sample == "intent" || sample == "other" {
+		one.Rows[0].Code = "pgdb"
+		if !slices.Equal(one.Rows, two.Rows) || len(two.Traces) != 0 {
+			t.Fatal("修改了短码之外的内容")
+		}
+		v, e := a.ListChats(ctx)
+		if e != nil || len(v.Sessions) != 1 || a.ConfirmDelivery(ctx, v) != nil {
+			t.Fatal("意图的原会话丢失")
+		}
+		turn := waitConversation(t, a, v.Sessions[0].ID, 1)
+		h := turn.Turns[0].Hint
+		if h == nil || h.Action != "code" || h.Value != "pgdb" || turn.Turns[0].Answer != "" {
+			t.Fatal("不应把改码操作当成问答")
+		}
+		checkUsage(t, turn.Usage.Tasks[0], sampleResponse(sample))
+		return
+	}
+	if len(two.Rows) != 3 || two.Rows[0] != one.Rows[0] || two.Rows[1].Text != "重庆银行" || two.Rows[1].Code != "chong qing yin hang" || two.Rows[2].Text != "PostgreSQL" || two.Rows[2].Code != "pgsql" {
+		t.Fatal("建议纠音改码后的内容不正确")
+	}
+	jobs, err := a.ListModelJobs(ctx)
+	if err != nil || jobs.Gap {
+		t.Fatal("无法核实词条任务")
+	}
+	if sample == "manual" {
+		if len(two.Traces) != 0 || len(jobs.Jobs) != 0 {
+			t.Fatal("手填对照混入模型结果")
+		}
+		return
+	}
+	if len(jobs.Jobs) != 1 || len(jobs.Usage.Tasks) != 1 || len(two.Traces) != 2 {
+		t.Fatal("词条出处或尝试数量不符")
+	}
+	checkUsage(t, jobs.Usage.Tasks[0], sampleResponse(sample))
+	view, e := a.ModelCandidates(ctx, app.ModelReview{Job: jobs.Jobs[0].ID, Against: two.IMERef})
+	if e != nil || !view.Saved || view.Read == "" || len(view.Items) != 2 || a.ConfirmDelivery(ctx, view) != nil {
+		t.Fatal("无法按原任务重读已存的建议")
+	}
+	for i, item := range view.Items {
+		if item.Version != 2 || item.State != "adopted" || item.Original != []string{"zhong qing yin xing", "znpg"}[i] || item.Source != []string{"重庆银行接口联调", "PostgreSQL"}[i] {
+			t.Fatal("人工修改丢失了原建议或来源")
+		}
+	}
+}

@@ -31,6 +31,23 @@ func Understand(base policy.Dialogue, in Input, available int) (policy.Dialogue,
 	return base, nil
 }
 
+// UnderstandObject 为隔离协议提供单句意图和独立的 JSON 示例，不带上文或本机对象。
+func UnderstandObject(base policy.Dialogue, in Input, available int) (policy.Dialogue, error) {
+	if len(in.Question) > dictionaryInputBytes {
+		return policy.Dialogue{}, ErrLength
+	}
+	q, err := Understand(base, in, available)
+	if err != nil {
+		return policy.Dialogue{}, err
+	}
+	q.Template = "intent-v2"
+	q.Messages[0].Content += ` 仅返回 JSON。示例：{"action":"code","value":"demo"}。否定、多个新值或新旧不清时返回 {"action":"clarify"}。`
+	if !policy.MessagesFit(q.Messages, available) {
+		return policy.Dialogue{}, ErrLength
+	}
+	return q, nil
+}
+
 var (
 	intentCode = regexp.MustCompile(`^(?:刚那条的|这条的|把它的|把刚才的|把)?(?:短码|简码)(?:我想换一个[，, ]*就用|换成|改成|改为|设为)\s*([a-z0-9]+)\s*(?:吧)?[。！!]?$`)
 	intentFind = regexp.MustCompile(`^(?:查一下|查找|查一查|有没有|查)\s*([\p{L}\p{N}_.+-]{1,64})[？?。]?$`)
@@ -54,8 +71,8 @@ func explicitIntent(question string) Intent {
 	return Intent{Action: "clarify"}
 }
 
-// VerifyIntent 不信任模拟端或协议端返回的操作。字段、取值和整句要求须一致，不能按子串认定目标。
-func VerifyIntent(question, raw string) (Intent, error) {
+// 模板只接收一个严格的对象。空字符串、显式 null、重复键和额外成员不能代替缺省字段。
+func decodeIntent(question, raw string) (Intent, error) {
 	var v Intent
 	if len(raw) > 1024 || !textOK(question) || json.Unmarshal([]byte(raw), &v, json.RejectUnknownMembers(true)) != nil {
 		return Intent{}, ErrInput
@@ -63,6 +80,27 @@ func VerifyIntent(question, raw string) (Intent, error) {
 	var fields map[string]any
 	if json.Unmarshal([]byte(raw), &fields) != nil || len(fields) != 1 && len(fields) != 2 || (v.Value == "") != (len(fields) == 1) {
 		return Intent{}, ErrInput
+	}
+	switch v.Action {
+	case "summary", "clarify":
+		if v.Value != "" {
+			return Intent{}, ErrInput
+		}
+	case "code", "find":
+		if v.Value == "" {
+			return Intent{}, ErrInput
+		}
+	default:
+		return Intent{}, ErrInput
+	}
+	return v, nil
+}
+
+// VerifyIntent 保留旧演示的整句核对。新版对象使用独立的 VerifyObjectIntent。
+func VerifyIntent(question, raw string) (Intent, error) {
+	v, err := decodeIntent(question, raw)
+	if err != nil {
+		return Intent{}, err
 	}
 	if v.Action == "clarify" && v.Value == "" {
 		return v, nil

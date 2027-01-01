@@ -27,6 +27,12 @@ type Request struct {
 	Fields []policy.Fragment
 	// Dialogue 非空时只核对有序会话输入，不能同时提供笔记模板或字段。
 	Dialogue *policy.Dialogue
+	// CheckTurn 由已有本机消息的隔离会话绑定。接管和交付时持提交锁复核原输入与选中上文。
+	// 只核实本机原件，不代替模型入口对批准字节、许可或尝试的核对。
+	CheckTurn func() bool `json:"-"`
+	// Available 只核实原任务有正式结果或仍可按原权利续验暂存，不交付业务内容。
+	// 回调在提交锁内运行，只能查询原记录，不能申请权限或再次获取提交锁。
+	Available func(ResponseRef, Outcome) bool `json:"-"`
 	// loopback 限包内的隔离协议试验，应用层和工作台都不能切换。
 	loopback bool
 }
@@ -40,7 +46,7 @@ type payload struct {
 }
 
 func (q Request) freeze() (policy.ModelPlan, string, error) {
-	if !q.Recipient.Profile.valid() || q.Recipient.Revision == 0 {
+	if !q.Recipient.Valid() || q.loopback && q.Recipient.Mode != "" {
 		return policy.ModelPlan{}, "", ErrInvalid
 	}
 	if q.Dialogue != nil {
@@ -48,6 +54,9 @@ func (q Request) freeze() (policy.ModelPlan, string, error) {
 			return policy.ModelPlan{}, "", ErrInvalid
 		}
 		x := *q.Dialogue
+		if q.Recipient.Mode != "" && (x.Step == policy.Ask && x.Template != "ask-v1" || x.Step == policy.Understand && x.Template != "intent-v2") {
+			return policy.ModelPlan{}, "", ErrInvalid
+		}
 		if x.Step == policy.Ask && q.Recipient.Override {
 			return policy.ModelPlan{}, "", ErrInvalid
 		}
@@ -64,7 +73,10 @@ func (q Request) freeze() (policy.ModelPlan, string, error) {
 	if err != nil {
 		return policy.ModelPlan{}, "", err
 	}
-	if q.loopback {
+	if q.Recipient.Mode != "" && (q.Template.Step != "dictionary.suggest" || q.Template.Version != "2") {
+		return policy.ModelPlan{}, "", ErrInvalid
+	}
+	if q.loopback || q.Recipient.Mode != "" {
 		fields, err := json.Marshal(q.Fields)
 		if err != nil {
 			return policy.ModelPlan{}, "", ErrInvalid
@@ -81,6 +93,12 @@ func (q Request) freeze() (policy.ModelPlan, string, error) {
 	return plan, string(b), nil
 }
 
+// Plan 只返回按实际协议编码后冻结的清单。业务层不接收认证头或自行编码待发报文。
+func (q Request) Plan() (policy.ModelPlan, error) {
+	plan, _, err := q.freeze()
+	return plan, err
+}
+
 // ResultKey 核准全部实参后按实际选项和证据版本查复用。改回同一配置仍须另验当前授权。
 func (q Request) ResultKey() (string, error) {
 	plan, body, err := q.freeze()
@@ -93,7 +111,10 @@ func (q Request) ResultKey() (string, error) {
 func (q Request) resultKey(plan policy.ModelPlan, body string) (string, error) {
 	// 问答按实际会话和轮次复用回执。两个独立提问即使文字相同，也不能复用回答。
 	var key []any
-	if plan.Step() == policy.Ask || plan.Step() == policy.Understand {
+	if q.Recipient.Mode != "" && plan.Step() == "dictionary.suggest" {
+		// 接收端重启不改变同一模型和同版字段的业务结果，凭据和用途变更则不得借用。
+		key = []any{"deepseek-words-v1", q.Recipient.Mode, q.Recipient.Profile, q.Recipient.KeyVersion, plan.Evidence(), q.Template, body}
+	} else if plan.Step() == policy.Ask || plan.Step() == policy.Understand {
 		key = []any{"offline-chat-v1", plan.Digest(), body}
 	} else {
 		// 协议请求只有指令和编号字段，不能从正文恢复模板用途与版本。
@@ -112,6 +133,8 @@ func (q Request) resultKey(plan policy.ModelPlan, body string) (string, error) {
 
 // Reply 是一次离线模拟的最小回应。原始协议报文和凭据不得传给业务层。
 type Reply struct {
+	// 除隔离程序约定的数字编号外，服务端标识只保留摘要，原因只允许本机枚举。
+	responseID, requestID, requestNumber, reason string
 	// Finish 仅 stop 表示完整，limit 和 refused 是明确拒绝，timeout 不能证明送达。
 	Finish string
 	// Content 限固定样本或隔离接收端核实过的单条文本。
@@ -127,9 +150,11 @@ type Transport interface {
 }
 
 type delivery struct {
-	recipient Recipient
-	body      string
-	late      func(string) error
+	// credential 只交给绑定的单次回环传输，固定回答永远得不到此字段。
+	credential string
+	recipient  Recipient
+	body       string
+	late       func(string) error
 }
 
 // Transfer 仅作进程内离线替身。回调由本次尝试绑定，不能自行指定任务或覆盖结果。
@@ -146,13 +171,18 @@ func matchesTransport(send Transport, loopback bool, r Recipient) bool {
 		return false
 	}
 	target, valid := send.destination()
+	if r.Mode != "" {
+		_, isTrial := send.(*Trial)
+		return r.Mode == "isolated" && isTrial && valid && r.Target == target
+	}
 	if loopback {
 		return valid && target != "" && target == r.Profile.Endpoint
 	}
 	return valid && target == ""
 }
 
-// Wait 在提交锁和原件保护释放后执行。重复查询同一返回值，不再次请求。
+// Wait 在提交锁和原件保护释放后执行。隔离请求的等待上下文只控制网络传输。
+// 重复查询同一返回值，不再次请求。
 type Wait func(context.Context) (Outcome, error)
 
 // Outcome 是本机可核实的传输结果。仅凭送达成功不能交付候选。
@@ -161,7 +191,13 @@ type Outcome struct {
 	State string
 	// Result 是调用前确定的业务复用键。
 	Result string
-	answer string
+	// Staged 只说明该尝试尚有暂存。业务使用时仍须通过 ReadResponse。
+	Staged bool
+	// NeedsCheck 仅请原任务核对正式结果，不允许再取得暂存正文。
+	NeedsCheck bool
+	// CleanupPending 仅在本次恢复发现未发布临时件无法安全清理时为真，不改变送达和用量。
+	CleanupPending bool
+	answer, scope  string
 }
 
 // Matches 只核对完整回答的摘要。调用方须从固定样本或原尝试的授权暂存取得字节。
@@ -170,16 +206,16 @@ func (o Outcome) Matches(content string) bool {
 }
 
 func (a attempt) outcome() Outcome {
-	return Outcome{State: a.State, Result: a.Intent.Result, answer: a.Answer}
+	return Outcome{State: a.State, Result: a.Intent.Result, Staged: a.Response != "", NeedsCheck: a.NeedsCheck, answer: a.Answer, scope: a.Intent.Scope}
 }
 
 // Call 只同步移交已批准的一次离线请求。返回前登记尝试并落稳发送意图。
-// 错误可能发生在登记之后，需按原任务查账，禁止更换键或接收方重发。
+// 隔离请求须维持任务上下文至回执落稳。错误后按原任务查账，禁止更换键或接收方重发。
 func Call(ctx context.Context, d *local.Data, p *policy.Policy, q Request, send Transport) (Wait, error) {
 	return call(ctx, d, p, q, send, nil)
 }
 
-// checkpoint 仅供离线测试在已落稳的两个边界中断，不能替代交接复核。
+// checkpoint 仅供离线测试定位登记、发送意图和取得完整回执的边界，不能替代交接复核。
 func call(ctx context.Context, d *local.Data, p *policy.Policy, q Request, send Transport, checkpoint func(string)) (Wait, error) {
 	if !matchesTransport(send, q.loopback, q.Recipient) || p == nil || !p.BoundTo(d) {
 		return nil, ErrInvalid
@@ -192,7 +228,7 @@ func call(ctx context.Context, d *local.Data, p *policy.Policy, q Request, send 
 	if err != nil {
 		return nil, err
 	}
-	c := intent{Loopback: q.loopback, Job: q.Job, Step: plan.Step(), Scope: plan.Digest(), Approval: q.Approval, Recipient: q.Recipient.Fingerprint(), Model: q.Recipient.Profile.Name, Service: q.Recipient.service(), Request: hashBytes([]byte(body)), Result: result, Evidence: plan.Evidence()}
+	c := intent{Mode: q.Recipient.Mode, Loopback: q.loopback || q.Recipient.Mode == "isolated", Job: q.Job, Step: plan.Step(), Scope: plan.Digest(), Approval: q.Approval, Recipient: q.Recipient.Fingerprint(), Model: q.Recipient.Profile.Name, Service: q.Recipient.service(), Request: hashBytes([]byte(body)), Result: result, Evidence: plan.Evidence()}
 	grant, release, err := p.AcquireOffline(ctx, q.Approval, plan)
 	if err != nil {
 		return nil, err
@@ -201,7 +237,7 @@ func call(ctx context.Context, d *local.Data, p *policy.Policy, q Request, send 
 	// 模型名来自与批准指纹逐字节核对过的接收方，不能另传一个报表名。
 	c.Retry = grant.Retry
 	approved := permission{grant.Job, grant.Approval, grant.Step, grant.Scope, grant.Recipient, q.Recipient.Profile.Name, grant.Retry}
-	a, fresh, err := prepare(ctx, d, c, approved)
+	a, fresh, err := q.prepare(ctx, d, c, approved)
 	if err != nil {
 		return nil, err
 	}
@@ -219,7 +255,7 @@ func call(ctx context.Context, d *local.Data, p *policy.Policy, q Request, send 
 	if checkpoint != nil {
 		checkpoint(sending)
 	}
-	work, err := handoff(ctx, d, p, plan, a, q.Recipient, body, send)
+	work, err := q.handoff(ctx, d, p, plan, a, body, send)
 	if err != nil {
 		// 只有刚写入意图、尚未离开本次调用且明确没有进入传输函数，才有未发证据。
 		if abort := abortBeforeTransfer(d, a); abort != nil {
@@ -235,14 +271,25 @@ func call(ctx context.Context, d *local.Data, p *policy.Policy, q Request, send 
 			var reply Reply
 			if work != nil {
 				reply = work(wait)
+				work = nil // 等待回执只需结果，勿让重复查询继续持有认证值。
 			}
-			out, failure = receive(wait, d, p, plan, a, reply)
+			if checkpoint != nil && reply.Finish == "stop" {
+				checkpoint("reply")
+			}
+			// 仅撤派发可以停止等待，但不能撤回完整回答的本机处理权。
+			// 会话、字段和暂存许可仍由 receive 在提交时重新核对。
+			receipt := wait
+			if a.Intent.Mode == "isolated" {
+				receipt = ctx
+			}
+			out, failure = receive(receipt, d, p, plan, a, reply)
 		})
 		return out, failure
 	}, nil
 }
 
-func handoff(ctx context.Context, d *local.Data, p *policy.Policy, plan policy.ModelPlan, a attempt, r Recipient, body string, send Transport) (func(context.Context) Reply, error) {
+func (q Request) handoff(ctx context.Context, d *local.Data, p *policy.Policy, plan policy.ModelPlan, a attempt, body string, send Transport) (func(context.Context) Reply, error) {
+	r := q.Recipient
 	g, release, err := p.AcquireOffline(ctx, a.Intent.Approval, plan)
 	if err != nil {
 		return nil, err
@@ -259,7 +306,32 @@ func handoff(ctx context.Context, d *local.Data, p *policy.Policy, plan policy.M
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return send.accept(delivery{r, body, func(raw string) error { return supplement(d, c, []byte(raw)) }}), nil
+	msg := delivery{recipient: r, body: body, late: func(raw string) error { return supplement(d, c, []byte(raw)) }}
+	if r.Mode == "isolated" {
+		// 登记后到接管前，旧结果可能失联或已恢复。按同一批准重核风险，不能沿用预览结论。
+		_, previous, e := q.scan(ctx, d, c)
+		if e != nil {
+			return nil, e
+		}
+		if e = previous.check(g.Retry); e != nil {
+			return nil, e
+		}
+		if q.CheckTurn != nil && !q.CheckTurn() {
+			return nil, ErrConflict
+		}
+		// 登记后仍可换钥或改设置。与撤销共用锁，重读版本并只在最后一次核对通过时移交认证头。
+		current, err := resolveDeepSeek(d, c.Step != policy.Ask, r.Target)
+		if err != nil || current != r {
+			return nil, ErrConflict
+		}
+		if err = d.WithKey(r.slot(), r.Profile.accountID(), r.KeyVersion, func(key string) { msg.credential = key }); err != nil {
+			return nil, ErrConflict
+		}
+		if ctx.Err() != nil || !g.Current() {
+			return nil, ErrConflict
+		}
+	}
+	return send.accept(msg), nil
 }
 
 // 发送意图已经落盘，恢复代码没有这份现场证据。禁止从其他入口回退状态。
@@ -284,9 +356,10 @@ func receive(ctx context.Context, d *local.Data, p *policy.Policy, plan policy.M
 	u := usageOf([]byte(r.Usage))
 	// policy 与尝试记录共用本数据根的提交锁。已锁住保存许可时直接提交，不能再取一次锁。
 	var release func()
+	var current func() bool
 	if a.Intent.Loopback && r.Finish == "stop" {
 		var err error
-		release, err = p.AcquireResponse(ctx, plan)
+		current, release, err = p.AcquireResponse(ctx, a.Intent.Approval, plan)
 		if err != nil {
 			// 撤权后仍需核算已发生的传输，不保存正文。
 			r.Content, r.Finish = "", "malformed"
@@ -308,6 +381,9 @@ func receive(ctx context.Context, d *local.Data, p *policy.Policy, plan policy.M
 	a = stored
 	u = a.usage().merge(u)
 	a.Tokens = &u
+	if a.Intent.Mode == "isolated" {
+		a.ResponseID, a.RequestID, a.Reason, a.RequestNumber = r.responseID, r.requestID, r.reason, r.requestNumber
+	}
 	switch r.Finish {
 	case "stop":
 		if len(r.Content) > 64<<10 || !utf8.ValidString(r.Content) {
@@ -330,6 +406,10 @@ func receive(ctx context.Context, d *local.Data, p *policy.Policy, plan policy.M
 		a.State = invalid
 	default:
 		a.State = unknown
+	}
+	// 重读尝试或合并回执时也可能过期。保留可核实用量，禁止提交已失去暂存许可的正文。
+	if a.State == received && current != nil && !current() {
+		a.State, a.Answer, a.Response = invalid, "", ""
 	}
 	saved, err := writeAttempt(d, a)
 	if err != nil {

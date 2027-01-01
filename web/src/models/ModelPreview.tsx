@@ -6,6 +6,7 @@ import type { Permissions } from "../permissions.ts";
 import { Approval } from "./Approval.tsx";
 import { useVisibleQuery } from "../useVisibleQuery.ts";
 import type { previewNote } from "../ime/notes.ts";
+import { accessQuery, type Access } from "./credentials.ts";
 import { modelQuery, preview, type Settings } from "./options.ts";
 
 /** 只接收刚刚核实过的原件与本机短会话。 */
@@ -28,6 +29,7 @@ interface Props {
 
 /** 接收方显示必须与同页已读取的设置完全一致。 */
 interface RequestProps extends Props {
+  /** 设置与凭据的当前状态。 */ access: Access;
   /** 初次保存后才开放预览。 */ settings: Settings;
 }
 
@@ -44,6 +46,7 @@ function Request({
   decided,
   choice,
   settings,
+  access,
   start,
   reject,
 }: RequestProps) {
@@ -87,6 +90,7 @@ function Request({
           settings,
           status.grants,
           choice.simulation,
+          access,
         ),
       setView,
       reject,
@@ -104,7 +108,7 @@ function Request({
         >
           {action.pending ? "核对请求中…" : "预览模型请求"}
         </button>
-        <small>仅本机模拟，不向模型发送。</small>
+        <small>仅在本机预览，不向模型发送。</small>
       </div>
       {ended && <p role="status">本次核对已结束，请重新预览。</p>}
       {view && selected && !!cutoff && (
@@ -113,7 +117,9 @@ function Request({
             <h3 tabIndex={-1} ref={focusPreview}>
               模型请求预览
             </h3>
-            <span className="tag">仅本机模拟</span>
+            <span className="tag">
+              {view.simulation ? "仅本机模拟" : "离线验证"}
+            </span>
           </div>
           <p>
             <strong>{view.template.purpose}</strong> ·{" "}
@@ -129,7 +135,9 @@ function Request({
             <dd>
               <bdi>{selected.profile.account}</bdi>
             </dd>
-            <dt>端点</dt>
+            <dt>
+              {!view.simulation && view.offline ? "协议参照端点" : "端点"}
+            </dt>
             <dd>
               <bdi>{selected.profile.endpoint}</bdi>
             </dd>
@@ -157,20 +165,31 @@ function Request({
               </li>
             ))}
           </ul>
-          <p>使用临时合成凭据。预览不连接服务，不记录 Token 用量。</p>
-          <Approval
-            token={token}
-            action={approval}
-            selection={choice.selection}
-            view={view}
-            cutoff={previous ?? 0}
-            decided={decided}
-            reject={reject}
-            close={() => {
-              setView(null);
-              requestAnimationFrame(() => openButton.current?.focus());
-            }}
-          />
+          <p>
+            {view.simulation
+              ? "使用临时合成凭据。"
+              : "非流式，只收一个 JSON 对象，关闭思考与工具。"}
+            预览不连接服务，不记录 Token 用量。
+          </p>
+          {!view.simulation && !view.offline ? (
+            <button type="button" onClick={() => setView(null)}>
+              关闭预览
+            </button>
+          ) : (
+            <Approval
+              token={token}
+              action={approval}
+              selection={choice.selection}
+              view={view}
+              cutoff={previous ?? 0}
+              decided={decided}
+              reject={reject}
+              close={() => {
+                setView(null);
+                requestAnimationFrame(() => openButton.current?.focus());
+              }}
+            />
+          )}
         </section>
       )}
     </>
@@ -184,8 +203,15 @@ export function ModelPreview(props: Props) {
     props.expire,
     modelQuery,
   );
-  if (error) return <p role="alert">{error}</p>;
-  if (!data) return <p role="status">正在核对模型设置…</p>;
+  const credentials = useVisibleQuery(props.token, props.expire, accessQuery);
+  if (error || credentials.error)
+    return <p role="alert">{error || credentials.error}</p>;
+  if (
+    !data ||
+    !credentials.data ||
+    (credentials.data.keys && credentials.data.keys.revision !== data.revision)
+  )
+    return <p role="status">正在核对模型设置…</p>;
   if (!data.profiles)
     return (
       <p>
@@ -193,5 +219,25 @@ export function ModelPreview(props: Props) {
         。可使用离线示例。
       </p>
     );
-  return <Request key={data.revision} {...props} settings={data} />;
+  const { keys } = credentials.data;
+  const k = data.profiles.dictionary ? keys?.dictionary : keys?.global;
+  if (
+    data.profiles.global.provider === "DeepSeek" &&
+    k?.state !== "memory" &&
+    k?.state !== "protected"
+  )
+    return (
+      <p>
+        请在<a href="#settings">模型设置</a>录入
+        {data.profiles.dictionary ? "词典专用" : "全局"}合成凭据后再预览。
+      </p>
+    );
+  return (
+    <Request
+      key={String(data.revision) + k?.version}
+      {...props}
+      settings={data}
+      access={credentials.data}
+    />
+  );
 }

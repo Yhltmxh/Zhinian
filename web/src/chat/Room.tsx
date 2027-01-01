@@ -2,9 +2,18 @@
 import { useEffect, useRef, useState } from "react";
 import { feedback, invalid, Rejected, request, requestKey } from "../api.ts";
 import { decision, receipt, type Head } from "../permissions.ts";
+import { currentKey, accessQuery } from "../models/credentials.ts";
+import { useVisibleQuery } from "../useVisibleQuery.ts";
 import { useAction } from "../action.ts";
-import { tokenCount } from "../models/jobs.ts";
-import { chatTask, conversation, verifyPreview } from "./records.ts";
+import { refusal, tokenCount } from "../models/jobs.ts";
+import { TrialConsent } from "../models/TrialConsent.tsx";
+import type { Choices } from "../models/options.ts";
+import {
+  chatTask,
+  conversation,
+  verifyPreview,
+  chatDispatch,
+} from "./records.ts";
 
 import { lookup, useLookup } from "./Lookup.tsx";
 import { Work, type Correction } from "./DictionaryWork.tsx";
@@ -53,13 +62,15 @@ function Message({ role, body }: { role: string; body: string }) {
 
 function Review({ value: v }: { value: Preview }) {
   const p = v.recipient.profile;
+  const mode = "mode" in v.recipient ? v.recipient.mode : "";
   return (
     <section className="chat-review" aria-label="本轮发送预览">
       <h3>
         本轮发送预览 · {v.step === "chat.ask" ? "普通问答" : "词典意图理解"}
       </h3>
       <p>
-        离线模拟，使用{v.recipient.override ? "词典专用" : "全局"}设置第{" "}
+        {mode ? "离线验证" : "离线模拟"}，使用
+        {v.recipient.override ? "词典专用" : "全局"}设置第{" "}
         {v.recipient.revision} 版。批准仅限本次，实际外发为零。
       </p>
       <p>
@@ -69,6 +80,15 @@ function Review({ value: v }: { value: Preview }) {
         {p.endpoint} · {p.protocol} · 上下文 {p.contextTokens}，输出上限{" "}
         {p.outputTokens} Token
       </small>
+      {mode && (
+        <p>
+          {mode === "local"
+            ? "普通实例仅预览，尚未连接服务。"
+            : "实际接收方为本机 HTTPS 测试程序。"}
+          非流式，关闭思考与工具。输出为
+          {v.step === "chat.ask" ? "纯文本" : "单个 JSON 对象"}。
+        </p>
+      )}
       <ol>
         {v.messages.map((m, i) => (
           <li key={i}>
@@ -84,7 +104,9 @@ function Review({ value: v }: { value: Preview }) {
         ))}
       </ol>
       {v.pending ? (
-        <p role="alert">原尝试送达不明或记录不完整，不能重发。请先核对任务。</p>
+        <p role="alert">
+          原请求的送达或保存状态仍待核对。请先查看任务，暂时不能重发。
+        </p>
       ) : (
         v.retry && <p role="alert">同一内容曾尝试，重新批准将再发一次。</p>
       )}
@@ -130,10 +152,14 @@ async function preview(
     question,
     selected,
     step,
+    v.mode,
   );
   return { q, value };
 }
-type Checked = Awaited<ReturnType<typeof preview>>;
+type Checked = Awaited<ReturnType<typeof preview>> & {
+  /** 只供当前页重新核对目标，不进入预览、命令、广播或持久存储。 */ attach:
+    ((job: string) => void) | null;
+};
 
 function working(t: Turn) {
   return t.task.state === "queued" || t.task.state === "running";
@@ -151,6 +177,7 @@ export function Room({
   publish,
 }: Props) {
   const action = useAction(expire);
+  const keys = useVisibleQuery(token, expire, accessQuery, !!view?.mode);
   const local = useLookup(token, expire, view?.session.id ?? "", view?.head);
   const [route, routeTo] = useState<"auto" | "local" | "ask" | "edit">("auto");
   const [question, input] = useState("");
@@ -247,6 +274,15 @@ export function Room({
   const selected = v.turns.filter((t) => ids.includes(t.job) && !!t.answer);
   const live =
     checked &&
+    (!v.mode ||
+      (keys.data?.mode === v.mode &&
+        "keyVersion" in checked.value.recipient &&
+        checked.value.recipient.keyVersion ===
+          currentKey(
+            keys.data,
+            checked.value.recipient.override,
+            checked.value.recipient.revision,
+          ))) &&
     checked.q.revision === v.revision &&
     checked.value.head.identity === v.head.identity &&
     checked.value.head.revision >= v.head.revision &&
@@ -268,7 +304,11 @@ export function Room({
         ? h
         : v.head;
     const current = () => original === version.current && !document.hidden;
-    const focus = withFocus ? local.focus : "";
+    const focus = withFocus
+      ? hint
+        ? local.forHint(hint, v.session.read)
+        : local.focus
+      : "";
     const after = local.query?.after;
     if (!hint && local.needsFocus(question)) {
       note("请先选定对象，再核对本句。");
@@ -301,6 +341,8 @@ export function Room({
     );
   }
   function review() {
+    const capture =
+      intent && v.mode === "isolated" ? local.capture(v.session.read) : null;
     const original = version.current;
     const h = basis.current;
     const start =
@@ -323,12 +365,18 @@ export function Room({
       (result) => {
         basis.current = result.value.head;
         update(result.value.head.revision);
-        if (original === version.current && !document.hidden) set(result);
+        if (original === version.current && !document.hidden)
+          set({
+            ...result,
+            attach: capture?.(result.value.ticket.expires) ?? null,
+          });
       },
       reject,
     );
   }
-  function send({ value, q }: Checked) {
+  function send({ value, q, attach }: Checked, choice?: Choices) {
+    const delivery = chatDispatch(value, choice);
+    if (!delivery || document.hidden || busy || action.pending) return;
     const { scope, ticket, retry, recipient } = value;
     const command = {
       ...q,
@@ -336,7 +384,7 @@ export function Room({
       scope,
       ticket,
       retry,
-      dispatch: true,
+      ...delivery,
     };
     invalidate();
     note("");
@@ -355,6 +403,8 @@ export function Room({
         expected = Array.from(new Uint8Array(bytes), (n) =>
           n.toString(16).padStart(2, "0"),
         ).join("");
+        if (signal.aborted || document.hidden) return invalid();
+        attach?.(expected);
         return chatTask(
           await request("/api/chat/send", token, command, signal),
           recipient.profile.name,
@@ -415,7 +465,8 @@ export function Room({
           </p>
         )}
         {v.turns.map((t, i) => {
-          const usage = v.usage.tasks.find((u) => u.job === t.job)?.totals;
+          const attempt = v.usage.tasks.find((u) => u.job === t.job);
+          const usage = attempt?.totals;
           return (
             <article key={t.job}>
               <div className="row spread">
@@ -428,7 +479,10 @@ export function Room({
               />
               {t.hint && (
                 <div className="chat-message">
-                  <strong>模拟建议 · 尚未执行</strong>
+                  <strong>
+                    {v.mode === "isolated" ? "本机接收的建议" : "模拟建议"} ·
+                    尚未执行
+                  </strong>
                   <p>
                     {t.hint.action === "clarify"
                       ? "还需要说明操作和对象。"
@@ -438,7 +492,11 @@ export function Room({
                           ? "理解为查找 " + t.hint.value
                           : "理解为查看词典概况"}
                   </p>
-                  <small>仅供核对。对象和版本仍须在本机确认。</small>
+                  <small>
+                    仅供核对。对象和版本仍须在本机确认。
+                    {t.hint.action === "code" &&
+                      "切换会话、换版或权限变化后，请先重新查词。"}
+                  </small>
                   {(t.hint.action === "code" ||
                     t.hint.action === "find" ||
                     t.hint.action === "summary") && (
@@ -451,13 +509,23 @@ export function Room({
                   )}
                 </div>
               )}
-              {t.answer && <Message role="模拟回答" body={t.answer} />}
+              {attempt?.reason && <p>{refusal[attempt.reason]}</p>}
+              {t.answer && (
+                <Message
+                  role={v.mode === "isolated" ? "本机接收的回答" : "模拟回答"}
+                  body={t.answer}
+                />
+              )}
               <small>
                 {t.task.model} · {new Date(t.task.created).toLocaleString()} ·{" "}
                 {usage ? tokenCount(usage.total) : "尚无用量记录"}
               </small>
               <details>
                 <summary>本轮范围与用量</summary>
+                {attempt && <p>尝试 {attempt.attempt}</p>}
+                {attempt?.requestNumber && (
+                  <p>本机请求号 {attempt.requestNumber}</p>
+                )}
                 <p>
                   {t.recipient.profile.provider} · {t.recipient.profile.account}{" "}
                   · {t.recipient.profile.endpoint}
@@ -582,7 +650,7 @@ export function Room({
           </div>
           {intent && (
             <p>
-              只模拟理解这一句话，逐字核对新值。不会附带上文、词典、查询结果或笔记，也不会执行修改。
+              只理解这一句话，逐字核对新值。不会附带上文、词典、查询结果或笔记，也不会执行修改。
             </p>
           )}
           <label>
@@ -604,12 +672,25 @@ export function Room({
           <small>
             {checking
               ? "只允许本机临时接收。不会进入问答上文或调用模型。可试「查看词典」「查找 知年」「新增个人词 知年，拼音 zhi nian」「排除 知年」。"
-              : "预览只将本轮输入临时交给本机。签收时保存，后台会继续处理。请先在设置中填入离线示例。"}
+              : v.mode
+                ? "预览只将本轮输入临时交给本机。请先配置模型和合成凭据。"
+                : "预览只将本轮输入临时交给本机。签收时保存，后台会继续处理。请先在设置中填入离线示例。"}
           </small>
+          {keys.error && <p role="alert">{keys.error}</p>}
           {live && (
             <>
               <small>临时接收许可 #{live.q.intake.slice(-8)}</small>
               <Review value={live.value} />
+              {v.mode === "isolated" && !live.value.pending && (
+                <TrialConsent
+                  key={live.value.ticket.seal}
+                  purpose={purpose}
+                  expires={live.value.ticket.expires}
+                  retry={!!live.value.retry}
+                  disabled={action.pending || busy}
+                  submit={(choice) => send(live, choice)}
+                />
+              )}
             </>
           )}
           <div className="row">
@@ -623,13 +704,15 @@ export function Room({
               </button>
             ) : live ? (
               <>
-                <button
-                  className="primary"
-                  disabled={action.pending || busy || live.value.pending}
-                  onClick={() => send(live)}
-                >
-                  模拟发送
-                </button>
+                {!v.mode && (
+                  <button
+                    className="primary"
+                    disabled={action.pending || busy || live.value.pending}
+                    onClick={() => send(live)}
+                  >
+                    模拟发送
+                  </button>
+                )}
                 <button disabled={action.pending} onClick={invalidate}>
                   返回编辑
                 </button>

@@ -105,6 +105,14 @@ func (a *App) commitResult(ctx context.Context, c IMEResultPermit, action policy
 		return policy.Receipt{}, ErrBackingUp
 	}
 	batch := picked.batch
+	var task modelRecord
+	if c.Mode == "offline" && a.trial != nil {
+		r, e := a.readModel(c.Task)
+		if e != nil || r.Recipient.Mode != a.mode() || r.Job.State != "waiting_review" || r.Job.Cancelled || r.WordRecord != batch.Record() {
+			return policy.Receipt{}, ErrDenied
+		}
+		task = r
+	}
 	saved, err := batch.Saved(a.data)
 	if err != nil {
 		return policy.Receipt{}, ErrStorage
@@ -115,7 +123,7 @@ func (a *App) commitResult(ctx context.Context, c IMEResultPermit, action policy
 		return policy.Receipt{}, permissionError(err)
 	}
 	_, known := current.ResultStore(c.Mode, batch.Record())
-	if saved && !known {
+	if saved && (!known || task.WordRecord != "" && !batch.PublishedObject(a.data, current)) {
 		return policy.Receipt{}, ErrStorage
 	}
 	if !saved && action == policy.Read {
@@ -148,6 +156,11 @@ func (a *App) commitResult(ctx context.Context, c IMEResultPermit, action policy
 			return policy.Receipt{}, permissionError(err)
 		}
 	}
+	if task.WordRecord != "" {
+		if err = a.releaseWords(task); err != nil {
+			return policy.Receipt{}, err
+		}
+	}
 	return receipt, nil
 }
 
@@ -164,7 +177,7 @@ func (a *App) resultFor(ctx context.Context, v *IMECandidates, batch distill.Wor
 		v.Interrupted = known
 		return nil
 	}
-	if !known {
+	if !known || a.trial != nil && v.Mode == "offline" && !batch.PublishedObject(a.data, status) {
 		return ErrStorage
 	}
 	v.Saved, v.Store, v.Read = true, store, read

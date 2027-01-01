@@ -18,14 +18,14 @@ type ModelReview struct {
 // ModelCandidates 按原始选择进入统一审阅流程。原件、用途或读权已失效时不交付。
 // 和 IMECandidates 相同，移交前须 ConfirmDelivery。
 func (a *App) ModelCandidates(ctx context.Context, q ModelReview) (IMECandidates, error) {
-	if !a.imeDemo {
+	if a.mode() == "local" {
 		return IMECandidates{}, ErrDenied
 	}
 	r, err := a.readModel(q.Job)
 	if err != nil {
 		return IMECandidates{}, err
 	}
-	if r.Job.State != "waiting_review" {
+	if r.Recipient.Mode != a.mode() || r.Job.State != "waiting_review" || r.Recipient.Mode == "isolated" && r.Job.Cancelled {
 		return IMECandidates{}, ErrConflict
 	}
 	return a.IMECandidates(ctx, IMECandidateQuery{Against: q.Against, IMEInput: IMEInput{Selection: r.Selection, Mode: "offline", Task: q.Job}})
@@ -33,7 +33,13 @@ func (a *App) ModelCandidates(ctx context.Context, q ModelReview) (IMECandidates
 
 // 首次完成、重新打开和保存前都使用这套核对。固定样本只按已收指纹找回，
 // 不依据选中标题虚构回答，也不能将新模板、其他模型或另一版原件套入旧结果。
-func (a *App) offlineWords(in modelInput, r modelRecord) (distill.WordBatch, error) {
+func (a *App) offlineWords(ctx context.Context, in modelInput, r modelRecord) (distill.WordBatch, error) {
+	if r.Recipient.Mode != a.mode() {
+		return distill.WordBatch{}, ErrDenied
+	}
+	if a.trial != nil {
+		return a.isolatedWords(ctx, in, r)
+	}
 	if !a.sampleFields(in.fields) {
 		return distill.WordBatch{}, ErrDenied
 	}

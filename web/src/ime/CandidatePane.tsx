@@ -46,6 +46,9 @@ function moveSelection(event: KeyboardEvent<HTMLTextAreaElement>) {
 /** 接手任务直接进入同一套审阅操作。手动圈选和直接查看固定回答只在选材时提供。 */
 export function CandidatePane(
   props: ReviewScope & {
+    /** 仅从原离线任务拒存本批，已保存的结果不能走此入口。 */ decline?:
+      (() => void) | undefined;
+    /** 等待拒存期间不能同时提交保存。 */ declining?: boolean;
     /** 只有当前工作台里的同一份草稿可接收本批建议。 */ draft: DraftActions | null;
   },
 ) {
@@ -196,11 +199,13 @@ export function CandidatePane(
         <section className="ime-candidates" aria-label="待审词条">
           <h3 ref={result} tabIndex={-1}>
             {shown.review.mode === "offline"
-              ? "离线模拟建议 · 固定回答"
+              ? selection.simulation
+                ? "离线模拟建议 · 固定回答"
+                : "离线验证 · 本机接收的建议"
               : shown.review.mode === "sample"
                 ? "模拟建议 · 固定回答"
                 : "本地挑词 · 待审"}{" "}
-            {shown.review.items.length > 0
+            {!restricted && shown.review.items.length > 0
               ? " · " + shown.review.items.length + " 项"
               : ""}
           </h3>
@@ -231,10 +236,22 @@ export function CandidatePane(
                 fields={state.fields}
                 codes={state.codes}
                 changed={changed}
-                pending={pending}
+                pending={pending || !!props.declining}
                 edit={state.edit}
                 decide={state.decide}
               />
+              {!!shown.review.stagedUntil &&
+                !shown.review.interrupted &&
+                props.decline && (
+                  <button
+                    type="button"
+                    className="stop"
+                    disabled={pending || props.declining}
+                    onClick={props.decline}
+                  >
+                    不保存，清除本批暂存
+                  </button>
+                )}
             </>
           )}
 

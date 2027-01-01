@@ -13,6 +13,8 @@ import (
 
 func offlineCase(t *testing.T, d *local.Data) (*policy.Policy, Request) {
 	t.Helper()
+	// Windows 在当前用户缓存区另取库锁。合成主库的锁也须随独立副本清理。
+	t.Setenv("LOCALAPPDATA", t.TempDir())
 	ctx := t.Context()
 	p := policy.New(d)
 	head := func() policy.Head {

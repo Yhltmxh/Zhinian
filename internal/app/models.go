@@ -49,6 +49,12 @@ func (a *App) SetModelSettings(ctx context.Context, c ModelChange) (model.Settin
 	if a.stopped {
 		return model.Settings{}, ErrStopped
 	}
+	if a.imeDemo && c.Profiles.Global.DeepSeek() || a.trial != nil && !c.Profiles.Global.DeepSeek() {
+		return model.Settings{}, ErrDenied
+	}
 	v, err := model.Save(ctx, a.data, c)
+	if f := a.inFlight; err == nil && f.stopTransport != nil && v.Revision != f.recipient.Revision {
+		f.stopTransport()
+	}
 	return v, modelError(err)
 }

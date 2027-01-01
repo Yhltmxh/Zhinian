@@ -334,3 +334,36 @@ test("离线回答和修改保留原签收号，不能切换为直接样本", as
     ),
   );
 });
+
+test("词条暂存须有对应用途和期限，保存前不能显示条数或原建议", () => {
+  const task = "7".repeat(64);
+  const query = { mode: "offline", task, selection, against };
+  const stagedUntil = Math.floor(Date.now() / 1000) + 600;
+  const permit = {
+    action: "store",
+    source: "model-response",
+    id: "G" + "8".repeat(64),
+    collection: "dictionary.suggest",
+    count: 1,
+    expires: stagedUntil,
+  };
+  const checked = { ...status, grants: [...status.grants, permit] };
+  const pending = { ...result, ...query, stagedUntil, items: [] };
+  delete pending.pick;
+  assert.equal(
+    candidates(pending, query, opts, checked).stagedUntil,
+    stagedUntil,
+  );
+  for (const change of [
+    { stagedUntil: 0 },
+    { stagedUntil: stagedUntil + 1 },
+    { stagedUntil: "soon" },
+    { saved: true },
+    { items: [item] },
+  ])
+    assert.throws(() =>
+      candidates({ ...pending, ...change }, query, opts, checked),
+    );
+  assert.throws(() => candidates(pending, query, opts, status));
+  assert.throws(() => candidates({ ...result, stagedUntil }, q, opts, checked));
+});

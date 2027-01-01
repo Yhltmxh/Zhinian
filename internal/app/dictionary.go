@@ -145,6 +145,13 @@ func (a *App) AllowDictionaryInput(ctx context.Context, c DictionaryAccess) (str
 	if err := a.canChat(); err != nil {
 		return "", err
 	}
+	s, e := a.policy.Status()
+	if e != nil {
+		return "", permissionError(e)
+	}
+	if !s.ChatIn(c.Session, a.mode()) {
+		return "", ErrDenied
+	}
 	id, err := a.policy.AllowLookup(ctx, c.Head, c.Session)
 	return id, permissionError(err)
 }
@@ -184,7 +191,7 @@ func (a *App) ReceiveDictionary(ctx context.Context, id, intake string, read fun
 	if err != nil {
 		return DictionaryView{}, permissionError(err)
 	}
-	p := dictionaryPlan{session: id, intake: intake, read: chatSession(s, id).Read, focus: q.Focus, hint: q.Hint}
+	p := dictionaryPlan{session: id, intake: intake, read: a.chatSession(s, id).Read, focus: q.Focus, hint: q.Hint}
 	if p.read == "" {
 		return DictionaryView{}, ErrDenied
 	}
@@ -214,14 +221,14 @@ func (a *App) checkedHint(ctx context.Context, p dictionaryPlan, job string) (ch
 		return chat.Operation{}, ErrInvalid
 	}
 	r, err := a.readChatJob(job)
-	if err != nil || r.Session != p.session || r.Step != policy.Understand || r.Job.State != "completed" {
+	if err != nil || r.Recipient.Mode != a.mode() || r.Session != p.session || r.Step != policy.Understand || r.Job.State != "completed" {
 		return chat.Operation{}, ErrDenied
 	}
 	t, err := a.openTurn(ctx, r, p.read)
 	if err != nil {
 		return chat.Operation{}, err
 	}
-	h, err := chat.VerifyIntent(t.Question, t.Answer)
+	h, err := r.intent(t)
 	if err != nil {
 		return chat.Operation{}, ErrInvalid
 	}
@@ -264,7 +271,7 @@ func (a *App) inspectDictionary(ctx context.Context, p dictionaryPlan, proof *im
 		return DictionaryView{}, err
 	}
 	b.proof = proof
-	if p.read == "" || chatSession(b.status, p.session).Read != p.read {
+	if p.read == "" || a.chatSession(b.status, p.session).Read != p.read {
 		return DictionaryView{}, ErrDenied
 	}
 	op := p.op

@@ -209,6 +209,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("X-DNS-Prefetch-Control", "off")
 	w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
 	w.Header().Set("X-Frame-Options", "DENY")
 	// 上传提前拒绝或取消时不为复用连接继续读取剩余正文。
@@ -290,7 +291,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.ime(w, r)
 		return
 	}
-	if r.URL.Path == "/api/settings/models" {
+	if r.URL.Path == "/api/settings/models" || r.URL.Path == "/api/settings/credentials" {
 		s.models(w, r)
 		return
 	}

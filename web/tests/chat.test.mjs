@@ -116,6 +116,13 @@ test("三种用途按同一时点核账，不能漏项、重复或混入任务�
     models: [],
   };
   assert.equal(chatJobs(panel).overall.count, 0);
+  assert.equal(chatJobs(panel).cleanupPending, false);
+  assert.equal(
+    chatJobs({ ...panel, cleanupPending: true }).cleanupPending,
+    true,
+  );
+  for (const cleanupPending of [false, ".writing-response-", 1, {}, null])
+    assert.throws(() => chatJobs({ ...panel, cleanupPending }));
   const one = { known: "40", missing: 0, conflicts: 0, overflow: false };
   const missing = { ...z, missing: 1 };
   const total = {
@@ -161,6 +168,48 @@ test("三种用途按同一时点核账，不能漏项、重复或混入任务�
     overall: total,
   };
   assert.equal(chatJobs(valued).overall.total.known, "40");
+  const unavailable = structuredClone(valued);
+  unavailable.intent.tasks[0].reason = "unavailable";
+  unavailable.jobs[0].task.state = "restricted";
+  assert.equal(chatJobs(unavailable).intent.tasks[0].reason, "unavailable");
+  assert.equal(chatJobs(unavailable).overall.total.known, "40");
+  unavailable.intent.tasks[0].reason = "source";
+  assert.throws(() => chatJobs(unavailable));
+  unavailable.intent.tasks[0].reason = "unavailable";
+  unavailable.intent.tasks[0].state = "invalid";
+  unavailable.jobs[0].task.state = "invalid";
+  assert.throws(() => chatJobs(unavailable));
+  // 旧离线演示允许相同的服务商名称。缺省模式必须沿用原回答和原用量。
+  const legacy = {
+    ...recipient,
+    profile: { ...profile, provider: "DeepSeek" },
+  };
+  const view = {
+    session,
+    head,
+    revision: 1,
+    usage: intent,
+    turns: [
+      {
+        step: "chat.ask",
+        job: id,
+        task: row.task,
+        recipient: legacy,
+        question: "问题",
+        answer: "原回答",
+        history: [],
+      },
+    ],
+  };
+  assert.equal(conversation(view, id).turns[0].answer, "原回答");
+  assert.throws(() => conversation(view, id, "isolated"));
+  const older = structuredClone(view);
+  older.turns[0].recipient.profile.account = "SK-测试组";
+  older.turns[0].recipient.profile.provider = "Bearer 合成";
+  const original = conversation(older, id);
+  assert.equal(original.turns[0].answer, "原回答");
+  assert.doesNotMatch(JSON.stringify(original), /SK-测试组|Bearer 合成/u);
+  assert.throws(() => conversation(older, id, "local"));
   const other = "b".repeat(64);
   const doubled = {
     ...total,
@@ -188,4 +237,110 @@ test("三种用途按同一时点核账，不能漏项、重复或混入任务�
     { simulation: false },
   ])
     assert.throws(() => chatJobs({ ...valued, ...patch }));
+});
+
+test("普通和隔离会话必须明示模式，预览只认对应的官方选项及凭据版本", () => {
+  const saved = {
+    ...profile,
+    provider: "DeepSeek",
+    endpoint: "https://api.deepseek.com/chat/completions",
+    name: "deepseek-flash",
+  };
+  for (const mode of ["local", "isolated"]) {
+    const v = { head, simulation: false, sessions: [session], mode };
+    assert.equal(sessions(v).mode, mode);
+    assert.throws(() => sessions({ ...v, simulation: true }));
+    assert.throws(() => sessions({ ...v, mode: "network" }));
+    const target = {
+      ...recipient,
+      profile: saved,
+      mode,
+      keyVersion: id,
+      ...(mode === "isolated" ? { target: id } : {}),
+    };
+    const call = (r) =>
+      verifyPreview(
+        {
+          head,
+          step: "chat.ask",
+          scope: id,
+          pending: false,
+          ticket: { seal: id, expires: Math.floor(Date.now() / 1000) + 600 },
+          messages,
+          recipient: r,
+        },
+        head,
+        "追问",
+        selected,
+        "chat.ask",
+        mode,
+      );
+    assert.equal(call(target).recipient.mode, mode);
+    for (const changed of [
+      { keyVersion: "" },
+      { mode: "demo" },
+      { target: "" },
+      { profile },
+      { profile: { ...saved, name: "other" } },
+      { profile: { ...saved, endpoint: "https://localhost/" } },
+      { key: "sensitive" },
+    ]) {
+      assert.throws(() => call({ ...target, ...changed }));
+    }
+    assert.throws(() => call(recipient));
+  }
+});
+
+test("隔离签收按原问题分开批准派发与暂存，普通实例没有派发命令", async () => {
+  const { chatDispatch } = await import("../src/chat/records.ts");
+  const expires = Math.floor(Date.now() / 1000) + 180;
+  const plan = {
+    recipient: { mode: "isolated" },
+    ticket: { expires },
+    pending: false,
+  };
+  const choice = { send: true, stage: true, retry: false };
+  assert.deepEqual(chatDispatch(plan, choice), { dispatch: true, stage: true });
+  for (const missing of [{ send: false }, { stage: false }])
+    assert.equal(chatDispatch(plan, { ...choice, ...missing }), null);
+  for (const change of [
+    { pending: true },
+    { retry: id },
+    { ticket: { expires: 0 } },
+    { recipient: { mode: "local" } },
+  ])
+    assert.equal(chatDispatch({ ...plan, ...change }, choice), null);
+  assert.deepEqual(
+    chatDispatch({ ...plan, retry: id }, { ...choice, retry: true }),
+    { dispatch: true, stage: true },
+  );
+  assert.deepEqual(chatDispatch({ ...plan, recipient }, undefined), {
+    dispatch: true,
+  });
+});
+
+test("本句确认只能接回同会话、同一读权和本次任务刚选定的本机目标", async () => {
+  const { hintFocus } = await import("../src/chat/dictionary.ts");
+  const match = {
+    job: id,
+    session: session.id,
+    read: session.read,
+    generation: 2,
+  };
+  const ref = "f".repeat(64);
+  const saved = {
+    ...match,
+    focus: ref,
+    expires: Math.floor(Date.now() / 1000) + 60,
+  };
+  assert.equal(hintFocus(saved, match), ref);
+  for (const changed of [
+    { job: ref },
+    { session: ref },
+    { read: grant },
+    { generation: 3 },
+  ])
+    assert.equal(hintFocus(saved, { ...match, ...changed }), "");
+  assert.equal(hintFocus({ ...saved, expires: 0 }, match), "");
+  assert.equal(hintFocus(null, match), "");
 });

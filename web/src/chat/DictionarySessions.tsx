@@ -141,7 +141,7 @@ export function DictionarySessions(props: Props) {
     onDirty(dirty);
     return () => onDirty(false);
   }, [dirty, onDirty]);
-  if (props.hidden || !data?.simulation) return null;
+  if (props.hidden || !data) return null;
   const allowed = data.sessions.filter((s) => s.read);
   const current = allowed.find((s) => s.id === id);
   if (!allowed.length) return null;

@@ -56,6 +56,10 @@ type App struct {
 	simulation model.Simulation
 	// imeDemo 只由隔离试用入口启用，普通工作台无法提交或请求模拟回答。
 	imeDemo bool
+	// trial 只能由离线测试程序在装配时指定。空值不能创建网络请求。
+	trial *model.Trial
+	// prompt 在不占用应用锁的窗口等待期间登记，用于拒绝并发录入和停服。
+	prompt context.CancelFunc
 	// transfer 只由隔离试用提供。离线测试可在启动前指定独立的计数替身和对应固定样本。
 	transfer model.Transfer
 	fixture  string
@@ -84,6 +88,10 @@ type App struct {
 	stopped       bool
 	active        activeItem
 	wake          chan struct{}
+	// cleanup 只唤醒本机暂存核对。传输阻塞时不与任务唤醒争用同一条通知。
+	cleanup chan struct{}
+	// cleanupPending 只反映最近一次后台核对，不记录文件名或内容。
+	cleanupPending bool
 }
 
 // New 在已独占的数据目录上装配当前用户的业务入口。目录由启动方管理。
@@ -91,7 +99,7 @@ func New(data *local.Data) *App {
 	p := policy.New(data)
 	return &App{
 		data: data, policy: p, imeRowKey: rand.Text(), archive: archive.New(data, p),
-		previews: make(map[string]*selection), wake: make(chan struct{}, 1),
+		previews: make(map[string]*selection), wake: make(chan struct{}, 1), cleanup: make(chan struct{}, 1),
 		checkedReceipts: make(map[string]bool),
 	}
 }

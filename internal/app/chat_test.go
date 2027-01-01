@@ -271,6 +271,16 @@ func TestChatRecoveryUsesOnlyOriginalAttempt(t *testing.T) {
 			if _, err = a.saveChatJob(r, "running"); err != nil {
 				t.Fatal(err)
 			}
+			if cut == "missing" {
+				ordinary := New(a.data)
+				other := startSession(t, ordinary, "local")
+				if view, e := ordinary.ChatTurns(ctx, other); e != nil || len(view.Turns) > 0 || view.Usage.All.Count != 0 {
+					t.Fatal("切换到普通实例后原演示缺口阻断了本地会话", e)
+				}
+				if err := ordinary.checkModelHistory(ctx, []string{}, r.Recipient); !errors.Is(err, ErrStorage) {
+					t.Fatal("未决任务未阻止新的派发", err)
+				}
+			}
 			if cut != "missing" {
 				wait, err := model.Call(ctx, a.data, a.policy, req, model.Fixed("收到"))
 				if err != nil {

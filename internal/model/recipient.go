@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json/v2"
+	"regexp"
 
 	"github.com/Yhltmxh/Zhinian/internal/local"
 )
@@ -15,14 +16,58 @@ type Simulation struct {
 	credential *local.DemoCredential
 }
 
-// Recipient 只含供用户核对的服务身份和选项。没有传输入口或凭据引用。
+// Recipient 绑定服务、模式与可核对的配置，不含密钥或测试地址。
 type Recipient struct {
+	// Mode 缺省仍为旧版固定回答。local 仅供配置和预览，isolated 只核对本机传输。
+	Mode string `json:"mode,omitzero"`
+	// KeyVersion 是可失效的随机版本，不能恢复任何密钥片段。
+	KeyVersion string `json:"keyVersion,omitzero"`
+	// Target 仅在隔离试验绑定启动时生成的回环接收端身份。
+	Target string `json:"target,omitzero"`
 	// Revision 绑定当前设置，即使改回旧值也须重看预览。
 	Revision uint64 `json:"revision"`
 	// Override 为真表示整组选项来自词典专用配置。
 	Override bool `json:"override"`
 	// Profile 为本批唯一接收方，不重试、不切备用。
 	Profile Profile `json:"profile"`
+}
+
+// Valid 验证已登记的配置与模式组合，不表示当前凭据或审批仍有效。
+func (r Recipient) Valid() bool {
+	if r.Revision == 0 || !r.Profile.valid() {
+		return false
+	}
+	if r.Mode == "" {
+		return r.KeyVersion == "" && r.Target == ""
+	}
+	return r.Profile.DeepSeek() && digestPattern.MatchString(r.KeyVersion) && (r.Mode == "local" && r.Target == "" || r.Mode == "isolated" && digestPattern.MatchString(r.Target))
+}
+
+var hiddenModelName = regexp.MustCompile(`^hidden-model-[0-9a-f]{20}$`)
+
+// DisplayName 给旧演示中疑似凭据的模型名生成稳定的展示编号，任务和用量沿用同一编号。
+// 对旧版恰好使用该编号格式的普通名称也做转换，以免把两个不同的模型合成一个。
+func DisplayName(name string) string {
+	const prefix = "hidden-model-"
+	if secretAlias(name) || hiddenModelName.MatchString(name) {
+		return prefix + hashBytes([]byte("legacy-model-v1\x00" + name))[:20]
+	}
+	return name
+}
+
+// ForHistory 仅生成历史展示副本。旧演示接受过与凭据前缀相同的别名，不能回显到工作台。
+// 请求、许可和回执的归属仍按未修改的原值核对。
+func (r Recipient) ForHistory() Recipient {
+	if r.Mode == "" {
+		r.Profile.Name = DisplayName(r.Profile.Name)
+		if secretAlias(r.Profile.Provider) {
+			r.Profile.Provider = "旧服务商已隐藏"
+		}
+		if secretAlias(r.Profile.Account) {
+			r.Profile.Account = "旧别名已隐藏"
+		}
+	}
+	return r
 }
 
 // Fingerprint 固定设置来源、修订和所有模型选项。该摘要本身不代表授权。

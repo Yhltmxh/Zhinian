@@ -37,6 +37,8 @@ var (
 
 // 每个任务只签收一个逻辑步骤和一次发送。审批、请求与去重各用自己的证据。
 type intent struct {
+	// Mode 在第三阶段只允许 isolated。缺省仍是旧版合成试验。
+	Mode string `json:"mode,omitzero"`
 	// Loopback 只指本机合成协议试验。缺省仍为进程内固定回答。
 	Loopback bool `json:"loopback,omitzero"`
 	// Job 是签收号，丢回执后仍按同一编号核对。
@@ -57,7 +59,7 @@ type intent struct {
 	Request string `json:"request"`
 	// Result 用于匹配已有回答。笔记建议按内容和模型策略复用，问答还绑定会话、轮次与读写许可。
 	Result string `json:"result"`
-	// Retry 绑定本次已获批准的所有重叠失败记录。没有核对风险不能重发。
+	// Retry 绑定重叠的失败及结果无法取回的证据。没有核对风险不能重发。
 	Retry string `json:"retry,omitzero"`
 	// Evidence 是同一步骤可能重叠的来源依据，不含路径、原文和许可。
 	Evidence []string `json:"evidence"`
@@ -69,6 +71,9 @@ func hashBytes(b []byte) string {
 }
 
 func (c intent) valid() bool {
+	if c.Mode != "" && (c.Mode != "isolated" || !c.Loopback) {
+		return false
+	}
 	if c.Retry != "" && !digestPattern.MatchString(c.Retry) {
 		return false
 	}
@@ -119,10 +124,20 @@ type attempt struct {
 	State string `json:"state"`
 	// Started 记录首次登记时间，查询时不随重启或补报改变。
 	Started time.Time `json:"started"`
+	// ResponseID 只存经校验的响应编号的摘要，不向调用者返回原值。
+	ResponseID string `json:"responseID,omitzero"`
+	// RequestID 单独关联平台的请求标识摘要，缺失或不合格时为空。
+	RequestID string `json:"requestID,omitzero"`
+	// RequestNumber 仅保存已验证的本机接收编号，便于送达不明时逐次核对。
+	RequestNumber string `json:"requestNumber,omitzero"`
+	// Reason 为本机归类的失败原因，禁止使用服务错误文本。
+	Reason string `json:"reason,omitzero"`
 	// Response 仅隔离协议试验暂存已收到的合成纯文本。凭据、扩展和原报文不落盘。
 	Response string `json:"response,omitzero"`
 	// Removal 仅用于协议暂存。第一代清除时留下标志，第二代覆盖旧槽才算完成。
 	Removal string `json:"removal,omitzero"`
+	// NeedsCheck 表示暂存已失权，清理时业务证据暂不可核。只有原任务能补判正式结果。
+	NeedsCheck bool `json:"needsCheck,omitzero"`
 	// Answer 只保留完整回答的摘要。普通离线任务仍按随程序交付的固定样本核对。
 	Answer string `json:"answer,omitzero"`
 	// Resumed 仅在用户另批后记下所核对的服务限流记录，完整回答才可解除暂停。
@@ -137,6 +152,36 @@ type attempt struct {
 func attemptID(job string) string { return hashBytes([]byte("offline-attempt-v1\x00" + job)) }
 
 func (a attempt) valid() bool {
+	if a.RequestNumber != "" && (!trialNumber.MatchString(a.RequestNumber) || a.RequestID != hashBytes([]byte(a.RequestNumber))) {
+		return false
+	}
+	if a.ResponseID != "" && !digestPattern.MatchString(a.ResponseID) || a.RequestID != "" && !digestPattern.MatchString(a.RequestID) {
+		return false
+	}
+	if (a.ResponseID != "" || a.RequestID != "" || a.Reason != "") && a.Intent.Mode != "isolated" {
+		return false
+	}
+	switch a.Reason {
+	case "unavailable":
+		if a.State != received || a.Intent.Step != "chat.ask" && a.Intent.Step != "dictionary.intent" || a.Removal == "" {
+			return false
+		}
+	case "declined", "stage", "source":
+		if a.State != invalid || a.Intent.Step != "dictionary.suggest" || a.Removal == "" {
+			return false
+		}
+	case "auth", "balance":
+		if a.State != rejected {
+			return false
+		}
+	case "rate":
+		if a.State != limited {
+			return false
+		}
+	case "":
+	default:
+		return false
+	}
 	u := a.usage()
 	if u.Input < -2 || u.Output < -2 || u.Total < -3 || a.Started.IsZero() {
 		return false
@@ -148,6 +193,9 @@ func (a attempt) valid() bool {
 		return false
 	}
 	if a.Schema != 1 || !a.Simulation || !a.Intent.valid() || a.ID != attemptID(a.Intent.Job) {
+		return false
+	}
+	if a.NeedsCheck && (a.Intent.Mode != "isolated" || a.State != received || a.Removal == "" || a.Reason != "") {
 		return false
 	}
 	if a.Removal != "" {
@@ -199,7 +247,12 @@ func writeAttempt(d *local.Data, a attempt) (attempt, error) {
 	if err != nil {
 		return attempt{}, ErrInvalid
 	}
-	s, err := d.SaveSnapshot("attempts", a.ID, a.revision, b)
+	var s local.Snapshot
+	if a.Intent.Mode == "isolated" && a.Response != "" {
+		s, err = d.SaveStagedResponse(a.ID, a.revision, b)
+	} else {
+		s, err = d.SaveSnapshot("attempts", a.ID, a.revision, b)
+	}
 	if err != nil {
 		return attempt{}, ErrStorage
 	}
@@ -214,7 +267,7 @@ type permission struct {
 
 // 只有首次成功落盘才返回 true。查回旧记录只能核账，不能继续移交给传输。
 // 查重和发布在同一锁内，即使另一任务换了命令键也不得并发登记重叠步骤。
-func prepare(ctx context.Context, d *local.Data, c intent, grant permission) (attempt, bool, error) {
+func (q Request) prepare(ctx context.Context, d *local.Data, c intent, grant permission) (attempt, bool, error) {
 	c.Evidence = slices.Clone(c.Evidence)
 	if !c.valid() {
 		return attempt{}, false, ErrInvalid
@@ -228,21 +281,15 @@ func prepare(ctx context.Context, d *local.Data, c intent, grant permission) (at
 	if err := ctx.Err(); err != nil {
 		return attempt{}, false, err
 	}
-	prior, previous, err := scan(ctx, d, c)
+	prior, previous, err := q.scan(ctx, d, c)
 	if err != nil {
 		return attempt{}, false, err
 	}
 	if prior.ID != "" {
 		return prior, false, nil
 	}
-	if previous.Job != "" {
-		return attempt{}, false, &Reuse{Job: previous.Job}
-	}
-	if previous.Pending {
-		return attempt{}, false, ErrPending
-	}
-	if previous.Retry != grant.retry && (previous.resolvedRetry == "" || previous.resolvedRetry != grant.retry) {
-		return attempt{}, false, ErrConflict
+	if err := previous.check(grant.retry); err != nil {
+		return attempt{}, false, err
 	}
 	a, err := writeAttempt(d, attempt{Schema: 1, ID: attemptID(c.Job), Simulation: true, Started: time.Now().UTC(), Intent: c, Resumed: previous.limit, State: prepared})
 	return a, err == nil, err

@@ -3,6 +3,7 @@ package policy
 import (
 	"errors"
 	"testing"
+	"time"
 )
 
 func chatDecision(t *testing.T, p *Policy, action Action, rev uint64, k byte) Receipt {
@@ -78,6 +79,25 @@ func TestDialogueApprovalBindsOrderRoleAndPriorGrants(t *testing.T) {
 	check(changed, false)
 	approve(t, p, LocalCommand{Action: Revoke, RequestKey: decision(Read, 3, '4').RequestKey, ExpectedRevision: 3, Grant: read.ID})
 	check(plan, false)
+}
+
+func TestChatOriginalModeAndCreation(t *testing.T) {
+	p := accessPolicy(t, t.TempDir())
+	created := time.Now().UTC()
+	p.now = func() time.Time { return created }
+	chatDecision(t, p, Store, 0, '1')
+	chatDecision(t, p, Read, 1, '2')
+	p.now = func() time.Time { return created.Add(time.Minute) }
+	change := decision(Store, 2, '3')
+	change.Source, change.Collection, change.ExpectedIdentity, change.ChatMode = "chat", "offline", identity(t, p), "isolated"
+	if _, _, err := p.Decide(t.Context(), change); !errors.Is(err, ErrConflict) {
+		t.Fatal("重复保存改变了会话的模式", err)
+	}
+	chatDecision(t, p, Store, 2, '3')
+	status, err := New(p.data).Status()
+	if err != nil || !status.ChatIn(sample, "") || !status.ChatCreated(sample).Equal(created) {
+		t.Fatal("重复保存改写了初次创建的信息", err)
+	}
 }
 
 func TestChatNewStoreRevocationNeverRevivesOlderGrant(t *testing.T) {

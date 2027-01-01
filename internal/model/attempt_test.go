@@ -14,6 +14,11 @@ import (
 
 func id(s string) string { return strings.Repeat(s, 64) }
 
+// 账本单测没有业务模块。不能凭已撤下的隔离回答证明结果仍在。
+func prepare(ctx context.Context, d *local.Data, c intent, grant permission) (attempt, bool, error) {
+	return (Request{}).prepare(ctx, d, c, grant)
+}
+
 func firstIntent() intent {
 	return intent{Job: id("1"), Step: "dictionary.suggest", Scope: id("2"), Approval: "G" + id("3"), Recipient: id("4"), Service: id("f"), Model: "offline-test", Request: id("5"), Result: id("6"), Evidence: []string{id("7"), id("8")}}
 }
