@@ -1,7 +1,8 @@
-/** 离线任务只展示本机核账信息，进度中不接受请求或回答。 */
+/** 任务只展示本机核账信息，进度中不接受请求或回答。 */
 import { count, grantID, instant, invalid, record } from "../api.ts";
 import { digest, type Permissions } from "../permissions.ts";
 import { allowed, type Materials } from "../ime/notes.ts";
+import { deepSeekModel } from "./options.ts";
 import { sameHead } from "../ime/versions.ts";
 
 /** 后台业务状态与传输是否送达分别显示。 */
@@ -14,8 +15,8 @@ export const progress = {
   unknown: "送达不明，已阻止重发",
   unverified: "缺少尝试记录，暂停核对",
   invalid: "回答未通过整批校验",
-  limited: "模拟服务限流，已暂停",
-  rejected: "模拟服务拒绝受理",
+  limited: "服务限流，已暂停",
+  rejected: "服务拒绝受理",
   restricted: "来源或用途已变化",
   paused: "已暂停，请重新核对批准依据",
 };
@@ -146,14 +147,37 @@ export const refusal = {
   source: "笔记原件或选材许可已变化，本批未保存，已清除暂存回答。",
   auth: "合成凭据未获接受。请核对账号和凭据，重新预览后另行决定。",
   balance: "模拟余额不足。实际余额请到原平台核对，知年不查询余额。",
-  rate: "模拟服务限流。已暂停同一服务的请求，不会自动重试或改用其他模型。",
+  rate: "服务限流。已暂停同一服务的请求，不会自动重试或改用其他模型。",
 };
 
-function taskUsage(v: unknown, words: boolean) {
+const serviceReasons = {
+  ...refusal,
+  auth: "DeepSeek 未接受凭据。请核对账号和密钥，重新预览后另行决定。",
+  balance: "DeepSeek 提示余额不足。请在平台核对，知年不会查询余额。",
+  rate: "DeepSeek 限流。已暂停同一服务的请求，不会自动重试或改用其他模型。",
+};
+
+/** 只映射本机核过的固定原因，不能展示平台错误原文。 */
+export function refusalText(reason: keyof typeof refusal, live: boolean) {
+  return (live ? serviceReasons : refusal)[reason];
+}
+
+function taskUsage(v: unknown, words: boolean, live: boolean) {
   if (
     !record(v) ||
     Object.keys(v).length !==
-      6 + Number("reason" in v) + Number("requestNumber" in v) ||
+      6 +
+        Number("reason" in v) +
+        Number("requestNumber" in v) +
+        Number("requestDigest" in v) +
+        Number("responseDigest" in v) ||
+    ("responseDigest" in v && (!live || !digest(v.responseDigest))) ||
+    ("requestDigest" in v && (!live || !digest(v.requestDigest))) ||
+    (("responseDigest" in v || "requestDigest" in v) &&
+      (v.state === "prepared" ||
+        v.state === "not_sent" ||
+        v.state === "sending")) ||
+    (live && "requestNumber" in v) ||
     ("reason" in v &&
       !(
         (!words && v.state === "received" && v.reason === "unavailable") ||
@@ -198,6 +222,8 @@ function taskUsage(v: unknown, words: boolean) {
       v.reason === "source"
         ? v.reason
         : undefined,
+    requestDigest: digest(v.requestDigest) ? v.requestDigest : undefined,
+    responseDigest: digest(v.responseDigest) ? v.responseDigest : undefined,
     requestNumber:
       typeof v.requestNumber === "string" ? v.requestNumber : undefined,
     job: v.job,
@@ -268,7 +294,8 @@ function matches(job: ReturnType<typeof modelJob>, state: string | undefined) {
 export function modelJobs(value: unknown) {
   if (
     !record(value) ||
-    Object.keys(value).length !== 5 ||
+    Object.keys(value).length !== 5 + Number("live" in value) ||
+    ("live" in value && (value.live !== true || value.simulation !== false)) ||
     !record(value.head) ||
     !digest(value.head.identity) ||
     !count(value.head.revision) ||
@@ -282,9 +309,18 @@ export function modelJobs(value: unknown) {
   const { usage, simulation, gap } = value;
   return {
     simulation,
+    live: value.live === true,
     gap,
     jobs,
-    usage: verifyUsage(usage, jobs, simulation, gap, matches, "words"),
+    usage: verifyUsage(
+      usage,
+      jobs,
+      simulation,
+      gap,
+      matches,
+      "words",
+      value.live === true,
+    ),
     head: { identity: value.head.identity, revision: value.head.revision },
   };
 }
@@ -301,7 +337,8 @@ export function verifyUsage<
   simulation: boolean,
   gap: boolean,
   consistent: (job: T, state: string | undefined) => boolean,
-  purpose: "words" | "chat" = "chat",
+  purpose: "words" | "chat",
+  live: boolean,
 ) {
   if (
     !record(usage) ||
@@ -312,7 +349,9 @@ export function verifyUsage<
   )
     return invalid();
   const all = totals(usage.all),
-    tasks = usage.tasks.map((v: unknown) => taskUsage(v, purpose === "words")),
+    tasks = usage.tasks.map((v: unknown) =>
+      taskUsage(v, purpose === "words", live),
+    ),
     models = usage.models.map((raw: unknown) => {
       if (!record(raw) || Object.keys(raw).length !== 2) return invalid();
       return grouped(raw);
@@ -320,13 +359,14 @@ export function verifyUsage<
   const byID = new Map(jobs.map((j) => [j.id, j]));
   const attempts = new Map(tasks.map((t) => [t.job, t.state]));
   if (
+    (live && jobs.some((j) => !deepSeekModel(j.model))) ||
     byID.size !== jobs.length ||
     attempts.size !== tasks.length ||
     (!gap && jobs.some((j) => !consistent(j, attempts.get(j.id)))) ||
     new Set(tasks.map((t) => t.attempt)).size !== tasks.length ||
     tasks.some((t) => byID.get(t.job)?.model !== t.model) ||
     new Set(models.map((g) => g.model)).size !== models.length ||
-    (!simulation && (jobs.length || gap)) ||
+    (!simulation && !live && (jobs.length || gap)) ||
     (gap && tasks.length)
   )
     return invalid();
@@ -347,12 +387,13 @@ export function selectionFor(
   v: unknown,
   job: string,
   status: Permissions,
+  live = false,
 ): Materials {
   if (
     !record(v) ||
     v.task !== job ||
     !digest(job) ||
-    v.mode !== "offline" ||
+    v.mode !== (live ? "live" : "offline") ||
     !sameHead(v.head, status.head) ||
     !record(v.selection)
   )

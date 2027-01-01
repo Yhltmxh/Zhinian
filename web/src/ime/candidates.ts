@@ -35,7 +35,8 @@ export type WordInput = {
       mode: "sample";
     }
   | {
-      /** 已派发并由原任务持有的离线模拟结果。 */ mode: "offline";
+      /** 已派发并由原任务持有的结果，正式与试用按独立集合核权。 */ mode:
+        "offline" | "live";
       /** 原签收号只供本地按权查回。 */ task: string;
     }
 );
@@ -136,7 +137,7 @@ function resultAccess(
   const until = v.stagedUntil;
   if (
     "stagedUntil" in v &&
-    (mode !== "offline" ||
+    ((mode !== "offline" && mode !== "live") ||
       saved ||
       !count(until) ||
       !until ||
@@ -294,7 +295,7 @@ function sameInput(value: Record<string, unknown>, q: WordInput) {
         f.id === q.selection.fields[i]?.id &&
         f.grant === q.selection.fields[i]?.grant,
     ) &&
-    (q.mode === "offline"
+    (q.mode === "offline" || q.mode === "live"
       ? digest(q.task) && value.task === q.task
       : !("task" in value)) &&
     (q.mode !== "local"

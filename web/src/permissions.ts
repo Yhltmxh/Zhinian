@@ -13,8 +13,15 @@ export interface Head {
 export interface Grant {
   /** 对应一次明确授权，撤销时按此编号定位。 */
   id: string;
-  /** 临时接收、永久保存、本机阅读、单次词表导出、演示批准或独立离线派发。 */
-  action: "collect" | "store" | "read" | "export" | "simulate" | "offline";
+  /** 临时接收、永久保存、本机阅读、单次词表导出、演示批准、离线派发或正式外发。 */
+  action:
+    | "collect"
+    | "store"
+    | "read"
+    | "export"
+    | "simulate"
+    | "offline"
+    | "outbound";
   /** 已识别的数据源。 */
   source:
     | "example"
@@ -88,7 +95,8 @@ export function sourceScope(source: unknown, collection: unknown) {
 
 /** 许可与原话使用同一集合号，方便撤销前对照。 */
 export function sourceLabel(
-  value: Pick<Grant, "source" | "collection" | "imeVersion">,
+  value: Pick<Grant, "source" | "collection" | "imeVersion"> &
+    Partial<Pick<Grant, "action">>,
 ) {
   if (value.source === "model-response") {
     const step =
@@ -99,7 +107,15 @@ export function sourceLabel(
           : "词条建议";
     return step + " · 本机暂存";
   }
-  if (value.source === "chat") return "离线会话";
+  if (value.source === "chat") return "本机会话";
+  if (value.action === "outbound")
+    return (
+      (value.source === "ime-model"
+        ? "词典建议"
+        : value.collection === "dictionary.intent"
+          ? "词典意图理解"
+          : "普通问答") + " · DeepSeek"
+    );
   if (value.source === "chat-model")
     return value.collection === "dictionary.intent"
       ? "词典意图理解 · 仅本机"
@@ -109,9 +125,11 @@ export function sourceLabel(
     return (
       (value.collection === "local"
         ? "本地挑词"
-        : value.collection === "offline"
-          ? "离线派发建议"
-          : "模拟建议") + " · 处理结果"
+        : value.collection === "live"
+          ? "DeepSeek 建议"
+          : value.collection === "offline"
+            ? "离线派发建议"
+            : "模拟建议") + " · 处理结果"
     );
   if (value.source === "ime-note")
     return "词条用途 · " + (value.collection === "title" ? "标题" : "标签");
@@ -139,7 +157,8 @@ function grant(v: unknown): Grant {
       action !== "collect" &&
       action !== "export" &&
       action !== "simulate" &&
-      action !== "offline") ||
+      action !== "offline" &&
+      action !== "outbound") ||
     !instant(time) ||
     !count(v.count) ||
     v.count > 1000 ||
@@ -149,7 +168,8 @@ function grant(v: unknown): Grant {
   if (
     source === "model-response" ||
     action === "simulate" ||
-    action === "offline"
+    action === "offline" ||
+    action === "outbound"
   ) {
     const at = Math.floor(Date.parse(time) / 1000);
     if (
@@ -164,7 +184,7 @@ function grant(v: unknown): Grant {
         (source === "ime-model" && collection === "dictionary") ||
         (source === "chat-model" &&
           (collection === "chat.ask" || collection === "dictionary.intent") &&
-          action === "offline" &&
+          (action === "offline" || action === "outbound") &&
           v.count === 1)
       ) ||
       v.count > 65 ||
@@ -218,7 +238,8 @@ function grant(v: unknown): Grant {
       v.count !== 1 ||
       (collection !== "local" &&
         collection !== "sample" &&
-        collection !== "offline")
+        collection !== "offline" &&
+        collection !== "live")
     )
       return invalid();
     return { id, action, source, collection, time, count: 1 };
@@ -261,7 +282,8 @@ function grantRevisions(grants: Grant[]) {
     ].join("|");
   const sends = new Map<string, number>();
   for (const g of grants)
-    if (g.action === "offline") sends.set(key(g), (sends.get(key(g)) ?? 0) + 1);
+    if (g.action === "offline" || g.action === "outbound")
+      sends.set(key(g), (sends.get(key(g)) ?? 0) + 1);
   let revisions = grants.length;
   for (const g of grants)
     if (g.source === "model-response") {

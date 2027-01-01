@@ -168,6 +168,20 @@ test("三种用途按同一时点核账，不能漏项、重复或混入任务�
     overall: total,
   };
   assert.equal(chatJobs(valued).overall.total.known, "40");
+  const serviceGroup = (model) => ({
+    ...panel,
+    live: true,
+    simulation: false,
+    questions: { ...report, simulation: false },
+    intent: { ...report, simulation: false },
+    words: total,
+    overall: total,
+    wordModels: [{ ...group, model }],
+    models: [{ ...group, model }],
+  });
+  assert.equal(chatJobs(serviceGroup("deepseek-v4-pro")).live, true);
+  for (const model of ["demo", "sk-SYNTHETIC", "ZHINIAN-OFFLINE-SYNTHETIC"])
+    assert.throws(() => chatJobs(serviceGroup(model)));
   const unavailable = structuredClone(valued);
   unavailable.intent.tasks[0].reason = "unavailable";
   unavailable.jobs[0].task.state = "restricted";
@@ -246,7 +260,7 @@ test("普通和隔离会话必须明示模式，预览只认对应的官方选�
     endpoint: "https://api.deepseek.com/chat/completions",
     name: "deepseek-flash",
   };
-  for (const mode of ["local", "isolated"]) {
+  for (const mode of ["local", "isolated", "live"]) {
     const v = { head, simulation: false, sessions: [session], mode };
     assert.equal(sessions(v).mode, mode);
     assert.throws(() => sessions({ ...v, simulation: true }));
@@ -291,7 +305,7 @@ test("普通和隔离会话必须明示模式，预览只认对应的官方选�
   }
 });
 
-test("隔离签收按原问题分开批准派发与暂存，普通实例没有派发命令", async () => {
+test("隔离签收按原问题分开批准派发与暂存，只预览实例没有派发命令", async () => {
   const { chatDispatch } = await import("../src/chat/records.ts");
   const expires = Math.floor(Date.now() / 1000) + 180;
   const plan = {
@@ -301,6 +315,23 @@ test("隔离签收按原问题分开批准派发与暂存，普通实例没有�
   };
   const choice = { send: true, stage: true, retry: false };
   assert.deepEqual(chatDispatch(plan, choice), { dispatch: true, stage: true });
+  const live = { ...plan, recipient: { mode: "live" } };
+  const approved = { ...choice, charge: true };
+  assert.equal(chatDispatch(live, choice), null);
+  assert.equal(chatDispatch(plan, approved), null);
+  assert.deepEqual(chatDispatch(live, approved), {
+    dispatch: true,
+    stage: true,
+    charge: true,
+  });
+  for (const change of [{ send: false }, { stage: false }, { charge: false }])
+    assert.equal(chatDispatch(live, { ...approved, ...change }), null);
+  for (const change of [
+    { pending: true },
+    { retry: id },
+    { ticket: { expires: 0 } },
+  ])
+    assert.equal(chatDispatch({ ...live, ...change }, approved), null);
   for (const missing of [{ send: false }, { stage: false }])
     assert.equal(chatDispatch(plan, { ...choice, ...missing }), null);
   for (const change of [

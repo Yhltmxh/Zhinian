@@ -147,7 +147,7 @@ function Editor({ mode, initial, pending, stale, save, close }: EditorProps) {
     initial.profiles &&
     (initial.profiles.global.provider === "DeepSeek"
       ? !!mode
-      : mode !== "isolated");
+      : mode !== "isolated" && mode !== "live");
   const [global, setGlobal] = useState(
     (compatible && initial.profiles?.global) || (mode ? deepSeek : blank),
   );
@@ -177,7 +177,12 @@ function Editor({ mode, initial, pending, stale, save, close }: EditorProps) {
     >
       <fieldset className="model-edit" disabled={pending || stale}>
         <legend>编辑模型设置</legend>
-        <p>请只填合成示例，不要粘贴密钥。保存后须重新核对请求。</p>
+        <p>
+          {mode === "live"
+            ? "账号只填便于识别的别名，切勿填写密钥。"
+            : "请只填合成示例，不要粘贴密钥。"}
+          保存后须重新核对请求。
+        </p>
         {mode && !deep && (
           <button
             type="button"
@@ -191,7 +196,7 @@ function Editor({ mode, initial, pending, stale, save, close }: EditorProps) {
             改用 DeepSeek
           </button>
         )}
-        {mode !== "isolated" && (!compatible || deep) && (
+        {mode !== "isolated" && mode !== "live" && (!compatible || deep) && (
           <button
             type="button"
             onClick={() => {
@@ -287,7 +292,13 @@ export function ModelSettings({ token, expire, verified }: Props) {
           cmd,
         ),
       (saved) =>
-        finish("已保存模型设置，修订 " + saved.revision + "。尚未连接服务。"),
+        finish(
+          "已保存模型设置，修订 " +
+            saved.revision +
+            (initial.mode === "live"
+              ? "。保存设置没有发起请求。"
+              : "。尚未连接服务。"),
+        ),
       (err) => {
         if (err instanceof Rejected) {
           // 明确拒绝时保留用户原输入，绝不把新的修订补到旧决定中。
@@ -317,15 +328,19 @@ export function ModelSettings({ token, expire, verified }: Props) {
           模型 API 设置
         </h2>
         <span className="tag">
-          {valid?.mode === "isolated"
-            ? "离线验证 · 本机 HTTPS"
-            : valid?.mode === "local"
-              ? "离线验证 · 仅预览"
-              : "仅本机模拟"}
+          {!valid
+            ? "设置模式待核对"
+            : valid.mode === "live"
+              ? "DeepSeek · 逐次批准外发"
+              : valid?.mode === "isolated"
+                ? "离线验证 · 本机 HTTPS"
+                : valid?.mode === "local"
+                  ? "离线验证 · 仅预览"
+                  : "仅本机模拟"}
         </span>
       </div>
-      {valid?.mode ? (
-        <PlatformNotice />
+      {!valid ? null : valid.mode ? (
+        <PlatformNotice live={valid.mode === "live"} />
       ) : (
         <p>
           可在「词表」用选中的标题和标签预览请求。不会探测端点或调用模型。隔离试用只统计模拟
@@ -369,6 +384,8 @@ export function ModelSettings({ token, expire, verified }: Props) {
               </>
             ) : view.data.revision ? (
               "已有旧版离线设置。请编辑并重新选择本轮支持的配置。"
+            ) : valid.mode === "live" ? (
+              "尚未设置。选择模型并填写账号别名，保存后可在 Windows 本机窗口录入凭据。"
             ) : valid.mode ? (
               "尚未设置。选择 DeepSeek 并填写账号别名，保存后可录入合成凭据。"
             ) : (
@@ -378,7 +395,7 @@ export function ModelSettings({ token, expire, verified }: Props) {
           {saved &&
             (!valid.mode
               ? saved.global.provider === "DeepSeek"
-              : valid.mode === "isolated" &&
+              : (valid.mode === "isolated" || valid.mode === "live") &&
                 saved.global.provider !== "DeepSeek") && (
               <p>此配置不适用于当前模式。请编辑并重新选择设置。</p>
             )}

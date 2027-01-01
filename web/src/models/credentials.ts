@@ -2,8 +2,8 @@
 import { count, invalid, record } from "../api.ts";
 import { digest } from "../permissions.ts";
 
-/** 空标记沿用旧演示，普通实例只核对预览，测试程序才能派发到本机。 */
-export type Mode = "" | "local" | "isolated";
+/** 空标记沿用旧演示，local 只预览，isolated 仅本机试验，live 允许逐次批准正式派发。 */
+export type Mode = "" | "local" | "isolated" | "live";
 
 /** 限定可展示的本机状态。 */
 export const stateText = {
@@ -38,7 +38,8 @@ export function access(v: unknown) {
   )
     return invalid();
   const { mode, keys } = v;
-  if (mode !== "" && mode !== "local" && mode !== "isolated") return invalid();
+  if (mode !== "" && mode !== "local" && mode !== "isolated" && mode !== "live")
+    return invalid();
   const revision = v.keys.revision;
   if (mode === "") {
     for (const k of [keys.global, keys.dictionary])

@@ -37,7 +37,9 @@ export async function withSample(executable, run) {
     const profile = join(root, "profile");
     await mkdir(profile);
     const target = join(root, "output");
-    async function launch(sample, work) {
+    async function launch(name, work) {
+      // 两个模式共用同一组合成材料，正式路径也只运行 Go 测试程序内的回环接收端。
+      const sample = name.replace(/^service-/u, "");
       const fields = ["words", "decline", "empty", "visibility"].includes(
         sample,
       );
@@ -50,7 +52,7 @@ export async function withSample(executable, run) {
         await mkdir(target);
       const child = spawn(
         executable,
-        ["-test.run=^TestDeepSeekWorkbench$", "-offline-sample=" + sample],
+        ["-test.run=^TestDeepSeekWorkbench$", "-offline-sample=" + name],
         {
           cwd: root,
           stdio: ["pipe", "pipe", "pipe"],

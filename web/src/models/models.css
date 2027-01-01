@@ -173,3 +173,8 @@
 .trial-consent button {
   margin-top: 6px;
 }
+
+.receipt-ids code {
+  overflow-wrap: anywhere;
+  font-size: 0.9em;
+}

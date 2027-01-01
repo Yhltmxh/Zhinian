@@ -1,4 +1,4 @@
-/** 只接受模拟的逐次用量与任务记录，保留零、未知和冲突的区别。 */
+/** 逐次核对正式和模拟用量与任务记录，保留零、未知和冲突的区别。 */
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
@@ -49,6 +49,60 @@ const panel = {
   jobs: [job],
   usage: { simulation: true, all: totals, tasks: [attempt], models: [byModel] },
 };
+
+test("正式服务只认回执摘要，禁止混入试用和冒充已停用面板", () => {
+  const model = "deepseek-flash";
+  const row = {
+    ...attempt,
+    model,
+    responseDigest: "3".repeat(64),
+    requestDigest: "a".repeat(64),
+  };
+  const live = {
+    ...panel,
+    simulation: false,
+    live: true,
+    jobs: [{ ...job, model }],
+    usage: {
+      ...panel.usage,
+      simulation: false,
+      tasks: [row],
+      models: [{ ...byModel, model }],
+    },
+  };
+  for (const name of ["demo", "sk-SYNTHETIC", "ZHINIAN-OFFLINE-SYNTHETIC"]) {
+    const wrong = structuredClone(live);
+    wrong.jobs[0].model =
+      wrong.usage.tasks[0].model =
+      wrong.usage.models[0].model =
+        name;
+    assert.throws(() => modelJobs(wrong));
+  }
+  const verified = modelJobs(live);
+  assert.equal(verified.live, true);
+  assert.equal(verified.usage.tasks[0].requestDigest, row.requestDigest);
+  for (const change of [
+    { requestNumber: "trial-request-1" },
+    { responseDigest: "" },
+    { requestDigest: "service-id" },
+    { raw: "payload" },
+  ])
+    assert.throws(() =>
+      modelJobs({
+        ...live,
+        usage: { ...live.usage, tasks: [{ ...row, ...change }] },
+      }),
+    );
+  for (const change of [
+    { live: false },
+    { simulation: true },
+    { usage: panel.usage },
+  ])
+    assert.throws(() => modelJobs({ ...live, ...change }));
+  assert.throws(() =>
+    modelJobs({ ...panel, usage: { ...panel.usage, tasks: [row] } }),
+  );
+});
 
 test("离线报告只认本任务，显示已知用量并单列未知", () => {
   const v = modelJobs(panel);

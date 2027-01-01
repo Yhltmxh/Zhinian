@@ -1,4 +1,4 @@
-/** 模型设置、选项回执与本机模拟预览的响应核验。不从配置推断授权。 */
+/** 模型设置、选项回执与请求预览的响应核验。不从配置推断授权。 */
 import { count, grantID, invalid, nonempty, record } from "../api.ts";
 import { digest, type Grant, type Head } from "../permissions.ts";
 import { sameHead } from "../ime/versions.ts";
@@ -95,6 +95,11 @@ function storedProfile(v: unknown): v is Profile {
 const sensitive = (name: string) =>
   /^(?:sk-|zhinian-offline-|bearer )/iu.test(name);
 
+/** 正式设置、单项任务与用量分组都只接受同一组固定标识。 */
+export function deepSeekModel(name: string) {
+  return name === deepSeek.name || name === "deepseek-v4-pro";
+}
+
 /** 新提交只接受固定 DeepSeek 选项或完整的离线示例。 */
 export function profile(v: unknown): v is Profile {
   return (
@@ -106,7 +111,7 @@ export function profile(v: unknown): v is Profile {
         !sensitive(v.name) &&
         !/^hidden-model-[0-9a-f]{20}$/u.test(v.name)
       : v.endpoint === deepSeek.endpoint &&
-        (v.name === deepSeek.name || v.name === "deepseek-v4-pro") &&
+        deepSeekModel(v.name) &&
         v.contextTokens <= 1000000 &&
         v.outputTokens <= 384000)
   );
@@ -276,7 +281,8 @@ export async function preview(
     ("offline" in value &&
       (!((demo && !mode) || mode === "isolated") || value.offline !== true)) ||
     (("existing" in value || "pending" in value || "retry" in value) &&
-      !value.offline) ||
+      !value.offline &&
+      mode !== "live") ||
     ("existing" in value && !digest(value.existing)) ||
     ("pending" in value && value.pending !== true) ||
     ("retry" in value && !digest(value.retry)) ||
@@ -397,11 +403,28 @@ export async function preview(
   };
 }
 
-/** 本次签收的三个决定独立记录在当前表单。 */
+/** 本次签收的各项决定独立记录在当前表单。 */
 export interface Choices {
   /** 已核对原清单并同意派发一次。 */ send: boolean;
+  /** 仅正式请求需要单独接受本次平台计费。 */ charge?: boolean;
   /** 只允许本批在本机短期暂存。 */ stage: boolean;
   /** 已核对本次失败或无法取回原结果的证据。 */ retry: boolean;
+}
+
+/** 三种用途都要求当次派发与暂存分开勾选。计费同意不能带入试用，旧确认不能替代本次。 */
+export function protocolDispatch(mode: Mode, choice?: Choices) {
+  if (
+    (mode !== "isolated" && mode !== "live") ||
+    !choice?.send ||
+    !choice.stage ||
+    (mode === "live") !== (choice.charge === true)
+  )
+    return null;
+  return {
+    dispatch: true,
+    stage: true,
+    ...(mode === "live" ? { charge: true } : {}),
+  };
 }
 
 /** 复用只查原任务。新派发和暂存分别确认，已有失败或原结果无法取回时还须确认重复调用风险。 */
@@ -409,12 +432,19 @@ export function wordDispatch(
   view: Awaited<ReturnType<typeof preview>>,
   choice: Choices,
 ) {
-  if (!view.offline) return null;
+  const mode = "mode" in view.recipient ? view.recipient.mode : "";
+  if (
+    (!view.offline && mode !== "live") ||
+    view.ticket.expires * 1000 <= Date.now()
+  )
+    return null;
   const previous = view.retry ? { retry: view.retry } : {};
   if (view.existing)
     return { dispatch: false, reuse: view.existing, ...previous };
   if (view.pending || !choice.send || (view.retry && !choice.retry))
     return null;
-  if (view.simulation) return { dispatch: true, ...previous };
-  return choice.stage ? { dispatch: true, stage: true, ...previous } : null;
+  if (view.simulation)
+    return choice.charge ? null : { dispatch: true, ...previous };
+  const approved = protocolDispatch(mode, choice);
+  return approved ? { ...approved, ...previous } : null;
 }

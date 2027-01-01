@@ -276,7 +276,7 @@ export async function request(
         );
       if (res.status === 400)
         throw new Rejected(
-          "请核对本轮输入和模型设置。使用 DeepSeek 时须为对应账号录入合成凭据。",
+          "请核对本轮输入和模型设置。使用 DeepSeek 时须为对应账号录入本机凭据。",
         );
       if (res.status === 409 || res.status === 410)
         throw new Rejected(
@@ -309,7 +309,7 @@ export async function request(
         );
       if (record(detail) && detail.error === "key_input")
         throw new Rejected(
-          "未完成本机录入。请在 Windows 窗口中核对合成值格式。",
+          "未完成本机录入。请在 Windows 窗口中核对凭据类型和格式。",
         );
       if (res.status === 409)
         throw new Rejected("正在录入或设置与凭据已变化。请核对最新状态。");
@@ -326,9 +326,9 @@ export async function request(
     const offline = /^\/api\/ime\/model-(jobs|cancel|candidates)$/u.test(path);
     if (offline) {
       if (res.status === 400 || res.status === 403 || res.status === 410)
-        throw new Rejected("请重新核对离线任务、笔记和词条用途许可。");
+        throw new Rejected("请重新核对模型任务、笔记和词条用途许可。");
       if (res.status === 503)
-        throw new RequestError("暂时无法核对离线任务，请检查本机存储。");
+        throw new RequestError("暂时无法核对模型任务，请检查本机存储。");
     }
     if (path === "/api/ime/model-preview" && res.status === 413)
       throw new Rejected("请求超出本轮容量。请缩小选材或降低单次输出上限。");

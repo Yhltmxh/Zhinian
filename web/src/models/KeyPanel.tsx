@@ -14,10 +14,17 @@ interface Props {
 }
 
 /** 首次保存之前就说明平台数据用途。链接只能由用户主动打开。 */
-export function PlatformNotice() {
+export function PlatformNotice({
+  live,
+}: {
+  /** 普通 Windows 实例可经用户确认后外发。 */ live: boolean;
+}) {
   return (
     <p>
-      当前仅用合成资料，尚未连接服务。真实服务由平台计费。除另有书面约定，平台可能将加密、去标识化后的输入和输出用于模型训练、评估和改进。请核对
+      {live
+        ? "保存设置、录入和预览均不发请求。逐次批准后，所选内容会发送到 DeepSeek，平台可能计费。"
+        : "当前仅用合成资料，尚未连接服务。真实服务由平台计费。"}
+      除另有书面约定，平台可能将加密、去标识化后的输入和输出用于模型训练、评估和改进。请核对
       <a
         href="https://cdn.deepseek.com/policies/zh-CN/deepseek-open-platform-terms-of-service.html"
         target="_blank"
@@ -32,6 +39,14 @@ export function PlatformNotice() {
         rel="noreferrer"
       >
         隐私政策
+      </a>
+      和
+      <a
+        href="https://api-docs.deepseek.com/zh-cn/quick_start/pricing/"
+        target="_blank"
+        rel="noreferrer"
+      >
+        计费说明
       </a>
       。不配置也可以在对话中查词、改词。
     </p>
@@ -56,6 +71,8 @@ export function Credentials({
   )
     return null;
   const isolated = current.mode === "isolated";
+  const live = current.mode === "live";
+  const heading = live ? "DeepSeek 本机凭据" : "本机合成凭据";
   function change(
     slot: "global" | "dictionary",
     kind: "memory" | "protect" | "remove",
@@ -76,6 +93,7 @@ export function Credentials({
       revision: keys.revision,
       expected: old.version,
       action: kind,
+      ...(live ? { live: true } : {}),
     };
     action.submit(
       async (signal) => {
@@ -105,18 +123,22 @@ export function Credentials({
       (v) =>
         finish(
           (kind === "remove" ? "已移除本机凭据" : "凭据" + stateText[v.state]) +
-            "。尚未连接服务，发送前须重新预览。",
+            (live
+              ? "。本次操作未连接服务，发送前须重新预览。"
+              : "。尚未连接服务，发送前须重新预览。"),
         ),
       (e) => finish(feedback(e) + " 请核对当前凭据状态。"),
     );
   }
   return (
-    <section className="credential-section" aria-label="本机合成凭据">
-      <h3>本机合成凭据</h3>
+    <section className="credential-section" aria-label={heading}>
+      <h3>{heading}</h3>
       <p>
-        {isolated
-          ? "点击后由隔离后台生成合成值，仅供本机 HTTPS 接收端使用。"
-          : "点击后请在两分钟内用 Windows 本机窗口录入合成值。请勿使用真实密钥。「仅本次运行」在退出后失效，「在本机保存」由 Windows 当前用户保护。"}
+        {live
+          ? "只在 Windows 遮蔽窗口中输入专用 API 密钥，不要粘贴到此页面或会话。请核对窗口内的账号与保存方式，两分钟内完成。「仅本次运行」退出后失效，「在本机保存」由 Windows 当前用户保护。"
+          : isolated
+            ? "点击后由隔离后台生成合成值，仅供本机 HTTPS 接收端使用。"
+            : "点击后请在两分钟内用 Windows 本机窗口录入合成值。请勿使用真实密钥。「仅本次运行」在退出后失效，「在本机保存」由 Windows 当前用户保护。"}
       </p>
       {(["global", "dictionary"] as const).map((slot) => {
         const p = hasProfile ? settings.profiles?.[slot] : null;

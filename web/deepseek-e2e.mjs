@@ -29,6 +29,7 @@ const sensitive =
 
 // 同源以外全部拦截。短码只在当前配对使用，断言失败不打印响应和原文。
 async function workbench(browser, launch, sample, run, n = 1) {
+  const service = sample.startsWith("service-");
   return launch(sample, async (driver) => {
     let phase = "配对",
       bad = false;
@@ -67,6 +68,27 @@ async function workbench(browser, launch, sample, run, n = 1) {
           posts.push(u.pathname);
           const raw = r.postData() ?? "";
           if (prohibited.test(raw)) bad = true;
+          if (
+            service &&
+            (u.pathname === "/api/chat/send" ||
+              u.pathname === "/api/ime/model-jobs")
+          ) {
+            const command = r.postDataJSON();
+            if (
+              command?.charge !== true ||
+              command?.dispatch !== true ||
+              command?.stage !== true ||
+              "target" in command ||
+              "credential" in command
+            )
+              bad = true;
+          }
+          if (
+            service &&
+            u.pathname === "/api/settings/credentials" &&
+            r.postDataJSON()?.live !== true
+          )
+            bad = true;
           if (
             u.pathname === "/api/chat/send" &&
             /知年评估|znpg|focus|合成编号|内部样本|PostgreSQL/u.test(raw)
@@ -139,6 +161,7 @@ async function workbench(browser, launch, sample, run, n = 1) {
       }
       const result = await run({
         ...driver,
+        service,
         step,
         count,
         pair,
@@ -228,14 +251,21 @@ async function verifyFiles(root) {
 }
 
 async function settings(
-  { page, step, count },
+  { page, step, count, service },
   dictionary = false,
   existing = false,
 ) {
   step("配置普通和词典选项，零请求");
   await link(page, "设置").click();
   const s = region(page, "模型 API 设置");
-  await s.getByText(/离线验证 · 本机 HTTPS/u).waitFor();
+  await s
+    .getByText(service ? /DeepSeek · 逐次批准外发/u : /离线验证 · 本机 HTTPS/u)
+    .waitFor();
+  if (service) {
+    assert.ok((await s.innerText()).includes("平台可能计费"));
+    await link(s, "计费说明").waitFor();
+    await link(s, "开放平台服务协议").waitFor();
+  }
   if (!existing) {
     await button(s, "编辑模型设置").click();
     const global = role(s, "group", "全局默认");
@@ -244,7 +274,7 @@ async function settings(
       await global.getByLabel("模型标识").inputValue(),
       "deepseek-flash",
     );
-    if (dictionary) {
+    if (dictionary && !service) {
       await label(s, "词典使用专用设置").check();
       const group = role(s, "group", "词典专用");
       await group.getByLabel("账号标识").fill("合成词典");
@@ -253,16 +283,17 @@ async function settings(
     await button(s, "保存模型设置").click();
     await s.getByText(/已保存模型设置/u).waitFor();
   }
-  const keys = region(page, "本机合成凭据");
-  const slot = region(keys, dictionary ? "词典专用" : "全局默认");
+  const keys = region(page, service ? "DeepSeek 本机凭据" : "本机合成凭据");
+  const slot = region(keys, dictionary && !service ? "词典专用" : "全局默认");
   await slot.getByText("未配置", { exact: true }).waitFor();
   await button(slot, "仅本次运行").click();
   await slot.locator(".tag").filter({ hasText: "仅本次运行" }).waitFor();
-  assert.equal(await button(keys, "在本机保存").count(), 0);
+  assert.equal(await button(keys, "在本机保存").count(), service ? 1 : 0);
+  assert.equal(await keys.locator("input,textarea").count(), 0);
   await count(0);
 }
 
-async function session(page, reopen = false) {
+async function session(page, reopen = false, service = false) {
   await link(page, "对话").click();
   if (reopen) await page.getByRole("button", { name: /^打开会话 /u }).click();
   else {
@@ -271,16 +302,32 @@ async function session(page, reopen = false) {
   }
   await ask(page).waitFor();
   await page
-    .getByText("离线验证 · 本机 HTTPS 接收端", { exact: true })
+    .getByText(
+      service ? "DeepSeek · 逐次批准外发" : "离线验证 · 本机 HTTPS 接收端",
+      { exact: true },
+    )
     .waitFor();
+  if (service) {
+    const notice = await page.locator(".chat-sessions").innerText();
+    assert.ok(!notice.includes("离线回答") && notice.includes("外发"));
+  }
 }
 
-async function decision(p, stage) {
-  const send = label(p, "允许将预览内容发送到本机接收端一次");
+async function decision(p, stage, service = false) {
+  const send = label(
+    p,
+    service
+      ? "允许将预览内容发送到 DeepSeek 一次"
+      : "允许将预览内容发送到本机接收端一次",
+  );
   const keep = label(p, "允许在本机暂存" + stage);
   const submit = button(
     p,
-    stage === "本批词条建议" ? "批准并提交离线任务" : "批准并发送到本机",
+    service
+      ? "批准本次并发送到 DeepSeek"
+      : stage === "本批词条建议"
+        ? "批准并提交离线任务"
+        : "批准并发送到本机",
   );
   await submit.waitFor();
   await p.getByText(/派发和本机暂存均截止于/u).waitFor();
@@ -295,13 +342,23 @@ async function decision(p, stage) {
   await send.check();
   assert.ok(await submit.isDisabled());
   await keep.check();
+  const charge = label(p, "我接受本次请求可能产生的平台费用");
+  if (service) {
+    assert.ok(!(await charge.isChecked()) && (await submit.isDisabled()));
+    await charge.check();
+    for (const item of [send, keep, charge]) {
+      await item.uncheck();
+      assert.ok(await submit.isDisabled());
+      await item.check();
+    }
+  } else assert.equal(await charge.count(), 0);
   assert.ok(await submit.isEnabled());
   return submit;
 }
 
 async function chatSubmit(c, text, selected = [], intent = false) {
   const { page, count, step } = c;
-  step("本轮完整预览及两项单独批准");
+  step("本轮完整预览及逐项批准");
   await ask(page).fill(text);
   if (intent) await button(page, "请模型理解本句").click();
   if (selected.length) await label(page, "选第 1 轮作上文").check();
@@ -314,35 +371,83 @@ async function chatSubmit(c, text, selected = [], intent = false) {
   assert.ok(!/知年评估|znpg|重庆|PostgreSQL/u.test(await review.innerText()));
   assert.ok(
     (await review.innerText()).includes(
-      intent ? "deepseek-v4-pro" : "deepseek-flash",
+      intent && !c.service ? "deepseek-v4-pro" : "deepseek-flash",
     ),
   );
   await count(0);
-  const submit = await decision(page, intent ? "本句意图建议" : "本轮回答");
+  const submit = await decision(
+    page,
+    intent ? "本句意图建议" : "本轮回答",
+    c.service,
+  );
   await count(0);
   return submit;
+}
+
+// 用真实已签收的本机回执复核故障降级。读取失败不能变成“未接入服务”或恢复旧决定。
+async function unavailableMode({ page, base, step, count }) {
+  for (const [path, tab, where] of [
+    ["/api/ime/model-jobs", "任务", ".model-jobs"],
+    ["/api/settings/credentials", "设置", ".model-settings"],
+    ["/api/chat/sessions", "对话", ".chat-page"],
+  ]) {
+    step("模式查询失败时不猜测" + tab + "的接收方");
+    const url = base + path;
+    await page.route(url, (r) =>
+      r.fulfill({ status: 503, json: { error: "unavailable" } }),
+    );
+    await link(page, tab).click();
+    const panel = page.locator(where);
+    await panel.getByRole("alert").first().waitFor();
+    assert.ok(
+      !/仅本机模拟|隔离试用|离线|未连接模型服务|仅用合成材料/u.test(
+        await panel.innerText(),
+      ),
+    );
+    await page.unroute(url);
+  }
+  await count(1);
 }
 
 async function talk(c, two = false) {
   const { page, step, count } = c;
   if (two) {
     step("重启后不依赖凭据读取原答");
-    await session(page, true);
+    await session(page, true, c.service);
     await answer(page, "收到").waitFor();
     await count(0);
   }
   await settings(c, false, two);
-  await session(page, two);
+  await session(page, two, c.service);
   if (two) await answer(page, "收到").waitFor();
   if (!two) {
-    step("窄窗修改输入后撤下两项勾选");
+    step("窄窗修改输入后撤下之前的勾选");
     await page.setViewportSize({ width: 375, height: 820 });
     await chatSubmit(c, walk + "。");
     assert.ok(
       await page.evaluate(() => document.body.scrollWidth <= innerWidth),
     );
+    if (c.service) {
+      step("凭据核对中断后旧预览不能复活");
+      const url = c.base + "/api/settings/credentials";
+      await page.route(
+        url,
+        (r) => r.fulfill({ status: 503, json: { error: "unavailable" } }),
+        { times: 1 },
+      );
+      await preview(page).waitFor();
+      await page.waitForResponse((r) => r.url() === url && r.ok());
+      await preview(page).waitFor();
+      await count(0);
+    }
     await ask(page).fill(walk);
-    assert.equal(await button(page, "批准并发送到本机").count(), 0);
+    assert.equal(
+      await button(
+        page,
+        c.service ? "批准本次并发送到 DeepSeek" : "批准并发送到本机",
+      ).count(),
+      0,
+    );
   }
   const submit = await chatSubmit(
     c,
@@ -361,6 +466,38 @@ async function talk(c, two = false) {
     )
     .waitFor();
   assert.ok((await last.innerText()).includes(two ? "142 Token" : "112 Token"));
+  if (c.service) {
+    assert.match(await last.innerText(), /请求标识摘要 [0-9a-f]{64}/u);
+    assert.match(await last.innerText(), /响应标识摘要 [0-9a-f]{64}/u);
+    assert.doesNotMatch(
+      await last.innerText(),
+      /trial-request|模拟回答|离线派发/u,
+    );
+    step("正式回执在任务页单独核算");
+    await link(page, "任务").click();
+    const tasks = region(page, "DeepSeek 调用与对话任务");
+    await tasks
+      .getByText(new RegExp("三种用途共 " + (two ? "2" : "1") + " 次", "u"))
+      .waitFor();
+    assert.ok(
+      (await tasks.innerText()).includes(two ? "254 Token" : "112 Token"),
+    );
+    await count(1);
+    step("已发后查看撤销告知，不重复请求");
+    await link(page, "设置").click();
+    const grants = region(page, "本机权限");
+    const approval = grants
+      .getByRole("listitem")
+      .filter({ hasText: "普通问答 · DeepSeek" })
+      .first();
+    await approval.getByRole("button", { name: /撤销单次外发/u }).click();
+    const warning = await approval.innerText();
+    assert.ok(/无法收回.*计费.*暂存/u.test(warning));
+    assert.ok(!(await grants.innerText()).includes("离线回答"));
+    await button(approval, "保留许可").click();
+    if (!two) await unavailableMode(c);
+    await count(1);
+  }
   assert.equal(c.posts.filter((p) => p === "/api/chat/send").length, 1);
 }
 
@@ -370,7 +507,7 @@ async function intentFlow(c, other = false) {
   step("先在词表建立第一版");
   await link(page, "词表").click();
   await firstVersion(page);
-  await session(page);
+  await session(page, false, c.service);
   step("本机唯一引用");
   const result = region(page, "词典查询结果");
   await ask(page).fill("查短码 znpg");
@@ -390,12 +527,12 @@ async function intentFlow(c, other = false) {
     [],
     true,
   );
-  if (other) {
+  if (other || c.service) {
     step("返回编辑后重新预览，原指向仍有效而批准须重新勾选");
     await result.waitFor({ state: "detached" });
     await button(page, "返回编辑").click();
     await preview(page).click();
-    submit = await decision(page, "本句意图建议");
+    submit = await decision(page, "本句意图建议", c.service);
     await count(0);
   }
   step("只按本句理解，确认前无本机操作");
@@ -467,7 +604,7 @@ const submitWords = "/api/ime/model-jobs";
 async function candidateFlow(c) {
   const { page, step, count, posts, target } = c;
   await settings(c, true, true);
-  await session(page);
+  await session(page, false, c.service);
   step("按唯一待审候选理解改码");
   const result = region(page, "词典查询结果");
   await ask(page).fill("查找 PostgreSQL");
@@ -516,9 +653,13 @@ async function wordsFlow(c, name) {
       await view.innerText(),
     ),
   );
-  assert.ok((await view.innerText()).includes("deepseek-v4-pro"));
+  assert.ok(
+    (await view.innerText()).includes(
+      c.service ? "deepseek-flash" : "deepseek-v4-pro",
+    ),
+  );
   assert.equal(await button(view, "模拟批准本批").count(), 0);
-  const send = await decision(view, "本批词条建议");
+  const send = await decision(view, "本批词条建议", c.service);
   await count(0);
   step("单次签收，另行接手不读取建议");
   const received = page.waitForResponse(
@@ -526,7 +667,7 @@ async function wordsFlow(c, name) {
   );
   await send.press("Enter");
   assert.equal((await received).status(), 202);
-  const jobs = region(page, "离线词条任务");
+  const jobs = region(page, c.service ? "DeepSeek 词条任务" : "离线词条任务");
   await button(jobs, "接手审阅").waitFor();
   const summary = await jobs.innerText();
   assert.ok(summary.includes(name === "empty" ? "167 Token" : "220 Token"));
@@ -730,7 +871,7 @@ async function onWire(c) {
 async function interrupt(c, how) {
   const { page, step, pair, count, posts } = c;
   await settings(c);
-  await session(page);
+  await session(page, false, c.service);
   const submit = await chatSubmit(c, goQuestion);
   if (how === "lost") {
     step("丢失签收回执，只按原任务查回");
@@ -778,7 +919,7 @@ async function interrupt(c, how) {
 async function simultaneous(c) {
   const { page, step, pair, posts } = c;
   await settings(c);
-  await session(page);
+  await session(page, false, c.service);
   const submit = await chatSubmit(c, goQuestion);
   const held = Promise.withResolvers();
   await page.route(c.base + sendPath, (r) => held.resolve(r), { times: 1 });
@@ -855,6 +996,7 @@ export async function checkDeepSeek(browser, part = "all") {
   assert.ok(
     [
       "all",
+      "service",
       "talk",
       "intent",
       "words",
@@ -868,6 +1010,35 @@ export async function checkDeepSeek(browser, part = "all") {
     ].includes(part),
   );
   await withTestProgram(async (exe) => {
+    if (part === "all" || part === "service") {
+      await withSample(exe, async (launch) => {
+        await workbench(browser, launch, "service-first", (c) => talk(c));
+        await workbench(browser, launch, "service-second", (c) =>
+          talk(c, true),
+        );
+      });
+      await withSample(exe, (launch) =>
+        workbench(browser, launch, "service-intent", (c) => intentFlow(c)),
+      );
+      await withSample(exe, (launch) =>
+        workbench(browser, launch, "service-visibility", (c) =>
+          wordsFlow(c, "unversioned"),
+        ),
+      );
+      console.log(
+        "3C 本机 TLS 逐项确认通过，跨重启问答、改码与笔记共接管和实收各 4 次，合成用量 640 Token",
+      );
+      for (const name of ["lost", "cancel", "decline"]) {
+        await withSample(exe, (launch) =>
+          workbench(browser, launch, "service-" + name, (c) =>
+            name === "decline" ? wordsFlow(c, name) : interrupt(c, name),
+          ),
+        );
+      }
+      console.log(
+        "3C 本机异常样本通过，丢签收回执、接管后停止和拒存各一次，未重发",
+      );
+    }
     if (part === "all" || part === "talk")
       await withSample(exe, async (launch) => {
         await workbench(browser, launch, "first", (c) => talk(c));

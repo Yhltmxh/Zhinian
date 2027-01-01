@@ -3,6 +3,7 @@ package httpui
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
 	"flag"
 	"fmt"
 	"net"
@@ -25,7 +26,10 @@ var workbenchCase = flag.String("offline-sample", "", "隔离工作台合成样�
 
 // 默认自动从 Go 签收并核实。浏览器另从独立进程交接，真正结束进程后才允许重开。
 func TestDeepSeekWorkbench(t *testing.T) {
-	sample := *workbenchCase
+	sample, service := strings.CutPrefix(*workbenchCase, "service-")
+	if service && sample != "first" && sample != "second" && sample != "intent" && sample != "visibility" && sample != "decline" && sample != "cancel" && sample != "lost" {
+		t.Fatal("不支持的正式路径合成样本")
+	}
 	root := t.TempDir()
 	var output, vault string
 	if sample != "" {
@@ -61,6 +65,9 @@ func TestDeepSeekWorkbench(t *testing.T) {
 	if name == "finish-go" {
 		name = "continue"
 	}
+	if service {
+		name = "service-" + name
+	}
 	a, receiver := newReceiver(t, d, name)
 	startOfflineWorker(t, &Server{App: a})
 	switch sample {
@@ -94,12 +101,19 @@ func TestDeepSeekWorkbench(t *testing.T) {
 	runWorkbench(t, a, receiver, d, sample)
 }
 
+func workbenchMode() string {
+	if strings.HasPrefix(*workbenchCase, "service-") {
+		return "live"
+	}
+	return "isolated"
+}
+
 // 由 Go 重读原轮次和三项 Token，用原任务追溯回答，不能从接收端或浏览器缓存补出记录。
 func checkGoChat(t *testing.T, a *app.App, sample string) app.ChatView {
 	t.Helper()
 	ctx := t.Context()
 	list, err := a.ListChats(ctx)
-	if err != nil || a.ConfirmDelivery(ctx, list) != nil || len(list.Sessions) != 1 || list.Mode != "isolated" {
+	if err != nil || a.ConfirmDelivery(ctx, list) != nil || len(list.Sessions) != 1 || list.Mode != workbenchMode() {
 		t.Fatal("原会话不可重开")
 	}
 	names := []string{sample}
@@ -110,7 +124,7 @@ func checkGoChat(t *testing.T, a *app.App, sample string) app.ChatView {
 		names = []string{"start-go", "continue"}
 	}
 	v, err := a.ChatTurns(ctx, list.Sessions[0].ID)
-	if err != nil || a.ConfirmDelivery(ctx, v) != nil || len(v.Turns) != len(names) || len(v.Usage.Tasks) != len(names) {
+	if err != nil || a.ConfirmDelivery(ctx, v) != nil || v.Usage.Simulation != (workbenchMode() == "isolated") || len(v.Turns) != len(names) || len(v.Usage.Tasks) != len(names) {
 		t.Fatal("会话轮次不符")
 	}
 	for i, row := range v.Turns {
@@ -130,7 +144,16 @@ func checkGoChat(t *testing.T, a *app.App, sample string) app.ChatView {
 func checkUsage(t *testing.T, u model.TaskUsage, s localAnswer) {
 	t.Helper()
 	v := u.Totals
-	if u.State != "received" || u.RequestNumber != "trial-request-"+strconv.Itoa(s.number) || v.Count != 1 || v.Uncertain != 0 || v.Input.Known != strconv.Itoa(s.input) || v.Output.Known != strconv.Itoa(s.output) || v.Total.Known != strconv.Itoa(s.input+s.output) || v.Input.Missing+v.Output.Missing+v.Total.Missing != 0 {
+	number := strconv.Itoa(s.number)
+	if workbenchMode() == "live" {
+		digest := func(id string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(id))) }
+		if u.RequestNumber != "" || u.ResponseDigest != digest("trial-"+number) || u.RequestDigest != digest("trial-request-"+number) {
+			t.Fatal("原回执的正式摘要不符")
+		}
+	} else if u.RequestNumber != "trial-request-"+number || u.RequestDigest != "" || u.ResponseDigest != "" {
+		t.Fatal("试用编号与正式回执混淆")
+	}
+	if u.State != "received" || v.Count != 1 || v.Uncertain != 0 || v.Input.Known != strconv.Itoa(s.input) || v.Output.Known != strconv.Itoa(s.output) || v.Total.Known != strconv.Itoa(s.input+s.output) || v.Input.Missing+v.Output.Missing+v.Total.Missing != 0 {
 		t.Fatal("原请求与三项用量不符")
 	}
 }
@@ -251,6 +274,21 @@ func checkWorkbench(t *testing.T, a *app.App, d *local.Data, sample string) {
 		v, err := a.ListModelJobs(t.Context())
 		if err != nil || v.Gap || len(v.Jobs) != 1 || len(v.Usage.Tasks) != 1 {
 			t.Fatal("不能核实唯一请求")
+		}
+		if workbenchMode() == "live" {
+			if !v.Live || v.Simulation || v.Usage.Simulation {
+				t.Fatal("正式建议混入了模拟统计")
+			}
+			if sample == "visibility" {
+				list, e := a.ListIME(t.Context())
+				if e != nil || list.Revision != 0 {
+					t.Fatal("未确认就改动了词表")
+				}
+				batch, e := a.ModelCandidates(t.Context(), app.ModelReview{Job: v.Jobs[0].ID})
+				if e != nil || batch.Mode != "live" || !batch.Saved || batch.Read == "" || len(batch.Items) != 2 || batch.Items[0].Source != "重庆银行接口联调" || batch.Items[1].Source != "PostgreSQL" || a.ConfirmDelivery(t.Context(), batch) != nil {
+					t.Fatal("按原任务重读建议或出处失败")
+				}
+			}
 		}
 		if sample == "empty" || sample == "visibility" {
 			checkUsage(t, v.Usage.Tasks[0], sampleResponse(sample))

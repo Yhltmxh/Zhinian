@@ -5,8 +5,9 @@ import { decision, receipt, type Head } from "../permissions.ts";
 import { currentKey, accessQuery } from "../models/credentials.ts";
 import { useVisibleQuery } from "../useVisibleQuery.ts";
 import { useAction } from "../action.ts";
-import { refusal, tokenCount } from "../models/jobs.ts";
-import { TrialConsent } from "../models/TrialConsent.tsx";
+import { ReceiptIDs } from "../models/Usage.tsx";
+import { refusalText, tokenCount } from "../models/jobs.ts";
+import { RequestConsent } from "../models/RequestConsent.tsx";
 import type { Choices } from "../models/options.ts";
 import {
   chatTask,
@@ -69,9 +70,13 @@ function Review({ value: v }: { value: Preview }) {
         本轮发送预览 · {v.step === "chat.ask" ? "普通问答" : "词典意图理解"}
       </h3>
       <p>
-        {mode ? "离线验证" : "离线模拟"}，使用
+        {mode === "live" ? "DeepSeek 正式请求" : mode ? "离线验证" : "离线模拟"}
+        ，使用
         {v.recipient.override ? "词典专用" : "全局"}设置第{" "}
-        {v.recipient.revision} 版。批准仅限本次，实际外发为零。
+        {v.recipient.revision} 版。
+        {mode === "live"
+          ? "仅核对预览不会外发。"
+          : "批准仅限本次，实际外发为零。"}
       </p>
       <p>
         {p.provider} · {p.account} · {p.name}
@@ -82,9 +87,11 @@ function Review({ value: v }: { value: Preview }) {
       </small>
       {mode && (
         <p>
-          {mode === "local"
-            ? "普通实例仅预览，尚未连接服务。"
-            : "实际接收方为本机 HTTPS 测试程序。"}
+          {mode === "live"
+            ? "批准后按上方官方端点发送。"
+            : mode === "local"
+              ? "当前实例仅预览，尚未连接服务。"
+              : "实际接收方为本机 HTTPS 测试程序。"}
           非流式，关闭思考与工具。输出为
           {v.step === "chat.ask" ? "纯文本" : "单个 JSON 对象"}。
         </p>
@@ -263,12 +270,12 @@ export function Room({
   const read = view?.session.read;
   useEffect(() => {
     // 失联、隐藏、撤权和重开均不能恢复之前的勾选与预览。
-    if (!read) {
+    if (!read || keys.error) {
       version.current++;
       set(null);
-      choose([]);
+      if (!read) choose([]);
     }
-  }, [read]);
+  }, [read, keys.error]);
   if (!view) return <p role="status">请核对会话读取许可，等待后台确认。</p>;
   const v = view;
   const selected = v.turns.filter((t) => ids.includes(t.job) && !!t.answer);
@@ -342,7 +349,9 @@ export function Room({
   }
   function review() {
     const capture =
-      intent && v.mode === "isolated" ? local.capture(v.session.read) : null;
+      intent && (v.mode === "isolated" || v.mode === "live")
+        ? local.capture(v.session.read)
+        : null;
     const original = version.current;
     const h = basis.current;
     const start =
@@ -480,8 +489,12 @@ export function Room({
               {t.hint && (
                 <div className="chat-message">
                   <strong>
-                    {v.mode === "isolated" ? "本机接收的建议" : "模拟建议"} ·
-                    尚未执行
+                    {v.mode === "live"
+                      ? "DeepSeek 理解建议"
+                      : v.mode === "isolated"
+                        ? "本机接收的建议"
+                        : "模拟建议"}{" "}
+                    · 尚未执行
                   </strong>
                   <p>
                     {t.hint.action === "clarify"
@@ -509,10 +522,18 @@ export function Room({
                   )}
                 </div>
               )}
-              {attempt?.reason && <p>{refusal[attempt.reason]}</p>}
+              {attempt?.reason && (
+                <p>{refusalText(attempt.reason, v.mode === "live")}</p>
+              )}
               {t.answer && (
                 <Message
-                  role={v.mode === "isolated" ? "本机接收的回答" : "模拟回答"}
+                  role={
+                    v.mode === "live"
+                      ? "DeepSeek 回答"
+                      : v.mode === "isolated"
+                        ? "本机接收的回答"
+                        : "模拟回答"
+                  }
                   body={t.answer}
                 />
               )}
@@ -523,6 +544,7 @@ export function Room({
               <details>
                 <summary>本轮范围与用量</summary>
                 {attempt && <p>尝试 {attempt.attempt}</p>}
+                {attempt && <ReceiptIDs entry={attempt} />}
                 {attempt?.requestNumber && (
                   <p>本机请求号 {attempt.requestNumber}</p>
                 )}
@@ -542,7 +564,10 @@ export function Room({
                   ，本轮{t.step === "chat.ask" ? "仅问答" : "仅理解本句"}
                   。任务号 {t.job}
                 </p>
-                <small>离线派发许可 #{t.task.approval.slice(-8)}</small>
+                <small>
+                  {v.mode === "live" ? "外发" : "离线派发"}许可 #
+                  {t.task.approval.slice(-8)}
+                </small>
                 {usage && (
                   <p>
                     输入 {tokenCount(usage.input)} · 输出{" "}
@@ -672,25 +697,29 @@ export function Room({
           <small>
             {checking
               ? "只允许本机临时接收。不会进入问答上文或调用模型。可试「查看词典」「查找 知年」「新增个人词 知年，拼音 zhi nian」「排除 知年」。"
-              : v.mode
-                ? "预览只将本轮输入临时交给本机。请先配置模型和合成凭据。"
-                : "预览只将本轮输入临时交给本机。签收时保存，后台会继续处理。请先在设置中填入离线示例。"}
+              : v.mode === "live"
+                ? "预览仅在本机核对。签收后会保存输入并向 DeepSeek 发送本次批准的内容。"
+                : v.mode
+                  ? "预览只将本轮输入临时交给本机。请先配置模型和合成凭据。"
+                  : "预览只将本轮输入临时交给本机。签收时保存，后台会继续处理。请先在设置中填入离线示例。"}
           </small>
           {keys.error && <p role="alert">{keys.error}</p>}
           {live && (
             <>
               <small>临时接收许可 #{live.q.intake.slice(-8)}</small>
               <Review value={live.value} />
-              {v.mode === "isolated" && !live.value.pending && (
-                <TrialConsent
-                  key={live.value.ticket.seal}
-                  purpose={purpose}
-                  expires={live.value.ticket.expires}
-                  retry={!!live.value.retry}
-                  disabled={action.pending || busy}
-                  submit={(choice) => send(live, choice)}
-                />
-              )}
+              {(v.mode === "isolated" || v.mode === "live") &&
+                !live.value.pending && (
+                  <RequestConsent
+                    key={live.value.ticket.seal}
+                    live={v.mode === "live"}
+                    purpose={purpose}
+                    expires={live.value.ticket.expires}
+                    retry={!!live.value.retry}
+                    disabled={action.pending || busy}
+                    submit={(choice) => send(live, choice)}
+                  />
+                )}
             </>
           )}
           <div className="row">
@@ -720,7 +749,9 @@ export function Room({
             ) : (
               <button
                 className="primary"
-                disabled={action.pending || busy || !question.trim()}
+                disabled={
+                  action.pending || busy || !!keys.error || !question.trim()
+                }
                 onClick={review}
               >
                 允许接收并预览

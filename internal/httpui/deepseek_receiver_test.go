@@ -70,7 +70,8 @@ func sampleResponse(name string) localAnswer {
 type receiver struct {
 	localAnswer
 	arrived, valid atomic.Int64
-	wire           *model.Trial
+	wire           interface{ Handoffs() int64 }
+	service        bool
 	release        chan struct{}
 }
 
@@ -79,6 +80,10 @@ func (f *receiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	n := f.arrived.Add(1)
 	body, err := io.ReadAll(io.LimitReader(r.Body, 256<<10+1))
 	if err != nil || n != 1 || f.number == 0 || r.Method != "POST" || r.TLS == nil || r.RequestURI != "/chat/completions" || r.Header.Get("Content-Type") != "application/json" || len(r.Header.Values("Authorization")) != 1 || !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ZHINIAN-OFFLINE-") {
+		w.WriteHeader(400)
+		return
+	}
+	if f.service && (r.Host != "api.deepseek.com" || r.TLS.ServerName != "api.deepseek.com" || !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ZHINIAN-OFFLINE-3C.")) {
 		w.WriteHeader(400)
 		return
 	}
@@ -104,7 +109,7 @@ func (f *receiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_, _ = fmt.Fprintf(w, "\n\n"+`{"id":"trial-%d","object":"chat.completion","model":"%s","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":%s,"reasoning_content":"NEVER_KEEP_TRACE"}}],"usage":{"prompt_tokens":%d,"completion_tokens":%d,"total_tokens":%d}}`, f.number, name, content, f.input, f.output, f.input+f.output)
 }
 
-func (f localAnswer) match(raw []byte) (string, bool) {
+func (f *receiver) match(raw []byte) (string, bool) {
 	var body struct {
 		Messages []struct {
 			Content string `json:"content"`
@@ -118,7 +123,7 @@ func (f localAnswer) match(raw []byte) (string, bool) {
 		return "", false
 	}
 	name := "deepseek-flash"
-	if f.system != askSystem {
+	if f.system != askSystem && !f.service {
 		name = "deepseek-v4-pro"
 	}
 	quote := func(s string) string { b, _ := json.Marshal(s); return string(b) }
@@ -139,9 +144,20 @@ func (f localAnswer) match(raw []byte) (string, bool) {
 
 func newReceiver(t *testing.T, d *local.Data, sample string) (*app.App, *receiver) {
 	t.Helper()
-	f := &receiver{localAnswer: sampleResponse(sample)}
+	sample, service := strings.CutPrefix(sample, "service-")
+	f := &receiver{localAnswer: sampleResponse(sample), service: service}
 	if sample == "close" || sample == "cancel" {
 		f.release = make(chan struct{}, 1)
+	}
+	// 正式路径的试验固定官方 URL 和系统外独立证书池，测试二进制只能拨本机回环。
+	if service {
+		wire, stop, err := model.NewServiceTrial(f)
+		if err != nil {
+			t.Fatal("无法启动本机接收端")
+		}
+		t.Cleanup(stop)
+		f.wire = wire
+		return app.NewDeepSeek(d, wire), f
 	}
 	localTLS := httptest.NewTLSServer(f)
 	t.Cleanup(localTLS.Close)

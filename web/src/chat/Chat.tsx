@@ -172,12 +172,19 @@ export function Chat({ token, expire, onDirty }: Props) {
       <div className="chat-layout">
         <aside className="panel chat-sessions">
           <h2>本机会话</h2>
-          <p>
-            {data?.mode === "local"
-              ? "在本机保存会话和词典修改。普通实例只预览模型请求。"
-              : "提交后在本机保存问题、所选轮次和离线回答。"}{" "}
-            仅用合成材料，可在设置中撤销许可。
-          </p>
+          {data && (
+            <p>
+              {data.mode === "live"
+                ? "签收后在本机保存问题、所选轮次和回答。外发至 DeepSeek 与平台计费须逐次确认。"
+                : data?.mode === "local"
+                  ? "在本机保存会话和词典修改。当前实例只预览模型请求。"
+                  : "提交后在本机保存问题、所选轮次和离线回答。"}{" "}
+              {data?.mode === "live"
+                ? "请只选已获准的材料。"
+                : "仅用合成材料，"}
+              可在设置中撤销许可。
+            </p>
+          )}
           <button
             className="primary"
             disabled={!data || action.pending}
@@ -243,11 +250,15 @@ export function Chat({ token, expire, onDirty }: Props) {
         <div className="chat-main">
           <div className="row spread">
             <span className="tag">
-              {data?.mode === "isolated"
-                ? "离线验证 · 本机 HTTPS 接收端"
-                : data?.mode === "local"
-                  ? "离线验证 · 本机查改和预览"
-                  : "离线模拟 · 不连接外部服务"}
+              {!data
+                ? "会话模式待核对"
+                : data.mode === "live"
+                  ? "DeepSeek · 逐次批准外发"
+                  : data?.mode === "isolated"
+                    ? "离线验证 · 本机 HTTPS 接收端"
+                    : data?.mode === "local"
+                      ? "离线验证 · 本机查改和预览"
+                      : "离线模拟 · 不连接外部服务"}
             </span>
             <a href="#settings">模型与许可设置</a>
           </div>
@@ -275,32 +286,36 @@ export function Chat({ token, expire, onDirty }: Props) {
               )}
             </fieldset>
           ) : (
-            <section className="panel chat-start">
-              {data?.mode === "local" ? (
-                <>
-                  <h2>先从本机查词开始</h2>
-                  <p>
-                    新建会话并允许读取，输入「查看词典」。查词和修改不需要模型，保存新版前还要核对差异。
-                  </p>
-                  <p>
-                    配置 DeepSeek
-                    合成凭据后，可核对待发问题和选中的上文。当前实例不会发送。
-                  </p>
-                </>
-              ) : (
-                <>
-                  <h2>试试连续追问</h2>
-                  <p>
-                    新建会话并允许本机读取即可查改词典。
-                    {data?.mode === "isolated"
-                      ? "体验问答时，先在设置中保存 DeepSeek 选项并生成合成凭据。"
-                      : "体验模拟问答时，请先在设置中填入并保存离线示例。"}
-                  </p>
-                  <p>本次活动 A 是步行，B 是骑车。请只回复收到</p>
-                  <p>收到回答后，勾选这轮问答，再问「刚才的 B 是什么？」</p>
-                </>
-              )}
-            </section>
+            data && (
+              <section className="panel chat-start">
+                {data?.mode === "local" ? (
+                  <>
+                    <h2>先从本机查词开始</h2>
+                    <p>
+                      新建会话并允许读取，输入「查看词典」。查词和修改不需要模型，保存新版前还要核对差异。
+                    </p>
+                    <p>
+                      配置 DeepSeek
+                      合成凭据后，可核对待发问题和选中的上文。当前实例不会发送。
+                    </p>
+                  </>
+                ) : (
+                  <>
+                    <h2>试试连续追问</h2>
+                    <p>
+                      新建会话并允许本机读取即可查改词典。
+                      {data?.mode === "live"
+                        ? "问答和理解本句需先在设置中配置 DeepSeek。只会发送逐次批准的内容，平台可能计费。"
+                        : data?.mode === "isolated"
+                          ? "体验问答时，先在设置中保存 DeepSeek 选项并生成合成凭据。"
+                          : "体验模拟问答时，请先在设置中填入并保存离线示例。"}
+                    </p>
+                    <p>本次活动 A 是步行，B 是骑车。请只回复收到</p>
+                    <p>收到回答后，勾选这轮问答，再问「刚才的 B 是什么？」</p>
+                  </>
+                )}
+              </section>
+            )
           )}
         </div>
       </div>

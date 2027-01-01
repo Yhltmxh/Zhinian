@@ -1,7 +1,12 @@
 /** 对话页只展示同一会话的原始纯文本。勾选历史用轮次标识，正文由后台重读。 */
 import { count, grantID, instant, invalid, nonempty, record } from "../api.ts";
 import { digest, type Head } from "../permissions.ts";
-import { recipient, type Choices } from "../models/options.ts";
+import {
+  recipient,
+  protocolDispatch,
+  deepSeekModel,
+  type Choices,
+} from "../models/options.ts";
 import type { Mode } from "../models/credentials.ts";
 import {
   progress,
@@ -37,7 +42,9 @@ export function sessions(v: unknown) {
     !record(v) ||
     typeof v.simulation !== "boolean" ||
     !Array.isArray(v.sessions) ||
-    (v.simulation ? "mode" in v : v.mode !== "local" && v.mode !== "isolated")
+    (v.simulation
+      ? "mode" in v
+      : v.mode !== "local" && v.mode !== "isolated" && v.mode !== "live")
   )
     return invalid();
   const list = v.sessions.map(session);
@@ -194,9 +201,11 @@ export function conversation(v: unknown, id: string, mode: Mode = "") {
   const usage = verifyUsage(
     v.usage,
     turns.map((t) => t.task),
-    true,
+    mode !== "live",
     false,
     matches,
+    "chat",
+    mode === "live",
   );
   return {
     session: current,
@@ -285,7 +294,9 @@ function activity(v: unknown) {
 export function chatJobs(v: unknown) {
   if (
     !record(v) ||
-    Object.keys(v).length !== ("cleanupPending" in v ? 11 : 10) ||
+    Object.keys(v).length !==
+      10 + Number("cleanupPending" in v) + Number("live" in v) ||
+    ("live" in v && (v.live !== true || v.simulation !== false)) ||
     ("cleanupPending" in v && v.cleanupPending !== true) ||
     typeof v.gap !== "boolean" ||
     typeof v.simulation !== "boolean" ||
@@ -302,6 +313,8 @@ export function chatJobs(v: unknown) {
       v.simulation === true,
       v.gap === true,
       matches,
+      "chat",
+      v.live === true,
     );
   const questions = group(v.questions, "chat.ask"),
     intent = group(v.intent, "dictionary.intent");
@@ -317,13 +330,15 @@ export function chatJobs(v: unknown) {
     [...questions.models, ...intent.models, ...notes.models],
   );
   if (
-    ((!v.simulation || v.gap) && summary.overall.count) ||
+    (((!v.simulation && !v.live) || v.gap) && summary.overall.count) ||
+    (v.live && summary.models.some((g) => !deepSeekModel(g.model))) ||
     (!v.gap && jobs.some((j) => j.task.state === "paused"))
   )
     return invalid();
   return {
     head: head(v.head),
     simulation: v.simulation,
+    live: v.live === true,
     gap: v.gap,
     cleanupPending: v.cleanupPending === true,
     jobs,
@@ -334,19 +349,13 @@ export function chatJobs(v: unknown) {
   };
 }
 
-/** 只能从当次核过的接收方生成派发决定。普通实例不能靠传入勾选启用派发。 */
+/** 只能从当次核过的接收方生成派发决定。只预览实例不能靠传入勾选启用派发。 */
 export function chatDispatch(
   plan: ReturnType<typeof verifyPreview>,
   choice?: Choices,
 ) {
   if (plan.pending || plan.ticket.expires * 1000 <= Date.now()) return null;
   if (!("mode" in plan.recipient)) return choice ? null : { dispatch: true };
-  if (
-    plan.recipient.mode !== "isolated" ||
-    !choice?.send ||
-    !choice.stage ||
-    (plan.retry && !choice.retry)
-  )
-    return null;
-  return { dispatch: true, stage: true };
+  if (plan.retry && !choice?.retry) return null;
+  return protocolDispatch(plan.recipient.mode, choice);
 }
