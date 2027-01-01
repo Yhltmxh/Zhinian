@@ -229,7 +229,9 @@ export function verifyPreview(
   if (
     !record(v) ||
     v.step !== step ||
-    Object.keys(v).length !== ("retry" in v ? 8 : 7) ||
+    v.template !==
+      (step === "chat.ask" ? "ask-v1" : mode ? "intent-v2" : "intent-v1") ||
+    Object.keys(v).length !== ("retry" in v ? 9 : 8) ||
     (step === "dictionary.intent" && selected.length > 0) ||
     !sameHead(v.head, expected) ||
     !digest(v.scope) ||
@@ -263,6 +265,7 @@ export function verifyPreview(
   });
   return {
     step,
+    template: v.template,
     head: expected,
     scope: v.scope,
     pending: v.pending,

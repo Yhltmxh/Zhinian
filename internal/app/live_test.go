@@ -93,6 +93,14 @@ func liveTurn(t *testing.T, a *App, id, step, text string, history ...string) Mo
 	if e != nil || preview.Recipient.Mode != "live" || a.ConfirmDelivery(ctx, preview) != nil {
 		t.Fatal("无法核对正式预览", e)
 	}
+	wantTemplate := "ask-v1"
+	if step == policy.Understand {
+		wantTemplate = "intent-v2"
+	}
+	raw, e := json.Marshal(preview)
+	if e != nil || !strings.Contains(string(raw), `"template":"`+wantTemplate+`"`) {
+		t.Fatal("预览缺少本轮实际模板版本", e)
+	}
 	c := ChatSubmission{ChatQuery: q, Decision: imeDecision(t, a), Scope: preview.Scope, Ticket: preview.Ticket, Dispatch: true, Stage: true, Charge: true}
 	for _, missing := range []string{"send", "stage", "charge"} {
 		bad := c

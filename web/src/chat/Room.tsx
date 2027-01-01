@@ -73,7 +73,7 @@ function Review({ value: v }: { value: Preview }) {
         {mode === "live" ? "DeepSeek 正式请求" : mode ? "离线验证" : "离线模拟"}
         ，使用
         {v.recipient.override ? "词典专用" : "全局"}设置第{" "}
-        {v.recipient.revision} 版。
+        {v.recipient.revision} 版，模板 {v.template}。
         {mode === "live"
           ? "仅核对预览不会外发。"
           : "批准仅限本次，实际外发为零。"}

@@ -33,6 +33,7 @@ test("拒绝混入上文、改角色、换词典模型或把模拟结果标成�
   const v = {
     head,
     step: "chat.ask",
+    template: "ask-v1",
     scope: id,
     pending: false,
     ticket: { seal: id, expires: Math.floor(Date.now() / 1000) + 120 },
@@ -42,6 +43,8 @@ test("拒绝混入上文、改角色、换词典模型或把模拟结果标成�
   const read = (x) => verifyPreview(x, head, "追问", selected);
   assert.equal(read(v).messages.length, 4);
   for (const bad of [
+    { template: "intent-v2" },
+    { template: undefined },
     { messages: messages.toReversed() },
     { messages: [...messages, messages[0]] },
     { recipient: { ...recipient, override: true } },
@@ -84,6 +87,7 @@ test("会话修订、任务归属与模拟用量需一致", () => {
 test("理解本句不能追加上文、冒用问答或隐含执行", () => {
   const v = {
     step: "dictionary.intent",
+    template: "intent-v1",
     head,
     scope: id,
     pending: false,
@@ -94,6 +98,7 @@ test("理解本句不能追加上文、冒用问答或隐含执行", () => {
   const read = (raw, history = []) =>
     verifyPreview(raw, head, "追问", history, "dictionary.intent");
   assert.equal(read(v).step, "dictionary.intent");
+  assert.throws(() => read({ ...v, template: "intent-v2" }));
   assert.throws(() => read({ ...v, messages }, selected));
   assert.throws(() => read({ ...v, step: "chat.ask" }));
   assert.throws(() => read({ ...v, done: true }));
@@ -277,6 +282,7 @@ test("普通和隔离会话必须明示模式，预览只认对应的官方选�
         {
           head,
           step: "chat.ask",
+          template: "ask-v1",
           scope: id,
           pending: false,
           ticket: { seal: id, expires: Math.floor(Date.now() / 1000) + 600 },

@@ -33,6 +33,8 @@ type ChatQuery struct {
 type ChatPreview struct {
 	// Step 是核准的用途，不得替换。
 	Step string `json:"step"`
+	// Template 是批准清单内的固定指令版本，与账号设置修订分别核对。
+	Template string `json:"template"`
 	// Head 必须沿用于提交本次批准。
 	Head policy.Head `json:"head"`
 	// Scope 固定本次全部输入与接收选项。
@@ -355,7 +357,7 @@ func (a *App) previewChat(ctx context.Context, q ChatQuery, ticket *policy.Previ
 			return
 		}
 	}
-	v = ChatPreview{Step: plan.Step(), Head: s.Head, Scope: plan.Digest(), Ticket: seal, Recipient: r, Messages: slices.Clone(req.Dialogue.Messages), Pending: prev.Pending, Retry: prev.Retry, query: q}
+	v = ChatPreview{Step: plan.Step(), Template: req.Dialogue.Template, Head: s.Head, Scope: plan.Digest(), Ticket: seal, Recipient: r, Messages: slices.Clone(req.Dialogue.Messages), Pending: prev.Pending, Retry: prev.Retry, query: q}
 	return
 }
 

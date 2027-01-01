@@ -365,6 +365,11 @@ async function chatSubmit(c, text, selected = [], intent = false) {
   await preview(page).click();
   const review = region(page, "本轮发送预览");
   await review.waitFor();
+  assert.ok(
+    (await review.innerText()).includes(
+      intent ? "模板 intent-v2" : "模板 ask-v1",
+    ),
+  );
   const items = await review.locator("li p").allTextContents();
   assert.equal(items.length, selected.length + 2);
   assert.ok(items.slice(1).every((m, i) => m === [...selected, text][i]));

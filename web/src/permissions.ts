@@ -40,7 +40,7 @@ export interface Grant {
   count: number;
   /** 保存和读取按词表版本授权，导出标记本次输出版本。 */
   imeVersion?: number;
-  /** 演示批准、离线派发与单次暂存设截止时刻，以 Unix 秒计。 */
+  /** 演示批准、离线派发、正式外发与单次暂存设截止时刻，以 Unix 秒计。 */
   expires?: number;
   /** 当初确认的时刻。 */
   time: string;
