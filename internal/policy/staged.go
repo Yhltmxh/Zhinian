@@ -49,7 +49,7 @@ func (r Staged) checkLocked(ctx context.Context, p *Policy) error {
 }
 
 // CheckChatAnswerLocked 在会话保存许可的提交锁内检查本轮关联和原回答摘要。
-// 只有旧演示允许用固定回答补齐第二代消息。普通模式没有回答写入入口。
+// 只有固定演示允许补入样本。仅预览的会话不可写入回答，正式与隔离传输都须复核原暂存。
 func (p *Policy) CheckChatAnswerLocked(ctx context.Context, r Staged, session, store, job, question, answer string) error {
 	if r.owner == nil {
 		d, err := p.load()

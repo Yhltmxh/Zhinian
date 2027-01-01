@@ -3,6 +3,7 @@ package model
 import (
 	"context"
 	"encoding/json/v2"
+	"errors"
 	"slices"
 	"sync"
 	"unicode/utf8"
@@ -310,7 +311,7 @@ func (q Request) handoff(ctx context.Context, d *local.Data, p *policy.Policy, p
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	msg := delivery{recipient: r, body: body, late: func(raw string) error { return supplement(d, c, []byte(raw)) }}
+	msg := delivery{recipient: r, body: body, late: func(raw string) error { return supplementReceipt(ctx, d, p, plan, c, []byte(raw)) }}
 	if r.Stages() {
 		// 登记后到接管前，旧结果可能失联或已恢复。按同一批准重核风险，不能沿用预览结论。
 		_, previous, e := q.scan(ctx, d, c)
@@ -415,7 +416,12 @@ func receive(ctx context.Context, d *local.Data, p *policy.Policy, plan policy.M
 	if a.State == received && current != nil && !current() {
 		a.State, a.Answer, a.Response = invalid, "", ""
 	}
-	saved, err := writeAttempt(d, a)
+	saved, err := commitAttempt(d, a, current)
+	if errors.Is(err, local.ErrStageExpired) {
+		// 未发布且仍在原提交锁内。保留同一尝试的标识与用量，禁止交付或自动重发。
+		a.State, a.Answer, a.Response = invalid, "", ""
+		saved, err = writeAttempt(d, a)
+	}
 	if err != nil {
 		return Outcome{}, err
 	}

@@ -2,6 +2,7 @@ package local
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -60,7 +61,7 @@ func TestStagedResponseRequiresOriginalFile(t *testing.T) {
 					t.Fatal(err)
 				}
 			})
-			if _, err := d.SaveStagedResponse(id, 1, []byte(`{"text":"synthetic"}`)); err == nil || path == "" {
+			if _, err := d.SaveStagedResponse(id, 1, []byte(`{"text":"synthetic"}`), func() bool { return true }); err == nil || path == "" {
 				t.Fatal("未拦住关闭后变化的暂存件")
 			}
 			if current, err := d.ReadSnapshot("attempts", id); err != nil || current.Revision != 1 {
@@ -74,5 +75,35 @@ func TestStagedResponseRequiresOriginalFile(t *testing.T) {
 				t.Fatal("变化的文件被清理或改写", err)
 			}
 		})
+	}
+}
+
+// 只有清掉自己未发布的原件、旧快照保持原代次时，调用方才能另记无正文回执。
+func TestStagedResponseExpiredAtPublish(t *testing.T) {
+	root := t.TempDir()
+	d := own(t, root)
+	defer release(t, d)
+	id := strings.Repeat("8", 64)
+	if _, err := d.SaveSnapshot("attempts", id, 0, []byte(`{"sending":true}`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.SaveStagedResponse(id, 1, []byte(`{"text":"synthetic"}`), nil); err == nil {
+		t.Fatal("缺少复核函数仍然发布")
+	}
+	if _, err := d.SaveStagedResponse(id, 1, []byte(`{"text":"synthetic"}`), func() bool { return false }); !errors.Is(err, ErrStageExpired) {
+		t.Fatal("失权后未能确认清理", err)
+	}
+	s, err := d.ReadSnapshot("attempts", id)
+	if err != nil || s.Revision != 1 {
+		t.Fatal("失权仍发布了新一代", err)
+	}
+	files, err := os.ReadDir(filepath.Join(root, "private", "attempts", id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range files {
+		if strings.HasPrefix(f.Name(), writingResponse) {
+			t.Error("遗留了未发布的暂存")
+		}
 	}
 }

@@ -30,7 +30,7 @@ type Profile struct {
 	OutputTokens int `json:"outputTokens"`
 }
 
-// Profiles 只覆盖已有的词典场景，配置不包含授权。
+// Profiles 提供全局设置和可选的词典专用设置，配置不包含授权。
 type Profiles struct {
 	// Global 为必须明确设置的默认接收方。
 	Global Profile `json:"global"`

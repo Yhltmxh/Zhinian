@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Yhltmxh/Zhinian/internal/distill"
 	"github.com/Yhltmxh/Zhinian/internal/local"
@@ -196,5 +197,46 @@ func TestOfficialRecheckBeforeTransfer(t *testing.T) {
 				t.Fatal("未按原尝试保留明确未发证据", e)
 			}
 		})
+	}
+}
+
+// HTTP 101 会把连接交还调用端。对方不再写入时，仍须在本次限时内关闭并保留请求标识。
+func TestOfficialNoUpgrade(t *testing.T) {
+	d, p, q := officialWords(t)
+	release := make(chan struct{})
+	s := officialReceiver(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Connection", "Upgrade")
+		w.Header().Set("Upgrade", "sample")
+		w.Header().Set("X-Request-ID", "request-101")
+		w.WriteHeader(http.StatusSwitchingProtocols)
+		w.(http.Flusher).Flush()
+		<-release
+	})
+	s.trial.timeout = time.Second
+	wait, err := Call(t.Context(), d, p, q, s)
+	if err != nil {
+		close(release)
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	defer func() { close(release); <-done }()
+	go func() {
+		defer close(done)
+		out, e := wait(t.Context())
+		if e != nil || out.State != unknown || out.Staged {
+			t.Error("协议切换后错误判定送达", e)
+		}
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("协议切换超过总时限")
+	}
+	a, e := readAttempt(d, attemptID(q.Job))
+	if e != nil || a.RequestID != hashBytes([]byte("request-101")) || a.Response != "" {
+		t.Fatal("协议切换后未保留最小回执", e)
+	}
+	if _, e = Call(t.Context(), d, p, q, s); e == nil || s.Handoffs() != 1 {
+		t.Fatal("送达不明时重发")
 	}
 }

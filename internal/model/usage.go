@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"errors"
 	"math"
 	"slices"
 	"strconv"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Yhltmxh/Zhinian/internal/local"
+	"github.com/Yhltmxh/Zhinian/internal/policy"
 )
 
 // 只有这三个计数能写入尝试。-1 为未知，-2 为已有矛盾证据，不能被下一次重复投递覆盖。
@@ -106,10 +108,20 @@ func (a attempt) usage() reading {
 }
 
 // 来自同一次传输的迟到用量只能补原尝试。只改计数，不变更送达、业务结果或任务终态。
-func supplement(d *local.Data, c intent, usage []byte) error {
-	lock := d.CommitLock()
-	lock.Lock()
-	defer lock.Unlock()
+func supplementReceipt(ctx context.Context, d *local.Data, p *policy.Policy, plan policy.ModelPlan, c intent, usage []byte) error {
+	// 暂存尚未清理时补记会重写整个快照，须与首份回执一样核实许可至发布时刻。
+	// 若原权利已结束，仍允许补记不含正文的尝试。
+	var current func() bool
+	var release func()
+	if stagedMode(c.Mode) && p.BoundTo(d) && c.Scope == plan.Digest() {
+		current, release, _ = p.AcquireResponse(ctx, c.Approval, plan)
+	}
+	if release == nil {
+		lock := d.CommitLock()
+		lock.Lock()
+		release = lock.Unlock
+	}
+	defer release()
 	a, err := readAttempt(d, attemptID(c.Job))
 	if err != nil {
 		return err
@@ -121,8 +133,15 @@ func supplement(d *local.Data, c intent, usage []byte) error {
 	if v == a.usage() {
 		return nil
 	}
+	if a.Response != "" && stagedMode(c.Mode) && (current == nil || !current()) {
+		return ErrConflict
+	}
 	a.Tokens = &v
-	_, err = writeAttempt(d, a)
+	_, err = commitAttempt(d, a, current)
+	if errors.Is(err, local.ErrStageExpired) {
+		// 已有完整回答只能由原任务或清理者撤下，不能因新的计数更改原送达结论。
+		return ErrConflict
+	}
 	return err
 }
 

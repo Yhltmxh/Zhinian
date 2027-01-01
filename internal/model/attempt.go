@@ -39,7 +39,7 @@ var (
 type intent struct {
 	// Mode 区分本机隔离与正式传输。缺省仍是旧版合成试验。
 	Mode string `json:"mode,omitzero"`
-	// Loopback 只指本机合成协议试验。缺省仍为进程内固定回答。
+	// Loopback 只指本机合成协议试验。正式请求由 Mode 单独标明。
 	Loopback bool `json:"loopback,omitzero"`
 	// Job 是签收号，丢回执后仍按同一编号核对。
 	Job string `json:"job"`
@@ -240,6 +240,11 @@ func readAttempt(d *local.Data, id string) (attempt, error) {
 
 // 调用者持有数据根的提交锁。快照保存错误可能发生在发布后，只能重新查账。
 func writeAttempt(d *local.Data, a attempt) (attempt, error) {
+	return commitAttempt(d, a, nil)
+}
+
+// 新回执或补记用量在重写暂存时必须持有发布复核函数。
+func commitAttempt(d *local.Data, a attempt, current func() bool) (attempt, error) {
 	if a.failed() && a.Failure == "" {
 		a.Failure = hashBytes([]byte(rand.Text()))
 	}
@@ -252,7 +257,10 @@ func writeAttempt(d *local.Data, a attempt) (attempt, error) {
 	}
 	var s local.Snapshot
 	if stagedMode(a.Intent.Mode) && a.Response != "" {
-		s, err = d.SaveStagedResponse(a.ID, a.revision, b)
+		s, err = d.SaveStagedResponse(a.ID, a.revision, b, current)
+		if errors.Is(err, local.ErrStageExpired) {
+			return attempt{}, err
+		}
 	} else {
 		s, err = d.SaveSnapshot("attempts", a.ID, a.revision, b)
 	}

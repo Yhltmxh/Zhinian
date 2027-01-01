@@ -71,7 +71,10 @@ func completionReply(status int, media string, raw []byte, model string) Reply {
 		bad.Finish = "refused"
 	case 200:
 	default:
-		return Reply{Finish: "timeout"}
+		bad.Finish = "timeout"
+		if status != 408 && (status < 500 || status >= 600) {
+			return bad
+		}
 	}
 	if len(raw) > maxCompletion {
 		return bad
@@ -80,26 +83,25 @@ func completionReply(status int, media string, raw []byte, model string) Reply {
 	if err != nil || typ != "application/json" || params["charset"] != "" && !strings.EqualFold(params["charset"], "utf-8") {
 		return bad
 	}
-	// 明确拒绝仍可能报告用量。只接收本次模型的数字，错误页、原因与额外字段不落盘。
-	if status != 200 {
-		var failure struct {
-			// Model 必须与本次接收方一致。
-			Model string `json:"model"`
-			// Usage 保留显式零和缺失之间的区别。
-			Usage jsontext.Value `json:"usage"`
-		}
-		if json.Unmarshal(raw, &failure) == nil && failure.Model == model && len(failure.Usage) <= 8192 {
-			bad.Usage = string(failure.Usage)
-		}
-		return bad
-	}
 	var value completionEnvelope
-	if json.Unmarshal(raw, &value) != nil || !serviceID.MatchString(value.ID) || value.Model != model || value.Object != "chat.completion" {
+	if json.Unmarshal(raw, &value) != nil || value.Model != model {
 		return bad
 	}
-	bad.responseID = hashBytes([]byte(value.ID))
+	// 失败状态不交付回答。送达不明时只有完整的响应身份才能归属用量。
+	// 明确拒绝的错误对象可省去 id 和 object，但若提供就必须合法。
+	complete := status == 200 || bad.Finish == "timeout"
+	if (complete || value.ID != "") && !serviceID.MatchString(value.ID) ||
+		(complete || value.Object != "") && value.Object != "chat.completion" {
+		return bad
+	}
+	if value.ID != "" {
+		bad.responseID = hashBytes([]byte(value.ID))
+	}
 	if len(value.Usage) <= 8192 {
 		bad.Usage = string(value.Usage)
+	}
+	if status != 200 {
+		return bad
 	}
 	// 可选元数据不参与归属。结构不合法时仍保留同一回执中可信的三项用量。
 	if k := value.Fingerprint.Kind(); k != 0 && k != 'n' && k != '"' {

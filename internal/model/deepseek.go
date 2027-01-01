@@ -141,7 +141,7 @@ func SetKey(ctx context.Context, d *local.Data, c KeyChange, input local.KeyInpu
 	}
 }
 
-// ResolveDeepSeek 选择一整组设置。target 为空表示普通实例，不能建立连接。
+// ResolveDeepSeek 选择一整组设置。target 为空只可本机预览，正式请求另经 ResolveLive。
 func ResolveDeepSeek(d *local.Data, dictionary bool, target string) (Recipient, error) {
 	lock := d.CommitLock()
 	lock.Lock()

@@ -8,6 +8,10 @@ import (
 	"strings"
 )
 
+// ErrStageExpired 表示发布前本次暂存权失效，已按原身份清掉未发布件，旧代未变。
+// 调用者可按同一修订另记无正文的回执，不可据此重发。
+var ErrStageExpired = errors.New("暂存已结束")
+
 const writingResponse = ".writing-response-"
 
 // 文件名绑定原任务目录、创建的文件身份和全部预期字节。仅靠前缀或同名不构成删除依据。
@@ -17,7 +21,7 @@ func responseName(key string, base Baseline) string {
 
 // 先在进程退出时自动丢弃的文件里写完并同步，再允许以可查证的名字存活。
 // 改名发布前仍检查关闭错误。完整但未发布的回答不能用作恢复来源。
-func replaceResponse(dir *os.Root, key, name string, raw []byte, rev uint64, observe func(string, uint64)) error {
+func replaceResponse(dir *os.Root, key, name string, raw []byte, rev uint64, observe func(string, uint64), current func() bool) error {
 	if err := checkParent(dir); err != nil {
 		return err
 	}
@@ -37,6 +41,17 @@ func replaceResponse(dir *os.Root, key, name string, raw []byte, rev uint64, obs
 	held, err := guardOutput(dir, temporary, int64(len(raw)), base, true)
 	if err != nil {
 		return err
+	}
+	// 同步和核验可能跨过许可截止秒。提交锁排除了并发撤权，但不能暂停时钟或任务取消。
+	// 到此才持有按原身份核验的句柄，拒绝发布时只能移除这一件。
+	if !current() {
+		if err = removeVerified(dir, temporary, held); err != nil {
+			return err
+		}
+		if err = syncDirectory(dir); err != nil {
+			return err
+		}
+		return ErrStageExpired
 	}
 	if err = errors.Join(publishResponseFile(dir, held, temporary, name), held.Close()); err != nil {
 		return err

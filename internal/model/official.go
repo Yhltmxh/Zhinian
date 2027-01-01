@@ -123,6 +123,11 @@ func (r httpsRoute) wait(v delivery) func(context.Context) Reply {
 				unknownReply.requestNumber = ids[0]
 			}
 		}
+		// 101 会把连接所有权交给调用方，继续读不再受请求上下文约束。这里只接受单次 HTTP 回执。
+		if res.StatusCode == http.StatusSwitchingProtocols {
+			_ = res.Body.Close()
+			return unknownReply
+		}
 		raw, readErr := io.ReadAll(io.LimitReader(res.Body, maxCompletion+1))
 		closeErr := res.Body.Close()
 		// 读满并正常关闭后到达的派发撤销不丢弃响应。连接超时、截断或超限仍按不明处理。

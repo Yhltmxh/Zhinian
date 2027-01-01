@@ -124,3 +124,18 @@ func TestCompletionResponseKeepsAttributableUsage(t *testing.T) {
 		}
 	}
 }
+
+func TestCompletionFailedStatusReceipt(t *testing.T) {
+	for code, expected := range map[int]string{401: "refused", 429: "limit", 500: "timeout", 503: "timeout"} {
+		r := completionReply(code, "application/json", []byte(plainResponse), "sample-1")
+		if r.Content != "" || r.Finish != expected || r.responseID != hashBytes([]byte("synthetic-id")) || usageOf([]byte(r.Usage)).counts().Total != 150 {
+			t.Error("失败状态的送达、用量和标识未独立处理", code)
+		}
+		for _, bad := range []string{strings.Replace(plainResponse, "sample-1", "other", 1), strings.Replace(plainResponse, "synthetic-id", "bad id", 1), strings.Replace(plainResponse, "chat.completion", "other", 1)} {
+			r = completionReply(code, "application/json", []byte(bad), "sample-1")
+			if r.responseID != "" || r.Usage != "" || r.Content != "" || r.Finish != expected {
+				t.Error("保留无法归属的服务回执", code)
+			}
+		}
+	}
+}

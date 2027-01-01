@@ -188,19 +188,21 @@ func current(dir *os.Root, key string) (Snapshot, string, error) {
 // SaveSnapshot 仅更新指定区域和 ID 的私有 JSON。expected 为 0 时必须是新记录。
 // 同步和关闭成功后才发布。返回错误时先重读，不能据错误推断写入一定没有发生。
 func (d *Data) SaveSnapshot(area, id string, expected uint64, body []byte) (Snapshot, error) {
-	return d.saveSnapshot(area, id, expected, body, false)
+	return d.saveSnapshot(area, id, expected, body, nil)
 }
 
 // SaveStagedResponse 只更新原尝试。写入未完成的正文随句柄关闭丢弃，
 // 完整写入后若在轮换槽位前停机，重启只能按原文件身份和摘要清理。
-func (d *Data) SaveStagedResponse(id string, expected uint64, body []byte) (Snapshot, error) {
-	if expected == 0 || !validFingerprint(id) {
+// current 在持有私有区写锁、确认文件身份后执行，只可复核时限和取消，不得重入目录或等待。
+// 返回 ErrStageExpired 时已拒绝发布并清理临时件，其他错误必须重新核对原件。
+func (d *Data) SaveStagedResponse(id string, expected uint64, body []byte, current func() bool) (Snapshot, error) {
+	if expected == 0 || !validFingerprint(id) || current == nil {
 		return Snapshot{}, errUnsafe
 	}
-	return d.saveSnapshot("attempts", id, expected, body, true)
+	return d.saveSnapshot("attempts", id, expected, body, current)
 }
 
-func (d *Data) saveSnapshot(area, id string, expected uint64, body []byte, response bool) (s Snapshot, err error) {
+func (d *Data) saveSnapshot(area, id string, expected uint64, body []byte, canStage func() bool) (s Snapshot, err error) {
 	if !allowedName(id) || expected == math.MaxUint64 || len(body) == 0 || len(body) > SnapshotLimit {
 		return s, errUnsafe
 	}
@@ -245,9 +247,9 @@ func (d *Data) saveSnapshot(area, id string, expected uint64, body []byte, respo
 	}
 	// 轮换更老的一格，已确认的当前代不动。替换前中断仍能查到完整的旧进度。
 	write := replacePrivate
-	if response {
+	if canStage != nil {
 		write = func(dir *os.Root, name string, raw []byte) error {
-			return replaceResponse(dir, key, name, raw, expected+1, d.observe)
+			return replaceResponse(dir, key, name, raw, expected+1, d.observe, canStage)
 		}
 	}
 	next, _, err := publish(dir, key, expected+1, sum, body, write)

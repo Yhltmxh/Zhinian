@@ -2,6 +2,7 @@ package model
 
 import (
 	"bytes"
+	"context"
 	"encoding/json/v2"
 	"errors"
 	"math"
@@ -10,7 +11,13 @@ import (
 	"testing"
 
 	"github.com/Yhltmxh/Zhinian/internal/local"
+	"github.com/Yhltmxh/Zhinian/internal/policy"
 )
+
+// 固定样本与旧协议替身没有暂存发布许可。
+func supplement(d *local.Data, c intent, usage []byte) error {
+	return supplementReceipt(context.Background(), d, nil, policy.ModelPlan{}, c, usage)
+}
 
 func TestUsageReceipts(t *testing.T) {
 	for _, v := range []struct {
