@@ -168,11 +168,31 @@ type Checked = Awaited<ReturnType<typeof preview>> & {
     ((job: string) => void) | null;
 };
 
+function roundNumbers(turns: Turn[], history: string[]) {
+  return history
+    .map((id) => turns.findIndex((t) => t.job === id) + 1)
+    .join("、");
+}
+
+// 发送按钮只描述已核对的预览，不从仍可编辑的勾选推断消息数。
+function questionScope({ value, q }: Checked, turns: Turn[]) {
+  if (value.step !== "chat.ask") return undefined;
+  const context = q.history.length
+    ? "含第 " + roundNumbers(turns, q.history) + " 轮完整问答"
+    : "不含上文";
+  return `共 ${value.messages.length} 条消息，${context}。`;
+}
+
 function working(t: Turn) {
   return t.task.state === "queued" || t.task.state === "running";
 }
 
-/** 只在原会话渲染一份草稿。用户离页后不保留问题文字和上文选择。 */
+// null 只表示曾有选择被清空。既不保留旧轮次，也不把主动取消选择当成失效。
+function clearHistorySelection(ids: string[] | null) {
+  return ids?.length ? null : ids;
+}
+
+/** 暂时隐藏页面时可保留问题文字。切换会话或卸载后丢弃整份草稿。 */
 export function Room({
   token,
   expire,
@@ -188,11 +208,14 @@ export function Room({
   const local = useLookup(token, expire, view?.session.id ?? "", view?.head);
   const [route, routeTo] = useState<"auto" | "local" | "ask" | "edit">("auto");
   const [question, input] = useState("");
+  const [history, choose] = useState<string[] | null>([]);
+  const ids = history ?? [];
   const [correcting, setCorrecting] = useState<Correction | null>(null);
   useEffect(() => {
     if (revoked) {
       setCorrecting(null);
       input("");
+      choose([]);
     }
   }, [revoked]);
   useEffect(() => {
@@ -211,10 +234,9 @@ export function Room({
     routeTo(here ? "local" : "ask");
     invalidate();
     mode(next);
-    choose([]);
+    choose(clearHistorySelection);
     note("");
   }
-  const [ids, choose] = useState<string[]>([]);
   const [checked, set] = useState<Checked | null>(null);
   const [notice, note] = useState("");
   const basis = useRef<Head | null>(null);
@@ -269,11 +291,11 @@ export function Room({
   }, [checked]);
   const read = view?.session.read;
   useEffect(() => {
-    // 失联、隐藏、撤权和重开均不能恢复之前的勾选与预览。
+    // 凭据失联时撤下预览和批准。无法核实会话读权时还要清空上文选择。
     if (!read || keys.error) {
       version.current++;
       set(null);
-      if (!read) choose([]);
+      if (!read) choose(clearHistorySelection);
     }
   }, [read, keys.error]);
   if (!view) return <p role="status">请核对会话读取许可，等待后台确认。</p>;
@@ -293,7 +315,8 @@ export function Room({
     checked.q.revision === v.revision &&
     checked.value.head.identity === v.head.identity &&
     checked.value.head.revision >= v.head.revision &&
-    checked.q.history.length === selected.length
+    checked.q.history.length === selected.length &&
+    checked.q.history.every((id, i) => id === selected[i]?.job)
       ? checked
       : null;
   const busy = v.turns.some(working);
@@ -342,7 +365,7 @@ export function Room({
         if (!hint && result.status !== "clarify") reset();
         mode("chat.ask");
         routeTo("auto");
-        choose([]);
+        choose(clearHistorySelection);
       },
       reject,
     );
@@ -555,11 +578,7 @@ export function Room({
                 <p>
                   上文
                   {t.history.length
-                    ? "包含第 " +
-                      t.history
-                        .map((id) => v.turns.findIndex((t) => t.job === id) + 1)
-                        .join("、") +
-                      " 轮"
+                    ? "包含第 " + roundNumbers(v.turns, t.history) + " 轮"
                     : "未选择"}
                   ，本轮{t.step === "chat.ask" ? "仅问答" : "仅理解本句"}
                   。任务号 {t.job}
@@ -673,6 +692,11 @@ export function Room({
                   : "只发本轮"}
             </small>
           </div>
+          {history === null && !intent && !checking && (
+            <p role="alert">
+              上文选择已清空。要引用之前的问答，请重新勾选相应轮次。
+            </p>
+          )}
           {intent && (
             <p>
               只理解这一句话，逐字核对新值。不会附带上文、词典、查询结果或笔记，也不会执行修改。
@@ -714,6 +738,7 @@ export function Room({
                     key={live.value.ticket.seal}
                     live={v.mode === "live"}
                     purpose={purpose}
+                    scope={questionScope(live, v.turns)}
                     expires={live.value.ticket.expires}
                     retry={!!live.value.retry}
                     disabled={action.pending || busy}

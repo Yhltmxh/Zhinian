@@ -1,5 +1,5 @@
 /** 本机试用和正式外发共用逐次确认表单。父组件以票据为 key，重新核对后不能沿用勾选。 */
-import { useState } from "react";
+import { useId, useState } from "react";
 
 import type { Choices } from "./options.ts";
 
@@ -7,6 +7,7 @@ import type { Choices } from "./options.ts";
 export function RequestConsent({
   purpose,
   live,
+  scope,
   expires,
   retry,
   disabled,
@@ -15,11 +16,13 @@ export function RequestConsent({
   /** 来自后台及当前预览，用户不能在此切换接收方。 */ live: boolean;
   /** 原预览指定的用途。 */ purpose:
     "chat.ask" | "dictionary.intent" | "dictionary.suggest";
+  /** 仅普通问答提供已核对的消息数和上文轮次。 */ scope?: string | undefined;
   /** 签发时固定的截止秒数。 */ expires: number;
   /** 已有失败或无法取回原结果时还须核对重复调用风险。 */ retry: boolean;
   /** 等待其他决定或本次回执。 */ disabled: boolean;
   /** 只有用户分别批准后才回交父组件。 */ submit: (decisions: Choices) => void;
 }) {
+  const scopeId = useId();
   const [send, sendOnce] = useState(false);
   const [charge, acceptCharge] = useState(false);
   const [stage, keep] = useState(false);
@@ -93,9 +96,15 @@ export function RequestConsent({
         />
         允许在本机暂存{target}
       </label>
+      {scope && (
+        <p id={scopeId}>
+          <strong>{scope}</strong>
+        </p>
+      )}
       <button
         className="primary"
         type="button"
+        aria-describedby={scope ? scopeId : undefined}
         disabled={!send || !stage || (live && !charge) || (retry && !again)}
         onClick={() =>
           submit({ send, stage, retry: again, ...(live ? { charge } : {}) })

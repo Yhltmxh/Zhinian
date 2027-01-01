@@ -356,6 +356,14 @@ async function decision(p, stage, service = false) {
   return submit;
 }
 
+async function checkScope(page, description) {
+  const form = page.locator(".trial-consent");
+  assert.ok(await form.getByText(description, { exact: true }).isVisible());
+  assert.ok(
+    await form.getByRole("button", { description, exact: true }).isVisible(),
+  );
+}
+
 async function chatSubmit(c, text, selected = [], intent = false) {
   const { page, count, step } = c;
   step("本轮完整预览及逐项批准");
@@ -385,6 +393,22 @@ async function chatSubmit(c, text, selected = [], intent = false) {
     intent ? "本句意图建议" : "本轮回答",
     c.service,
   );
+  if (intent) {
+    assert.equal(
+      await page
+        .locator(".trial-consent")
+        .getByText(/^共 \d+ 条消息，/u)
+        .count(),
+      0,
+    );
+  } else {
+    await checkScope(
+      page,
+      selected.length
+        ? "共 4 条消息，含第 1 轮完整问答。"
+        : "共 2 条消息，不含上文。",
+    );
+  }
   await count(0);
   return submit;
 }
@@ -414,6 +438,74 @@ async function unavailableMode({ page, base, step, count }) {
   await count(1);
 }
 
+async function recheckHistory(c) {
+  const { page, step, count } = c;
+  const first = label(page, "选第 1 轮作上文");
+  const cleared = page.getByRole("alert").filter({ hasText: "上文选择已清空" });
+  const submit = await chatSubmit(c, askB, [walk, "收到"]);
+  assert.equal(await cleared.count(), 0);
+  step("已勾选的预览在页面隐藏后失效，保留问题并提示重选上文");
+  // 无头浏览器切页时不一定隐藏原页。等旧控件撤下后再恢复可见性，分开验证两次事件。
+  await page.evaluate(() => {
+    Object.defineProperty(document, "hidden", {
+      value: true,
+      configurable: true,
+    });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await first.waitFor({ state: "hidden" });
+  await page.evaluate(() => {
+    Reflect.deleteProperty(document, "hidden");
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await first.waitFor();
+  assert.ok(
+    !(await first.isChecked()) && (await ask(page).inputValue()) === askB,
+  );
+  assert.equal(await submit.count(), 0);
+  assert.ok(await cleared.isVisible());
+  await preview(page).click();
+  await submit.waitFor();
+  assert.ok((await cleared.isVisible()) && (await submit.isDisabled()));
+  assert.equal(await region(page, "本轮发送预览").locator("li").count(), 2);
+  await checkScope(page, "共 2 条消息，不含上文。");
+  assert.equal(await page.locator(".trial-consent :checked").count(), 0);
+  await button(page, "返回编辑").click();
+  await first.check();
+  assert.equal(await cleared.count(), 0);
+  await button(page, "普通问答").click();
+  assert.ok(!(await first.isChecked()) && (await cleared.isVisible()));
+  await count(0);
+}
+
+async function checkRoundNumbers({ page, step, count }) {
+  step("窄窗倒序勾选，上文按会话轮次显示，修改选择后旧批准失效");
+  await page.setViewportSize({ width: 375, height: 820 });
+  const second = label(page, "选第 2 轮作上文");
+  const review = region(page, "本轮发送预览");
+  await ask(page).fill("这两轮分别说了什么？");
+  await second.check();
+  await label(page, "选第 1 轮作上文").check();
+  await preview(page).click();
+  await review.waitFor();
+  await checkScope(page, "共 6 条消息，含第 1、2 轮完整问答。");
+  assert.equal(await review.locator("li").count(), 6);
+  assert.ok(await page.evaluate(() => document.body.scrollWidth <= innerWidth));
+  const submit = await decision(page, "本轮回答", true);
+  await label(page, "选第 1 轮作上文").uncheck();
+  assert.equal(await page.locator(".trial-consent").count(), 0);
+  await preview(page).click();
+  await review.waitFor();
+  await checkScope(page, "共 4 条消息，含第 2 轮完整问答。");
+  assert.ok(await submit.isDisabled());
+  assert.equal(await page.locator(".trial-consent :checked").count(), 0);
+  assert.equal(await review.getByText(walk, { exact: true }).count(), 0);
+  await second.uncheck();
+  assert.equal(await page.getByText(/上文选择已清空/u).count(), 0);
+  await ask(page).fill("");
+  await count(1);
+}
+
 async function talk(c, two = false) {
   const { page, step, count } = c;
   if (two) {
@@ -425,6 +517,7 @@ async function talk(c, two = false) {
   await settings(c, false, two);
   await session(page, two, c.service);
   if (two) await answer(page, "收到").waitFor();
+  if (two && c.service) await recheckHistory(c);
   if (!two) {
     step("窄窗修改输入后撤下之前的勾选");
     await page.setViewportSize({ width: 375, height: 820 });
@@ -460,6 +553,7 @@ async function talk(c, two = false) {
     two ? [walk, "收到"] : [],
   );
   step(two ? "第二问只带所选完整一轮" : "首问实收");
+  assert.equal(await page.getByText(/上文选择已清空/u).count(), 0);
   await submit.click();
   await answer(page, two ? ride : "收到").waitFor();
   await count(1);
@@ -478,6 +572,7 @@ async function talk(c, two = false) {
       await last.innerText(),
       /trial-request|模拟回答|离线派发/u,
     );
+    if (two) await checkRoundNumbers(c);
     step("正式回执在任务页单独核算");
     await link(page, "任务").click();
     const tasks = region(page, "DeepSeek 调用与对话任务");
