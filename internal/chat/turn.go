@@ -17,7 +17,7 @@ import (
 
 var digest = regexp.MustCompile("^[0-9a-f]{64}$")
 
-// Record 只属于本次离线会话。首代固定输入，第二代至多追加一次经核实的回答。
+// Record 只属于本次本机会话。首代固定输入，第二代至多追加一次经核实的回答。
 type Record struct {
 	// Session 绑定保存与读取许可，不能由路径推断。
 	Session string `json:"session"`
@@ -109,7 +109,7 @@ func (in Input) Digest() string {
 
 // AnswerDigest 只供核对原消息的发布情况。首代输入须与签收时一致，返回空摘要。
 // 第二代只返回本机回答的摘要，调用者还须比对原尝试。此处不交付正文或授予读权。
-// 隔离回答按原 step 验证，空用途只供拒绝迟到的停止决定，不证明业务成功。
+// 协议回答按原 step 验证，空用途只供拒绝迟到的停止决定，不证明业务成功。
 // 仅在原任务还有权续验时传入 verify。首代未补回答时按顺序交给它核实选中的轮次号。
 func AnswerDigest(d *local.Data, session, job, input, step string, verify func(string) bool) (string, error) {
 	if !digest.MatchString(session) || !digest.MatchString(job) || !digest.MatchString(input) {

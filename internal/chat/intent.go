@@ -31,7 +31,7 @@ func Understand(base policy.Dialogue, in Input, available int) (policy.Dialogue,
 	return base, nil
 }
 
-// UnderstandObject 为隔离协议提供单句意图和独立的 JSON 示例，不带上文或本机对象。
+// UnderstandObject 为正式与隔离协议提供单句意图和独立的 JSON 示例，不带上文或本机对象。
 func UnderstandObject(base policy.Dialogue, in Input, available int) (policy.Dialogue, error) {
 	if len(in.Question) > dictionaryInputBytes {
 		return policy.Dialogue{}, ErrLength

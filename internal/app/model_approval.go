@@ -16,7 +16,7 @@ type ModelApproval struct {
 	Scope string `json:"scope"`
 	// Ticket 必须与原预览一致，不允许延长有效期。
 	Ticket policy.PreviewSeal `json:"ticket"`
-	// Simulation 必须明确为真，演示批准不会派发。
+	// Simulation 在演示批准与固定样本签收时为真，正式和隔离协议请求必须为假。
 	Simulation bool `json:"simulation"`
 }
 
