@@ -177,7 +177,7 @@ func (a *App) Revoke(ctx context.Context, cmd RevokeCommand) (policy.Receipt, er
 	if err == nil {
 		a.dropPreview(cmd.Grant)
 		a.notifyCleanup()
-		if a.trial != nil {
+		if a.protocol() {
 			a.notifyWorker()
 		}
 	}

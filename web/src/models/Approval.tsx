@@ -1,4 +1,4 @@
-/** 演示批准与单次离线任务分别由用户确认。离页、关闭或超时均不自动批准或重发。 */
+/** 演示批准与单次派发分别由用户确认。离页、关闭或超时均不自动批准或重发。 */
 import { useEffect, useState } from "react";
 import type { useAction } from "../action.ts";
 import { Rejected, request } from "../api.ts";
@@ -6,7 +6,7 @@ import type { Materials } from "../ime/notes.ts";
 import { decision, receipt } from "../permissions.ts";
 import { modelJob } from "./jobs.ts";
 import { wordDispatch, type preview, type Choices } from "./options.ts";
-import { TrialConsent } from "./TrialConsent.tsx";
+import { RequestConsent } from "./RequestConsent.tsx";
 
 /** 每次打开预览独立确认，切换预览时父组件卸载此表单。 */
 interface Props {
@@ -35,6 +35,8 @@ export function Approval({
   decided,
   reject,
 }: Props) {
+  const live = "mode" in view.recipient && view.recipient.mode === "live";
+  const group = live ? "模型词条任务" : "离线词条任务";
   const [agreed, setAgreed] = useState(false);
   const [sendOnce, setSendOnce] = useState(false);
   const [allowRetry, setAllowRetry] = useState(false);
@@ -82,6 +84,7 @@ export function Approval({
           ),
           {
             model: view.recipient.profile.name,
+            custom: !!view.recipient.profile.custom,
             ...(existing ? { existing } : {}),
           },
         );
@@ -89,15 +92,23 @@ export function Approval({
       },
       (job) =>
         decided(
-          (existing ? "已复用原任务" : "已确认离线任务") +
+          (existing
+            ? "已复用原任务"
+            : live
+              ? `已签收 ${view.recipient.profile.provider} 任务`
+              : "已确认离线任务") +
             " #" +
             job.id.slice(-8) +
-            "。请在「离线词条任务」核对进度。",
+            "。请在「" +
+            group +
+            "」核对进度。",
         ),
       (err) => {
         if (err instanceof Rejected) reject(err);
         else
-          decided("未收到有效任务回执，未自动重发。请先核对「离线词条任务」。");
+          decided(
+            "未收到有效任务回执，未自动重发。请先核对「" + group + "」。",
+          );
       },
     );
   }
@@ -136,7 +147,8 @@ export function Approval({
   return (
     <>
       <p>
-        本次预览{view.offline && "及新批准的离线派发"}自预览起最多 15 分钟，至{" "}
+        本次预览{live ? "及新批准的外发" : view.offline && "及新批准的离线派发"}
+        自预览起最多 15 分钟，至{" "}
         <time dateTime={new Date(view.ticket.expires * 1000).toISOString()}>
           {new Date(view.ticket.expires * 1000).toLocaleString("zh-CN", {
             hour12: false,
@@ -144,9 +156,12 @@ export function Approval({
         </time>{" "}
         或后台退出时结束。{view.simulation && "模拟批准不能派发。"}
       </p>
-      {view.offline && (
+      {(view.offline || live) && (
         <div className="model-dispatch">
-          <h4>离线词条任务 · {view.simulation ? "固定回答" : "本机接收端"}</h4>
+          <h4>
+            {group} ·{" "}
+            {live ? "正式外发" : view.simulation ? "固定回答" : "本机接收端"}
+          </h4>
           {view.existing ? (
             <p>
               本批已有回答 #{view.existing.slice(-8)}
@@ -159,8 +174,10 @@ export function Approval({
           ) : !view.simulation ? (
             <>
               <p>批准会停止尚未发布的词表导出。采用和导出仍须单独确认。</p>
-              <TrialConsent
+              <RequestConsent
                 key={view.ticket.seal}
+                live={live}
+                provider={view.recipient.profile.provider}
                 purpose="dictionary.suggest"
                 expires={view.ticket.expires}
                 retry={!!view.retry}

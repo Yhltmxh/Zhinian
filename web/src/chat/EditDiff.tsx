@@ -34,8 +34,12 @@ export function EditDiff({
       </p>
       {c.origin ? (
         <p>
-          {c.origin.mode === "local" ? "本地挑词" : "离线模拟建议"} #
-          {c.origin.id.slice(-8)} 第 {c.origin.item} 项 · 原建议{" "}
+          {c.origin.mode === "live"
+            ? "模型建议"
+            : c.origin.mode === "local"
+              ? "本地挑词"
+              : "离线模拟建议"}{" "}
+          #{c.origin.id.slice(-8)} 第 {c.origin.item} 项 · 原建议{" "}
           <bdi>{c.origin.text}</bdi> <code>{c.origin.code}</code> · 出自「
           <bdi>{c.origin.source}</bdi>」
         </p>

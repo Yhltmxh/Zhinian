@@ -1,4 +1,4 @@
-/** 本机离线问答只接受当前会话和用户实际勾选的有序上文。 */
+/** 问答只接受当前会话及本次范围内有序的完整上文。 */
 import test from "node:test";
 import assert from "node:assert/strict";
 import { sessions, verifyPreview, conversation } from "../src/chat/records.ts";
@@ -33,6 +33,7 @@ test("拒绝混入上文、改角色、换词典模型或把模拟结果标成�
   const v = {
     head,
     step: "chat.ask",
+    template: "ask-v1",
     scope: id,
     pending: false,
     ticket: { seal: id, expires: Math.floor(Date.now() / 1000) + 120 },
@@ -42,6 +43,8 @@ test("拒绝混入上文、改角色、换词典模型或把模拟结果标成�
   const read = (x) => verifyPreview(x, head, "追问", selected);
   assert.equal(read(v).messages.length, 4);
   for (const bad of [
+    { template: "intent-v2" },
+    { template: undefined },
     { messages: messages.toReversed() },
     { messages: [...messages, messages[0]] },
     { recipient: { ...recipient, override: true } },
@@ -84,6 +87,7 @@ test("会话修订、任务归属与模拟用量需一致", () => {
 test("理解本句不能追加上文、冒用问答或隐含执行", () => {
   const v = {
     step: "dictionary.intent",
+    template: "intent-v1",
     head,
     scope: id,
     pending: false,
@@ -94,6 +98,7 @@ test("理解本句不能追加上文、冒用问答或隐含执行", () => {
   const read = (raw, history = []) =>
     verifyPreview(raw, head, "追问", history, "dictionary.intent");
   assert.equal(read(v).step, "dictionary.intent");
+  assert.throws(() => read({ ...v, template: "intent-v2" }));
   assert.throws(() => read({ ...v, messages }, selected));
   assert.throws(() => read({ ...v, step: "chat.ask" }));
   assert.throws(() => read({ ...v, done: true }));
@@ -168,6 +173,25 @@ test("三种用途按同一时点核账，不能漏项、重复或混入任务�
     overall: total,
   };
   assert.equal(chatJobs(valued).overall.total.known, "40");
+  const serviceGroup = (model) => ({
+    ...panel,
+    live: true,
+    simulation: false,
+    questions: { ...report, simulation: false },
+    intent: { ...report, simulation: false },
+    words: total,
+    overall: total,
+    wordModels: [{ ...group, model }],
+    models: [{ ...group, model }],
+  });
+  assert.equal(chatJobs(serviceGroup("deepseek-v4-pro")).live, true);
+  const custom = serviceGroup("sample/chat:1");
+  custom.wordModels[0].custom = custom.models[0].custom = true;
+  assert.equal(chatJobs(custom).live, true);
+  delete custom.wordModels[0].custom;
+  assert.throws(() => chatJobs(custom));
+  for (const model of ["demo", "sk-SYNTHETIC", "ZHINIAN-OFFLINE-SYNTHETIC"])
+    assert.throws(() => chatJobs(serviceGroup(model)));
   const unavailable = structuredClone(valued);
   unavailable.intent.tasks[0].reason = "unavailable";
   unavailable.jobs[0].task.state = "restricted";
@@ -246,7 +270,7 @@ test("普通和隔离会话必须明示模式，预览只认对应的官方选�
     endpoint: "https://api.deepseek.com/chat/completions",
     name: "deepseek-flash",
   };
-  for (const mode of ["local", "isolated"]) {
+  for (const mode of ["local", "isolated", "live"]) {
     const v = { head, simulation: false, sessions: [session], mode };
     assert.equal(sessions(v).mode, mode);
     assert.throws(() => sessions({ ...v, simulation: true }));
@@ -263,6 +287,7 @@ test("普通和隔离会话必须明示模式，预览只认对应的官方选�
         {
           head,
           step: "chat.ask",
+          template: "ask-v1",
           scope: id,
           pending: false,
           ticket: { seal: id, expires: Math.floor(Date.now() / 1000) + 600 },
@@ -291,7 +316,7 @@ test("普通和隔离会话必须明示模式，预览只认对应的官方选�
   }
 });
 
-test("隔离签收按原问题分开批准派发与暂存，普通实例没有派发命令", async () => {
+test("隔离签收按原问题分开批准派发与暂存，只预览实例没有派发命令", async () => {
   const { chatDispatch } = await import("../src/chat/records.ts");
   const expires = Math.floor(Date.now() / 1000) + 180;
   const plan = {
@@ -301,6 +326,23 @@ test("隔离签收按原问题分开批准派发与暂存，普通实例没有�
   };
   const choice = { send: true, stage: true, retry: false };
   assert.deepEqual(chatDispatch(plan, choice), { dispatch: true, stage: true });
+  const live = { ...plan, recipient: { mode: "live" } };
+  const approved = { ...choice, charge: true };
+  assert.equal(chatDispatch(live, choice), null);
+  assert.equal(chatDispatch(plan, approved), null);
+  assert.deepEqual(chatDispatch(live, approved), {
+    dispatch: true,
+    stage: true,
+    charge: true,
+  });
+  for (const change of [{ send: false }, { stage: false }, { charge: false }])
+    assert.equal(chatDispatch(live, { ...approved, ...change }), null);
+  for (const change of [
+    { pending: true },
+    { retry: id },
+    { ticket: { expires: 0 } },
+  ])
+    assert.equal(chatDispatch({ ...live, ...change }, approved), null);
   for (const missing of [{ send: false }, { stage: false }])
     assert.equal(chatDispatch(plan, { ...choice, ...missing }), null);
   for (const change of [
@@ -343,4 +385,98 @@ test("本句确认只能接回同会话、同一读权和本次任务刚选定�
     assert.equal(hintFocus(saved, { ...match, ...changed }), "");
   assert.equal(hintFocus({ ...saved, expires: 0 }, match), "");
   assert.equal(hintFocus(null, match), "");
+});
+
+test("正式历史列表只允许有读权的会话显示本机标题", () => {
+  const item = { ...session, title: "周末去骑车" };
+  const view = { head, mode: "live", simulation: false, sessions: [item] };
+  assert.throws(() => sessions(view));
+  assert.equal(sessions(view, true).sessions[0].title, item.title);
+  for (const bad of [
+    { ...item, read: "" },
+    { ...item, title: "问".repeat(33) },
+    { ...item, title: null },
+  ]) {
+    assert.throws(() => sessions({ ...view, sessions: [bad] }, true));
+  }
+  assert.throws(() => sessions({ ...view, mode: "local" }, true));
+});
+
+test("自动上文只带本会话最近 32 轮完整问答，允许缩减至零", async () => {
+  const records = await import("../src/chat/records.ts");
+  const turns = Array.from({ length: 38 }, (_, i) => ({
+    step: "chat.ask",
+    job: String(i),
+    question: "问题",
+    answer: "回答",
+    task: { state: "completed" },
+  }));
+  turns[30].step = "dictionary.intent";
+  turns[31].answer = "";
+  turns[36].task.state = "running";
+  const selected = records.recentAnswers(turns, 32);
+  assert.equal(selected.length, 32);
+  assert.equal(selected[0].job, "3");
+  assert.deepEqual(
+    selected.slice(-2).map((t) => t.job),
+    ["35", "37"],
+  );
+  assert.equal(records.recentAnswers(turns, 0).length, 0);
+  assert.equal(records.recentAnswers(turns, 1)[0].job, "37");
+  assert.equal(records.recentAnswers(turns, 99).length, 32);
+  assert.throws(() => records.recentAnswers(turns, -1));
+});
+
+test("连续发送必须逐字核对同一全局设置、有效凭据和当条用途", async () => {
+  const { directDispatch } = await import("../src/chat/send.ts");
+  const { deepSeek } = await import("../src/models/options.ts");
+  const p = { ...deepSeek, account: "测试" };
+  const target = {
+    profile: p,
+    mode: "live",
+    override: false,
+    revision: 2,
+    keyVersion: id,
+  };
+  const raw = {
+    head,
+    step: "chat.ask",
+    template: "ask-v1",
+    scope: id,
+    pending: false,
+    ticket: { seal: id, expires: Math.floor(Date.now() / 1000) + 120 },
+    messages,
+    recipient: target,
+  };
+  const ready = verifyPreview(raw, head, "追问", selected, "chat.ask", "live");
+  const check = (changes = {}, destination = {}) =>
+    directDispatch(
+      {
+        ...ready,
+        ...changes,
+        recipient: { ...ready.recipient, ...destination },
+      },
+      { ...p },
+      2,
+      id,
+    );
+  assert.deepEqual(check(), { dispatch: true, charge: true, stage: true });
+  for (const change of [
+    { pending: true },
+    { retry: id },
+    { template: "intent-v2" },
+    { step: "dictionary.intent" },
+    { ticket: { seal: id, expires: 0 } },
+  ])
+    assert.throws(() => check(change));
+  for (const destination of [
+    { mode: "isolated" },
+    { override: true },
+    { revision: 3 },
+    { keyVersion: head.identity },
+    { profile: { ...p, account: "其他配置" } },
+    { profile: { ...p, outputTokens: p.outputTokens + 1 } },
+  ])
+    assert.throws(() => check({}, destination));
+  assert.throws(() => directDispatch(ready, p, 2, ""));
 });

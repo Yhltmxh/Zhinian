@@ -31,7 +31,7 @@ export function StopControl({ stop }: StopProps) {
       {review ? (
         <div className="confirm-revoke" role="group" aria-label="确认停服范围">
           <p id="stop-impact">
-            所有页面都会断开，未签收的上传和预检会失效。重启后，已签收的试跑和归档可继续，暂停或取消的项目保持原状。中断的手动备份只核对结果，不重新复制。
+            所有页面都会断开。未发送的对话草稿和待查回的原句会丢失，请先保留。未签收的上传和预检会失效。重启后，已签收的试跑和归档可继续，暂停或取消的项目保持原状。中断的手动备份只核对结果，不重新复制。
           </p>
           <div className="row">
             <button ref={keep} onClick={dismiss} aria-describedby="stop-impact">

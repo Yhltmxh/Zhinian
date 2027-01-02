@@ -24,6 +24,26 @@
 .model-fields legend {
   padding-right: 12px;
 }
+.model-settings,
+.model-preview,
+.trial-consent {
+  overflow-wrap: anywhere;
+}
+.provider-choice {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-block: 12px 8px;
+}
+.provider-choice button[aria-pressed="true"] {
+  color: var(--paper);
+  background: var(--ink);
+  border-color: var(--ink);
+}
+.model-endpoint + small {
+  margin-top: -8px;
+  color: var(--muted);
+}
 .model-fields > div {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -141,7 +161,7 @@
   border: 1px solid var(--line);
   border-radius: 8px;
 }
-.model-endpoint textarea,
+.model-endpoint textarea:read-only,
 .model-fields input:read-only {
   background: var(--soft);
 }
@@ -172,4 +192,29 @@
 }
 .trial-consent button {
   margin-top: 6px;
+}
+
+.receipt-ids code {
+  overflow-wrap: anywhere;
+  font-size: 0.9em;
+}
+
+.key-controls form {
+  display: grid;
+  gap: 10px;
+  margin-block: 12px;
+}
+.key-controls label {
+  display: grid;
+  gap: 4px;
+  font-weight: 600;
+}
+.key-controls input {
+  width: 100%;
+  min-width: 0;
+  background: var(--paper);
+}
+.key-controls small {
+  color: var(--muted);
+  overflow-wrap: anywhere;
 }

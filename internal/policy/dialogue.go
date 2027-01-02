@@ -24,7 +24,7 @@ func (s Status) ChatIn(session, mode string) bool {
 	return ok && current == mode
 }
 
-// ChatSessions 返回已建离线会话的标识，不授予消息读权。
+// ChatSessions 返回已建本机会话的标识，不授予消息读权。
 func (s Status) ChatSessions() []string {
 	var ids []string
 	for id := range s.chatStores {
@@ -41,7 +41,7 @@ const Understand = "dictionary.intent"
 
 // Dialogue 是由会话所有者按可读版本重建的一次输入。标识与许可只在本机核对。
 type Dialogue struct {
-	// Session 是本机离线会话号。
+	// Session 是本机会话号。
 	Session string
 	// Version 绑定提交前会话修订及本次问题。
 	Version string
@@ -99,7 +99,7 @@ func (q Dialogue) Bind(recipient string) (ModelPlan, error) {
 	return ModelPlan{dialogue: proof, step: q.Step, template: template, recipient: recipient}, nil
 }
 
-// PreviewChat 只核对本次对话。离线批准不能由查看预览代替。
+// PreviewChat 只核对本次对话。查看预览不能代替本次发送批准。
 func (p *Policy) PreviewChat(ctx context.Context, h Head, plan ModelPlan, previous *PreviewSeal) (PreviewSeal, error) {
 	if plan.dialogue == nil {
 		return PreviewSeal{}, ErrDenied

@@ -33,7 +33,7 @@ func (diagnostic) Write(p []byte) (int, error) {
 }
 
 // run 接管监听器，启动窗口用于交互，不向诊断流写入配对信息。
-func run(ctx context.Context, l net.Listener, out io.Writer, data *local.Data, browse func(string) error, grace time.Duration, demo bool) (result error) {
+func run(ctx context.Context, l net.Listener, out io.Writer, data *local.Data, browse func(string) error, grace time.Duration, newCore func(*local.Data) *app.App) (result error) {
 	host := l.Addr().String()
 	instance, err := data.Announce(host)
 	if err != nil {
@@ -102,10 +102,6 @@ func run(ctx context.Context, l net.Listener, out io.Writer, data *local.Data, b
 		return errors.Join(err, l.Close())
 	}
 	// 后台属于进程。先装配唯一入口，交给 HTTP 前确保没有未受管理的执行循环。
-	newCore := app.New
-	if demo {
-		newCore = app.NewIMEDemo
-	}
 	core := newCore(data)
 	ui.App = core
 	workerDone := make(chan error, 1)

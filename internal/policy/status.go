@@ -30,7 +30,7 @@ type Grant struct {
 	Count int `json:"count"`
 	// IMEVersion 供用户区分词表的逐版许可。其他来源和临时接收不设值。
 	IMEVersion uint64 `json:"imeVersion,omitzero"`
-	// Expires 给模拟批准与单次离线派发标明失效时刻，按 Unix 秒计。
+	// Expires 给模拟批准与单次派发标明失效时刻，按 Unix 秒计。
 	Expires int64 `json:"expires,omitzero"`
 	// Time 记录当时的决定时间，不用于选择最新版本。
 	Time time.Time `json:"time"`
@@ -66,7 +66,7 @@ type Status struct {
 	// 模拟记录只供重新固定原件并核对当前选项后辨认。不会授予传输能力。
 	simulated map[string]Grant
 	// 只认本进程的每份单次派发批准。与演示记录分开判断。
-	offline map[string]OfflinePermit
+	transfers map[string]TransferPermit
 	// responses 按派发号查临时范围，重启后只用于原尝试，不能获得派发权。
 	responses map[string]responseScope
 	// 本次列举已观察到时钟回拨时，必须重建清单，不能在同次决定中假定时间已经恢复。
@@ -119,7 +119,7 @@ func (p *Policy) StatusLocked() (Status, error) {
 
 // 当前修订内重建有效决定。单次备份由签收任务展示和撤销，不列作可继续使用的权限。
 func (p *Policy) status(d decisions) Status {
-	result := Status{chatModes: make(map[string]string), chatCreated: make(map[string]time.Time), chatStores: make(map[string]string), Head: p.head(d), simulated: make(map[string]Grant), offline: make(map[string]OfflinePermit), reads: make(map[string]string), categories: make(map[string]string), imeStores: make(map[string]string), resultStores: make(map[string]string)}
+	result := Status{chatModes: make(map[string]string), chatCreated: make(map[string]time.Time), chatStores: make(map[string]string), Head: p.head(d), simulated: make(map[string]Grant), transfers: make(map[string]TransferPermit), reads: make(map[string]string), categories: make(map[string]string), imeStores: make(map[string]string), resultStores: make(map[string]string)}
 	result.responses = make(map[string]responseScope)
 	result.usedKeys = make(map[string]bool, len(d.Entries))
 	resultOffset := map[string]int{}
@@ -152,7 +152,7 @@ func (p *Policy) status(d decisions) Status {
 			}
 			continue
 		}
-		if c.Action == Simulate || c.Action == Offline {
+		if c.Action == Simulate || c.Action.dispatch() {
 			// 同范围只认最近一次决定，撤销和过期都不能让旧决定复活。
 			key := wordScope(c.Simulation.Template, c.Simulation.Recipient, c.Records)
 			if c.Action == Simulate {
@@ -176,7 +176,7 @@ func (p *Policy) status(d decisions) Status {
 			if revoked[id] {
 				continue
 			}
-			// 退出后台即结束模拟。新进程不掌握旧签名依据，历史编号不进可用许可清单。
+			// 退出后台即失去派发权。新进程不掌握旧签名依据，历史编号不进可用许可清单。
 			if !result.simulationTime || now.Before(e.Time) || now.Unix() >= c.Simulation.Expires {
 				continue
 			}
@@ -192,7 +192,7 @@ func (p *Policy) status(d decisions) Status {
 				if c.Source == "chat-model" {
 					step = c.Collection
 				}
-				result.offline[id] = OfflinePermit{Approval: id, Retry: c.Retry, Job: OfflineJob(c.ExpectedIdentity, c.RequestKey), Step: step, Scope: key, Recipient: c.Simulation.Recipient, expires: c.Simulation.Expires}
+				result.transfers[id] = TransferPermit{action: c.Action, Approval: id, Retry: c.Retry, Job: OfflineJob(c.ExpectedIdentity, c.RequestKey), Step: step, Scope: key, Recipient: c.Simulation.Recipient, expires: c.Simulation.Expires}
 			}
 			result.Grants = append(result.Grants, g)
 			continue
@@ -391,7 +391,7 @@ func (d decisions) signedStore(grant string, c LocalCommand) bool {
 
 // ResultRef 只用于定位原有结果和选材依据。打开时仍须核对原件、用途及读权。
 type ResultRef struct {
-	// Mode 对应本地、样本或离线任务。
+	// Mode 对应本地挑选、固定样本、离线任务或正式建议。
 	Mode string
 	// Record 绑定已保存的原结果。
 	Record string

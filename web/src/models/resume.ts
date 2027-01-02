@@ -1,4 +1,4 @@
-/** 按原任务接手离线结果。查询不扩大阅读范围，不代替用户保存结果或补发任务。 */
+/** 按原任务和派发模式接手建议。查询不扩大阅读范围，不代替用户保存结果或补发任务。 */
 import { invalid, record, request, Rejected } from "../api.ts";
 import { candidates } from "../ime/candidates.ts";
 import { noteFields } from "../ime/notes.ts";
@@ -11,6 +11,7 @@ import { selectionFor } from "./jobs.ts";
 export async function resumeReview(
   token: string,
   task: string,
+  live: boolean,
   checked: Permissions,
   list: History,
   current: ReturnType<ReviewScope["access"]["watch"]>,
@@ -26,7 +27,7 @@ export async function resumeReview(
     { job: task, against },
     signal,
   );
-  const selection = selectionFor(batch, task, checked);
+  const selection = selectionFor(batch, task, checked, live);
   function verify() {
     if (signal.aborted || !current(checked, selection.read))
       throw new Rejected("笔记许可已变化，请重新接手。");
@@ -39,10 +40,19 @@ export async function resumeReview(
     if (!("id" in f) || !f.grant) return invalid();
     return { ...f, grant: f.grant };
   });
-  const query = { selection, against, mode: "offline" as const, task };
+  const query = {
+    selection,
+    against,
+    mode: live ? ("live" as const) : ("offline" as const),
+    task,
+  };
   const review = candidates(batch, query, items, checked);
   const simulation = raw.simulation === true;
-  if (!review.saved && simulation === !!review.stagedUntil) return invalid();
+  if (
+    (live && simulation) ||
+    (!review.saved && simulation === !!review.stagedUntil)
+  )
+    return invalid();
   return {
     selection: { selection, items, checked, simulation },
     initial: { query, review, current },

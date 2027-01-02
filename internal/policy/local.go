@@ -35,9 +35,9 @@ type Policy struct {
 	// 只作本机查询的接收窗口，不能转成保存或派发许可。
 	lookups map[string]lookupWindow
 	initial string
-	// 只签本进程展示过的模拟预览，重启失效。不得和策略身份或服务凭据混用。
+	// 只签本进程展示过的模型预览，重启失效。不得和策略身份或服务凭据混用。
 	simulationKey string
-	// 在提交锁内记录本进程见过的最新时间。回拨期间暂停模拟决定，不能延长已过期的记录。
+	// 在提交锁内记录本进程见过的最新时间。回拨期间暂停模型决定，不能延长已过期的记录。
 	simulationTime time.Time
 	// 只有本进程新批准的词表导出能开工一次，重启或终结后只保留核账依据。
 	activeExport  string
@@ -56,7 +56,7 @@ func (p *Policy) BoundTo(data *local.Data) bool {
 	return p != nil && data != nil && p.data == data && p.mu == data.CommitLock()
 }
 
-// Action 是已实现的本地用途。未知动作一律拒绝。
+// Action 是已实现的许可用途。未知动作一律拒绝。
 type Action string
 
 const (
@@ -108,7 +108,7 @@ type LocalCommand struct {
 	Assignment *Assignment `json:"assignment,omitzero"`
 	// Rule 仅限从已读版本设定的始终只归档范围。
 	Rule *Rule `json:"rule,omitzero"`
-	// Simulation 保存本机演示或单次离线派发的范围摘要和期限，不含原文。
+	// Simulation 沿用原存储字段，保存核对范围与期限。仅 Outbound 允许正式派发。
 	Simulation *simulationScope `json:"simulation,omitzero"`
 	// Retry 仅在用户确认重复调用风险后关联本组失败或结果无法取回的证据。
 	Retry string `json:"retry,omitzero"`
@@ -188,13 +188,13 @@ func KnownSource(source, collection string) bool {
 }
 
 func (c LocalCommand) valid() bool {
-	if c.ChatMode != "" && (c.Source != "chat" || c.Action != Store || c.ChatMode != "local" && c.ChatMode != "isolated") {
+	if c.ChatMode != "" && (c.Source != "chat" || c.Action != Store || c.ChatMode != "local" && c.ChatMode != "isolated" && c.ChatMode != "live") {
 		return false
 	}
 	if !keyPattern.MatchString(c.RequestKey) || c.IMEVersion != 0 && c.Source != "ime" {
 		return false
 	}
-	if c.Retry != "" && (c.Action != Offline || !versionPattern.MatchString(c.Retry)) {
+	if c.Retry != "" && (!c.Action.dispatch() || !versionPattern.MatchString(c.Retry)) {
 		return false
 	}
 	if c.Source == "ime-result" && !versionPattern.MatchString(c.WordInput) || c.Source != "ime-result" && c.WordInput != "" {
@@ -206,7 +206,7 @@ func (c LocalCommand) valid() bool {
 	if c.Intake != "" && c.Action != Store {
 		return false
 	}
-	if c.Action == Simulate || c.Action == Offline || c.Simulation != nil {
+	if c.Action == Simulate || c.Action.dispatch() || c.Simulation != nil {
 		return c.validSimulation()
 	}
 	if c.Action == Export || c.Export != nil {
@@ -241,7 +241,7 @@ func (c LocalCommand) valid() bool {
 	// 一批合格结果一次决定，不能借用词表、临时上传或原件的决定。
 	if c.Source == "ime-result" {
 		return (c.Action == Store || c.Action == Read) && c.Intake == "" && c.Grant == "" &&
-			(c.Collection == "local" || c.Collection == "sample" || c.Collection == "offline") && len(c.Records) == 1 && versionPattern.MatchString(c.Records[0])
+			(c.Collection == "local" || c.Collection == "sample" || c.Collection == "offline" || c.Collection == "live") && len(c.Records) == 1 && versionPattern.MatchString(c.Records[0])
 	}
 	// 单个显式属性的词条用途独立撤销，不能借目录读权或同文本的另一项代替。
 	if c.Source == "ime-note" {
@@ -461,14 +461,14 @@ func (p *Policy) head(d decisions) Head {
 // Decide 将本机决定、修订与去重回执同时持久化。布尔值只在本次新决定落盘时为真。
 // 保存不明时重交原键原参，返回原修订与最新撤销状态。身份缺失或变更须重新查看并决定，不能换身份重交。
 func (p *Policy) Decide(ctx context.Context, c LocalCommand) (Receipt, bool, error) {
-	// 模拟记录只能在持有原件且复核本进程预览的专门入口建立。
-	if c.Action == Simulate || c.Action == Offline || c.Simulation != nil {
+	// 模型决定只能在持有原件且复核本进程预览的专门入口建立。
+	if c.Action == Simulate || c.Action.dispatch() || c.Simulation != nil {
 		return Receipt{}, false, ErrDenied
 	}
 	return p.decide(ctx, c, nil)
 }
 
-// 模拟批准沿用完整的去重和撤销机制。只有新决定才需要仍可使用的预览。
+// 模型批准沿用完整的去重和撤销机制。只有新决定才需要仍可使用的预览。
 func (p *Policy) decide(ctx context.Context, c LocalCommand, simulation *simulationDecision) (Receipt, bool, error) {
 	if c.Assignment != nil {
 		assignment := *c.Assignment
@@ -699,7 +699,7 @@ func (p *Policy) authorize(ctx context.Context, want Access) error {
 		if !slices.Contains(c.Records, want.Record) {
 			continue
 		}
-		// 每个离线会话只认最近的保存决定，撤销后不能跳回更早的许可。
+		// 每个本机会话只认最近的保存决定，撤销后不能跳回更早的许可。
 		if want.Action == Store && want.Source != "chat" && id != want.Grant {
 			continue
 		}

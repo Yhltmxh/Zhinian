@@ -44,7 +44,7 @@ interface Pending {
   /** 此批合格候选，含获准阅读的对照。 */ review: ReturnType<typeof candidates>;
 }
 
-// 本地挑词的引用重新从第一项编号，模拟输入保留全部字段。
+// 本地挑词的引用重新从第一项编号，模型输入保留全部字段。
 function pickedFields(
   q: CandidateQuery,
   items: ReviewScope["selection"]["items"],
@@ -130,13 +130,13 @@ export function useReview(
     const local =
       stale && !review.saved && !review.interrupted && query.mode === "local";
     // 从任务直接接手时没有选材面板代查原件，未保存的回答也要核对来源是否发生变化。
-    const offline = query.mode === "offline";
+    const fromTask = query.mode === "offline" || query.mode === "live";
     const current = batch.current(checked, query.selection.read);
     // 任务或权限清单中断会使本批的核对失效。读权仍在时先对原件做一次即时复查。
-    const resume = offline && !current;
+    const resume = fromTask && !current;
     if (
       !local &&
-      ((!review.read && !offline) || stale || (!offline && !current))
+      ((!review.read && !fromTask) || stale || (!fromTask && !current))
     )
       return;
     const q = { ...reviewInput(query), against: { version: revision, read } };
@@ -221,7 +221,9 @@ export function useReview(
     (!sources.verified ||
       uncertain ||
       stale ||
-      ((shown.review.saved || shown.query.mode === "offline") &&
+      ((shown.review.saved ||
+        shown.query.mode === "offline" ||
+        shown.query.mode === "live") &&
         !shown.current(status, shown.query.selection.read)));
   const changed =
     !!shown &&

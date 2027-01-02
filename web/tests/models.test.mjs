@@ -274,11 +274,12 @@ test("DeepSeek 设置和状态拒收自填地址、密钥及缺失的随机版�
     { credential: "forbidden" },
   ])
     assert.throws(() => access({ mode: "local", keys: { ...keys, ...patch } }));
-  assert.throws(() => access({ ...snapshot, mode: "live" }));
+  assert.equal(access({ ...snapshot, mode: "live" }).mode, "live");
+  assert.throws(() => access({ ...snapshot, mode: "other" }));
   assert.throws(() => access({ ...snapshot, bearer: "no" }));
 });
 
-test("只承认 DeepSeek 独立对象模板，普通预览不能暗含已批准派发", async () => {
+test("只承认 DeepSeek 独立对象模板，预览不能暗含已批准派发", async () => {
   const chosen = {
     ...profile,
     provider: "DeepSeek",
@@ -355,7 +356,48 @@ test("只承认 DeepSeek 独立对象模板，普通预览不能暗含已批准�
   // 同一结果可复用时，其他交叠证据的失败与未决只限制新派发。
   const { wordDispatch } = await import("../src/models/options.ts");
   const choice = { send: true, stage: true, retry: false };
+  const service = (patch = {}) =>
+    preview(
+      { ...v, recipient: { ...v.recipient, mode: "live" }, ...patch },
+      head,
+      items,
+      settings,
+      [],
+      false,
+      {
+        mode: "live",
+        keys: {
+          revision: 1,
+          global: { state: "memory", version: target.keyVersion },
+          dictionary: { state: "missing", version: "" },
+        },
+      },
+    );
   const ready = await check({});
+  const live = await service();
+  const paid = { ...choice, charge: true };
+  assert.equal(wordDispatch(live, choice), null);
+  assert.equal(wordDispatch(ready, paid), null);
+  assert.deepEqual(wordDispatch(live, paid), {
+    dispatch: true,
+    stage: true,
+    charge: true,
+  });
+  for (const change of [{ send: false }, { stage: false }, { charge: false }])
+    assert.equal(wordDispatch(live, { ...paid, ...change }), null);
+  for (const change of [{ pending: true }, { retry: "3".repeat(64) }])
+    assert.equal(wordDispatch(await service(change), paid), null);
+  assert.deepEqual(
+    wordDispatch(await service({ existing: "5".repeat(64) }), paid),
+    { dispatch: false, reuse: "5".repeat(64) },
+  );
+  for (const patch of [
+    { recipient: target },
+    { offline: true },
+    { simulation: true },
+    { recipient: { ...target, mode: "live" } },
+  ])
+    await assert.rejects(service(patch));
   assert.deepEqual(wordDispatch(ready, choice), {
     dispatch: true,
     stage: true,

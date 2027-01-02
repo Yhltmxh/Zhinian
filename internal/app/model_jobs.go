@@ -13,13 +13,15 @@ import (
 	"github.com/Yhltmxh/Zhinian/internal/policy"
 )
 
-// ModelSubmission 是与演示决定分开的单次离线派发提交，不接收请求正文或回答。
+// ModelSubmission 是与演示决定分开的单次派发提交，不接收请求正文或回答。
 type ModelSubmission struct {
+	// Charge 在新建正式请求时单独确认平台计费，复用旧任务不得携带。
+	Charge bool `json:"charge,omitzero"`
 	// ModelApproval 原样引用已核对的预览。
 	ModelApproval
 	// Dispatch 必须明确为真，才可签收后台任务。
 	Dispatch bool `json:"dispatch"`
-	// Stage 仅在隔离派发时另批本机暂存，复用原结果时不得附带。
+	// Stage 仅在协议派发时另批本机暂存，复用原结果时不得附带。
 	Stage bool `json:"stage,omitzero"`
 	// Reuse 非空时只核对并复用指定的完整回执，绝不签收新任务。与 Dispatch 互斥。
 	Reuse string `json:"reuse,omitzero"`
@@ -43,6 +45,8 @@ type ModelJob struct {
 	Created time.Time `json:"created"`
 	// Model 在签收时固定。交付旧演示任务时用 model.DisplayName 遮蔽疑似凭据的名称，核账须读原任务。
 	Model string `json:"model"`
+	// Custom 与签收时的接收方一致。缺省沿用旧任务的演示或预设校验。
+	Custom bool `json:"custom,omitzero"`
 }
 
 // 只转换交付副本。核对旧任务、处理重交和保存修订仍用原始模型名。
@@ -57,6 +61,8 @@ type ModelJobs struct {
 	Head policy.Head `json:"head"`
 	// Simulation 表示本实例开放本机离线试用。
 	Simulation bool `json:"simulation"`
+	// Live 仅表示当前工作台允许逐次批准正式请求，不能充当派发许可。
+	Live bool `json:"live,omitzero"`
 	// Jobs 新任务在前，跨页按任务号接手。
 	Jobs []ModelJob `json:"jobs"`
 	// Gap 表示任务与尝试对不上。保留任务状态，禁止将不完整用量作为合计。
@@ -80,7 +86,7 @@ type modelRecord struct {
 	Recipient model.Recipient `json:"recipient"`
 	// Cancel 单独记录任务内的取消键和用户看到的修订。
 	Cancel *CancelCommand `json:"cancel,omitzero"`
-	// WordRecord 在隔离回答完成业务校验后记录本批结果指纹。没有正文或阅读许可。
+	// WordRecord 在协议回答完成业务校验后记录本批结果指纹。没有正文或阅读许可。
 	WordRecord string `json:"wordRecord,omitzero"`
 	// Result 绑定步骤、证据、模板与模型参数。
 	Result string `json:"result"`
@@ -88,7 +94,7 @@ type modelRecord struct {
 
 func (r modelRecord) valid() bool {
 	j := r.Job
-	if r.Schema != 1 || !digestID.MatchString(j.ID) || !grantName.MatchString(j.Approval) || j.Created.IsZero() || !digestID.MatchString(r.Command) || !digestID.MatchString(r.Result) || r.Recipient.Revision == 0 || j.Model != r.Recipient.Profile.Name {
+	if r.Schema != 1 || !digestID.MatchString(j.ID) || !grantName.MatchString(j.Approval) || j.Created.IsZero() || !digestID.MatchString(r.Command) || !digestID.MatchString(r.Result) || r.Recipient.Revision == 0 || j.Model != r.Recipient.Profile.Name || j.Custom != r.Recipient.Profile.Custom {
 		return false
 	}
 	if !r.Recipient.Valid() || r.Recipient.Mode == "local" {
@@ -105,7 +111,7 @@ func (r modelRecord) valid() bool {
 		if !digestID.MatchString(r.WordRecord) || j.State != "waiting_review" && j.State != "invalid" {
 			return false
 		}
-	} else if r.Recipient.Mode == "isolated" && j.State == "waiting_review" {
+	} else if r.Recipient.Stages() && j.State == "waiting_review" {
 		return false
 	}
 	seen := make(map[string]bool)
@@ -135,7 +141,7 @@ func (r modelRecord) valid() bool {
 			return j.State == "cancelled" && j.Revision == 2
 		}
 		if r.Cancel.ExpectedRevision >= 3 {
-			return r.Recipient.Mode == "isolated" && r.WordRecord != "" && j.Revision >= r.Cancel.ExpectedRevision+1 && (j.State == "waiting_review" || j.State == "invalid")
+			return r.Recipient.Stages() && r.WordRecord != "" && j.Revision >= r.Cancel.ExpectedRevision+1 && (j.State == "waiting_review" || j.State == "invalid")
 		}
 		if r.Cancel.ExpectedRevision != 2 {
 			return false
@@ -209,7 +215,7 @@ func (a *App) modelRecords(ctx context.Context) ([]modelRecord, error) {
 	return list, nil
 }
 
-// ListModelJobs 只显示任务元数据和模拟用量，不触发派发或恢复。
+// ListModelJobs 只显示任务元数据和当前模式的用量，不触发派发或恢复。
 func (a *App) ListModelJobs(ctx context.Context) (ModelJobs, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -232,7 +238,7 @@ func (a *App) listModelJobs(ctx context.Context) (ModelJobs, error) {
 	if err != nil {
 		return ModelJobs{}, err
 	}
-	v := ModelJobs{Head: h, Simulation: true}
+	v := ModelJobs{Head: h, Simulation: a.service == nil, Live: a.service != nil}
 	for _, r := range list {
 		if r.Recipient.Mode == a.mode() {
 			v.Jobs = append(v.Jobs, r.Job.forView())
@@ -245,7 +251,7 @@ func (a *App) listModelJobs(ctx context.Context) (ModelJobs, error) {
 	}
 	if errors.Is(err, errModelGap) {
 		v.Gap = true
-		v.Usage = model.Report{Simulation: true}
+		v.Usage = model.Report{Simulation: v.Simulation}
 		return v, nil
 	}
 	if err != nil {
@@ -255,9 +261,9 @@ func (a *App) listModelJobs(ctx context.Context) (ModelJobs, error) {
 }
 
 // SubmitModel 用当前原件、策略与预览签收一次后台任务。旧键只查账，范围变化时不自动重发。
-// 只允许隔离实例中明确选出的合成标题和标签。原件失联处理与 PreviewModel 相同。
+// 固定演示限合成样本，协议请求只取已逐项选中的标题和标签。原件失联处理与 PreviewModel 相同。
 func (a *App) SubmitModel(ctx context.Context, c ModelSubmission) (ModelJob, error) {
-	if a.mode() == "local" || c.Simulation != a.imeDemo || c.Stage != (c.Dispatch && a.trial != nil) {
+	if a.mode() == "local" || c.Simulation != a.imeDemo || c.Stage != (c.Dispatch && a.protocol()) || c.Charge != (c.Dispatch && a.service != nil) {
 		return ModelJob{}, ErrDenied
 	}
 	id := policy.OfflineJob(c.ExpectedIdentity, c.RequestKey)
@@ -275,7 +281,7 @@ func (a *App) SubmitModel(ctx context.Context, c ModelSubmission) (ModelJob, err
 	cmd := checksum(raw)
 	var job ModelJob
 	err = a.withModelInput(ctx, c.Selection, func(in modelInput) error {
-		if a.trial == nil && !a.sampleFields(in.fields) {
+		if !a.protocol() && !a.sampleFields(in.fields) {
 			return ErrDenied
 		}
 		if a.backup != "" {
@@ -291,7 +297,7 @@ func (a *App) SubmitModel(ctx context.Context, c ModelSubmission) (ModelJob, err
 		if e != nil {
 			return e
 		}
-		if !v.Offline || v.Scope != c.Scope || v.Head != c.head() || v.Retry != c.Retry {
+		if !v.Offline && v.Recipient.Mode != "live" || v.Scope != c.Scope || v.Head != c.head() || v.Retry != c.Retry {
 			return ErrConflict
 		}
 		if _, _, e := a.policy.PreviewWords(ctx, c.head(), plan, &c.Ticket); e != nil {
@@ -330,7 +336,7 @@ func (a *App) SubmitModel(ctx context.Context, c ModelSubmission) (ModelJob, err
 				return a.recordReuse(id, cmd, job)
 			case "waiting_review":
 				// 同键仍可复用时已在上面返回。仅在确认无法取回的原回执后另批新任务。
-				if a.trial == nil || v.Retry == "" {
+				if !a.protocol() || v.Retry == "" {
 					return ErrConflict
 				}
 			case "unknown", "restricted":
@@ -344,7 +350,10 @@ func (a *App) SubmitModel(ctx context.Context, c ModelSubmission) (ModelJob, err
 		decision.Retry = c.Retry
 		var receipt policy.Receipt
 		var fresh bool
-		if a.trial != nil {
+		if a.service != nil {
+			decision.Action = policy.Outbound
+			receipt, fresh, e = a.policy.ApproveLive(ctx, decision, plan, c.Scope, c.Ticket, c.Stage, c.Charge)
+		} else if a.trial != nil {
 			receipt, fresh, e = a.policy.ApproveIsolated(ctx, decision, plan, c.Scope, c.Ticket, c.Stage)
 		} else {
 			receipt, fresh, e = a.policy.ApproveOffline(ctx, decision, plan, c.Scope, c.Ticket)
@@ -356,7 +365,7 @@ func (a *App) SubmitModel(ctx context.Context, c ModelSubmission) (ModelJob, err
 		if !fresh || receipt.Revoked {
 			return ErrConflict
 		}
-		r := modelRecord{Schema: 1, Job: ModelJob{ID: id, Approval: receipt.ID, Created: time.Now().UTC(), Model: v.Recipient.Profile.Name}, Command: cmd, Selection: in.selection, Evidence: plan.Evidence(), Recipient: v.Recipient, Result: result}
+		r := modelRecord{Schema: 1, Job: ModelJob{ID: id, Approval: receipt.ID, Created: time.Now().UTC(), Model: v.Recipient.Profile.Name, Custom: v.Recipient.Profile.Custom}, Command: cmd, Selection: in.selection, Evidence: plan.Evidence(), Recipient: v.Recipient, Result: result}
 		saved, e := a.saveModel(r, "queued")
 		if e != nil {
 			return e

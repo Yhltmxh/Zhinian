@@ -107,3 +107,100 @@ func TestCredentialRemovalInvalidatesBothSlots(t *testing.T) {
 	closeKeyData(t, d)
 	noKeyBytes(t, root, "ZHINIAN-OFFLINE-")
 }
+
+// 用与任何平台账号无关的标记走正式槽。两类槽共用别名也不能替换、接管或移除对方。
+func TestServiceKeyNamespaces(t *testing.T) {
+	root := t.TempDir()
+	d := keyData(t, root)
+	binding := digest([]byte("同名合成账号"))
+	trial := TrialKey()
+	service := ServiceTestKey()
+	for _, slot := range []string{"global", "dictionary"} {
+		offline, err := d.ChangeKey(slot, binding, "", "memory", trial)
+		if err != nil {
+			t.Fatal(err)
+		}
+		api := "api-" + slot
+		for _, bad := range []KeyInput{trial, {}, {text: service.text + "\n"}, {text: "Bearer " + service.text}, {text: service.text + strings.Repeat("x", 121-len(service.text))}} {
+			if _, err := d.ChangeKey(api, binding, "", "memory", bad); err == nil {
+				t.Fatal("不允许合成预览值或不安全的头字段进入正式槽")
+			}
+		}
+		k, err := d.ChangeKey(api, binding, "", "memory", service)
+		if err != nil || k.State != "memory" {
+			t.Fatal("独立槽无法接收合成的正式窗口输入", err)
+		}
+		used := 0
+		if d.WithKey(api, binding, k.Version, func(value string) {
+			if value == service.text {
+				used++
+			}
+		}) != nil || used != 1 {
+			t.Fatal("按正式槽与版本取用失败")
+		}
+		if d.WithKey(slot, binding, k.Version, func(string) { used++ }) == nil || d.WithKey(api, binding, offline.Version, func(string) { used++ }) == nil || used != 1 {
+			t.Fatal("版本跨槽生效")
+		}
+		if _, e := d.ChangeKey(slot, binding, offline.Version, "memory", service); e == nil {
+			t.Fatal("本机接收端允许借用正式输入")
+		}
+		if _, e := d.ChangeKey(slot, binding, offline.Version, "remove", KeyInput{}); e != nil {
+			t.Fatal(e)
+		}
+		if status, e := d.KeyStatus(api, binding); e != nil || status != k {
+			t.Fatal("移除试用值改变了正式槽")
+		}
+	}
+	closeKeyData(t, d)
+	noKeyBytes(t, root, service.text)
+	d = keyData(t, root)
+	defer closeKeyData(t, d)
+	if k, err := d.KeyStatus("api-global", binding); err != nil || k.State != "missing" {
+		t.Fatal("重启后仍在使用临时密钥")
+	}
+}
+
+func TestCustomKeyBoundary(t *testing.T) {
+	d := keyData(t, t.TempDir())
+	defer closeKeyData(t, d)
+	const prefix = "ZHINIAN-OFFLINE-3C."
+	full := prefix + strings.Repeat("x", 1024-len(prefix))
+	for _, raw := range []string{full + "a", full[:120] + " ", full[:120] + "\n", TrialKey().text} {
+		if _, ok := ParseServiceKey(raw); ok {
+			t.Fatal("接受超限、格式错误或其他槽的值")
+		}
+	}
+	key, ok := ParseServiceKey(full)
+	if !ok || key.FitsPreset() {
+		t.Fatal("未按自定义服务的长度解析")
+	}
+	const slot = "api-global"
+	account := digest([]byte("合成自定义服务"))
+	state, err := d.ChangeKey(slot, account, "", "memory", key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	used := false
+	if err := d.WithKey(slot, account, state.Version, func(text string) { used = text == full }); err != nil || !used {
+		t.Fatal("长凭据未完整取用")
+	}
+}
+
+func TestServiceTokenBoundary(t *testing.T) {
+	prefix := "ZHINIAN-OFFLINE-3C."
+	full := prefix + strings.Repeat("v", 120-len(prefix))
+	if !validKey(full, true) || validKey(full+"z", true) || validKey(full, false) {
+		t.Fatal("120 位测试输入应只通过正式测试槽，超限一位应拒绝")
+	}
+	// 用无效的合成样本覆盖普通程序的格式规则，不在测试中建立正式认证值。
+	for _, value := range []string{"ordinary-example.only", strings.Repeat("v", 120)} {
+		if !serviceFormat(value, false) || validKey(value, true) {
+			t.Fatal("正式程序与试验程序的输入边界不分")
+		}
+	}
+	for _, value := range []string{"", "Bearer sample", "ZHINIAN-OFFLINE-TRIAL", full, "test-only\r", strings.Repeat("v", 121)} {
+		if serviceFormat(value, false) {
+			t.Fatal("正式程序允许了试用值或不安全输入")
+		}
+	}
+}

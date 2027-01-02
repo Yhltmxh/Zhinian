@@ -76,7 +76,7 @@ type DictionaryCandidate struct {
 	Item int `json:"item"`
 	// Against 原批保存时可核实的比较版本。零表示未核实。
 	Against uint64 `json:"against"`
-	// Mode 区分手工选取和两种离线样本。
+	// Mode 区分手工选取、两种离线样本与正式建议。
 	Mode string `json:"mode"`
 }
 

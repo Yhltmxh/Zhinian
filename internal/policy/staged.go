@@ -29,7 +29,7 @@ func (r Staged) checkLocked(ctx context.Context, p *Policy) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if p == nil || p != r.owner || r.plan.mode != "isolated" || !versionPattern.MatchString(r.answer) || !versionPattern.MatchString(r.result) || r.available == nil {
+	if p == nil || p != r.owner || !r.plan.stages() || !versionPattern.MatchString(r.answer) || !versionPattern.MatchString(r.result) || r.available == nil {
 		return ErrDenied
 	}
 	d, err := p.load()
@@ -49,7 +49,7 @@ func (r Staged) checkLocked(ctx context.Context, p *Policy) error {
 }
 
 // CheckChatAnswerLocked 在会话保存许可的提交锁内检查本轮关联和原回答摘要。
-// 只有旧演示允许用固定回答补齐第二代消息。普通模式没有回答写入入口。
+// 只有固定演示允许补入样本。仅预览的会话不可写入回答，正式与隔离传输都须复核原暂存。
 func (p *Policy) CheckChatAnswerLocked(ctx context.Context, r Staged, session, store, job, question, answer string) error {
 	if r.owner == nil {
 		d, err := p.load()
@@ -79,10 +79,10 @@ func Origin(field, text, version string) WordOrigin {
 	return WordOrigin{field: field, text: sum([]byte(text)), version: version}
 }
 
-// CheckWordAnswerLocked 在词条正式保存许可的提交锁内核对原任务、查重键、全部字段与暂存。
+// CheckWordAnswerLocked 在词条正式保存许可的提交锁内核对正式或试用来源、原任务、查重键、全部字段与暂存。
 // 原件仍须由调用方持有。改动其中任意一个输入都不能沿用旧的回答。
-func (p *Policy) CheckWordAnswerLocked(ctx context.Context, r Staged, job, result, answer string, origins []WordOrigin) error {
-	if r.plan.step != wordStep || r.plan.dialogue != nil || r.job != job || r.result != result || r.answer != answer || len(r.plan.note.parts) != len(origins) {
+func (p *Policy) CheckWordAnswerLocked(ctx context.Context, r Staged, job, result, answer string, origins []WordOrigin, live bool) error {
+	if live != (r.plan.mode == "live") || r.plan.step != wordStep || r.plan.dialogue != nil || r.job != job || r.result != result || r.answer != answer || len(r.plan.note.parts) != len(origins) {
 		return ErrDenied
 	}
 	for i, part := range r.plan.note.parts {

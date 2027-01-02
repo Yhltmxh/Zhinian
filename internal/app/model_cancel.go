@@ -6,7 +6,7 @@ import (
 	"github.com/Yhltmxh/Zhinian/internal/model"
 )
 
-// ModelCancellation 限定一个离线签收号。任务只有一步，可明确取消整批或第一项。
+// ModelCancellation 限定一个模型任务签收号。任务只有一步，可明确取消整批或第一项。
 type ModelCancellation struct {
 	// Job 对应当前任务清单中的原签收号。
 	Job string `json:"job"`
@@ -15,7 +15,7 @@ type ModelCancellation struct {
 }
 
 // CancelModel 先落稳用户停止决定，再中断当前等待。已接管的请求仍继续核账。
-// 隔离待审建议仍有暂存且从未批准保存时才可拒存。已批准后即使正式结果暂时失联，也拒绝迟到的拒存。
+// 待审建议仍有暂存且从未批准保存时才可拒存。已批准后即使正式结果暂时失联，也拒绝迟到的拒存。
 // 同键重交只返回现状。此操作不撤销来源、其他任务或本地阅读。
 func (a *App) CancelModel(ctx context.Context, c ModelCancellation) (ModelJob, error) {
 	if a.mode() == "local" {
@@ -42,7 +42,7 @@ func (a *App) CancelModel(ctx context.Context, c ModelCancellation) (ModelJob, e
 	if r.Cancel != nil && *r.Cancel == c.CancelCommand {
 		return r.Job.forView(), nil
 	}
-	decline := a.trial != nil && r.Job.State == "waiting_review"
+	decline := a.protocol() && r.Job.State == "waiting_review"
 	if r.Cancel != nil || r.Job.Revision != c.ExpectedRevision || !decline && r.Job.State != "queued" && r.Job.State != "running" {
 		return ModelJob{}, ErrConflict
 	}
@@ -61,7 +61,7 @@ func (a *App) CancelModel(ctx context.Context, c ModelCancellation) (ModelJob, e
 		}
 		// 保存决定已提交时，结果暂时找不到也不能证明它尚未发布。
 		// 保留核对或另批恢复的途径，不能再以旧修订拒存。
-		if _, known := s.ResultStore("offline", r.WordRecord); known {
+		if _, known := s.ResultStore(r.wordAttempt().Mode(), r.WordRecord); known {
 			return ModelJob{}, ErrConflict
 		}
 	}

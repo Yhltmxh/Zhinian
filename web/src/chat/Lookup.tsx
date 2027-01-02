@@ -339,8 +339,12 @@ export function LookupResult({
             <code>{x.original || "缺码"}</code>
           </h3>
           <p>
-            {x.mode === "local" ? "本地挑词" : "离线模拟建议"} #
-            {x.batch.slice(-8)} 第 {x.item} 项 · 出自字段 {x.field}「
+            {x.mode === "live"
+              ? "模型建议"
+              : x.mode === "local"
+                ? "本地挑词"
+                : "离线模拟建议"}{" "}
+            #{x.batch.slice(-8)} 第 {x.item} 项 · 出自字段 {x.field}「
             <bdi>{x.source}</bdi>」
             {x.version ? " · 第 " + x.version + " 版采用" : ""}
           </p>

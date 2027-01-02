@@ -104,7 +104,10 @@ function candidate(v: unknown, version: number) {
     typeof polyphonic !== "string" ||
     !Array.isArray(relations) ||
     (kind !== "word" && kind !== "phrase") ||
-    (mode !== "local" && mode !== "sample" && mode !== "offline") ||
+    (mode !== "local" &&
+      mode !== "sample" &&
+      mode !== "offline" &&
+      mode !== "live") ||
     (state !== "pending" &&
       state !== "held" &&
       state !== "adopted" &&

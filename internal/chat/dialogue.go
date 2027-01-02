@@ -1,5 +1,5 @@
 // Package chat 管理获准的会话输入、完整问答和上下文选择。
-// 只为用户选定的轮次提供依据，任务签收、模型派发与词典操作由 app 协调。
+// 只为本次发送范围内的轮次提供依据，任务签收、模型派发与词典操作由 app 协调。
 package chat
 
 import (
@@ -16,7 +16,7 @@ var ErrInput = errors.New("请核对本轮问题和选中的完整问答")
 // ErrLength 需要用户缩小范围。禁止隐式截断或拆分。
 var ErrLength = errors.New("请缩短问题或减少上文")
 
-// Input 仅由用户指定本轮文字及所在会话中的有序轮次。
+// Input 只含本轮原文与按本次范围选取的同一会话有序轮次。
 type Input struct {
 	// Question 为本次输入的纯文本，保留换行。
 	Question string `json:"question"`

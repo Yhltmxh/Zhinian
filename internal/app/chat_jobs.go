@@ -33,6 +33,8 @@ type ChatQuery struct {
 type ChatPreview struct {
 	// Step 是核准的用途，不得替换。
 	Step string `json:"step"`
+	// Template 是批准清单内的固定指令版本，与账号设置修订分别核对。
+	Template string `json:"template"`
 	// Head 必须沿用于提交本次批准。
 	Head policy.Head `json:"head"`
 	// Scope 固定本次全部输入与接收选项。
@@ -50,8 +52,10 @@ type ChatPreview struct {
 	query   ChatQuery
 }
 
-// ChatSubmission 只批准一次核对过的离线发送。签收后重交只取原任务。
+// ChatSubmission 只批准一次核对过的发送。正式问答一次操作明确三项决定，后台逐项校验。签收后重交只取原任务。
 type ChatSubmission struct {
+	// Charge 只在正式派发时确认接受平台计费。缺失或为假不能借用离线批准。
+	Charge bool `json:"charge,omitzero"`
 	// Decision 约束原键、主体和批准修订。
 	Decision
 	// ChatQuery 重新解析所有引用，不接收请求载荷。
@@ -64,13 +68,13 @@ type ChatSubmission struct {
 	Retry string `json:"retry,omitzero"`
 	// Dispatch 必须由明确的用户操作置为真。
 	Dispatch bool `json:"dispatch"`
-	// Stage 独立同意在原预览期限内为该轮在本机暂存回答，固定演示不使用。
+	// Stage 只允许在原预览期限内为该轮在本机暂存回答，固定演示不使用。
 	Stage bool `json:"stage,omitzero"`
 }
 
 // 只保存任务与冻结引用。原问题和回答由 chat 持有，送达和用量只查 model。
 type chatRecord struct {
-	// Schema 只允许当前离线签收格式。
+	// Schema 只允许当前签收格式。
 	Schema int `json:"schema"`
 	// Job 是签收与进度的唯一记录。
 	Job ModelJob `json:"job"`
@@ -107,7 +111,7 @@ func (r chatRecord) valid() bool {
 	if !r.Recipient.Valid() || r.Recipient.Mode == "local" {
 		return false
 	}
-	if r.Schema != 1 || r.Recipient.Revision == 0 || !digestID.MatchString(r.Evidence) || j.Created.IsZero() || j.Revision == 0 || j.Model == "" || j.Model != r.Recipient.Profile.Name || j.Cancelled != (r.Cancel != nil) || r.Seq == 0 || (r.Step != policy.Ask && r.Step != policy.Understand) || r.Step == policy.Ask && r.Recipient.Override {
+	if r.Schema != 1 || r.Recipient.Revision == 0 || !digestID.MatchString(r.Evidence) || j.Created.IsZero() || j.Revision == 0 || j.Model == "" || j.Model != r.Recipient.Profile.Name || j.Custom != r.Recipient.Profile.Custom || j.Cancelled != (r.Cancel != nil) || r.Seq == 0 || (r.Step != policy.Ask && r.Step != policy.Understand) || r.Step == policy.Ask && r.Recipient.Override {
 		return false
 	}
 	for _, id := range []string{r.Session, j.ID, r.Input, r.Scope, r.Result, r.Command} {
@@ -353,7 +357,7 @@ func (a *App) previewChat(ctx context.Context, q ChatQuery, ticket *policy.Previ
 			return
 		}
 	}
-	v = ChatPreview{Step: plan.Step(), Head: s.Head, Scope: plan.Digest(), Ticket: seal, Recipient: r, Messages: slices.Clone(req.Dialogue.Messages), Pending: prev.Pending, Retry: prev.Retry, query: q}
+	v = ChatPreview{Step: plan.Step(), Template: req.Dialogue.Template, Head: s.Head, Scope: plan.Digest(), Ticket: seal, Recipient: r, Messages: slices.Clone(req.Dialogue.Messages), Pending: prev.Pending, Retry: prev.Retry, query: q}
 	return
 }
 
@@ -364,7 +368,7 @@ func (a *App) SubmitChat(ctx context.Context, c ChatSubmission) (ModelJob, error
 	if err := a.canChat(); err != nil {
 		return ModelJob{}, err
 	}
-	if a.mode() == "local" || (a.trial != nil) != c.Stage {
+	if a.mode() == "local" || a.protocol() != c.Stage || c.Charge != (a.service != nil) {
 		return ModelJob{}, ErrDenied
 	}
 	id := policy.OfflineJob(c.ExpectedIdentity, c.RequestKey)
@@ -399,7 +403,10 @@ func (a *App) SubmitChat(ctx context.Context, c ChatSubmission) (ModelJob, error
 	cause.Retry = c.Retry
 	var grant policy.Receipt
 	var fresh bool
-	if a.trial != nil {
+	if a.service != nil {
+		cause.Action = policy.Outbound
+		grant, fresh, err = a.policy.ApproveLive(ctx, cause, plan, v.Scope, c.Ticket, c.Stage, c.Charge)
+	} else if a.trial != nil {
 		grant, fresh, err = a.policy.ApproveIsolated(ctx, cause, plan, v.Scope, c.Ticket, c.Stage)
 	} else {
 		grant, fresh, err = a.policy.ApproveOffline(ctx, cause, plan, v.Scope, c.Ticket)
@@ -416,7 +423,7 @@ func (a *App) SubmitChat(ctx context.Context, c ChatSubmission) (ModelJob, error
 		return ModelJob{}, chatError(err)
 	}
 	rec := chatRecord{
-		Job:     ModelJob{ID: id, Approval: grant.ID, Model: v.Recipient.Profile.Name, Created: time.Now().UTC()},
+		Job:     ModelJob{ID: id, Approval: grant.ID, Model: v.Recipient.Profile.Name, Custom: v.Recipient.Profile.Custom, Created: time.Now().UTC()},
 		Session: c.Session, Read: req.Dialogue.Read, Store: req.Dialogue.Store, Recipient: v.Recipient, Step: plan.Step(), Seq: c.Revision + 1,
 		Schema: 1, Intake: c.Intake, Evidence: plan.Evidence()[0], Command: cmd, Input: c.Input.Digest(), Scope: v.Scope, Result: result}
 	saved, err := a.saveChatJob(rec, "queued")
@@ -435,7 +442,7 @@ func (a *App) chatPending(ctx context.Context, step, evidence string) (bool, err
 		return false, err
 	}
 	for _, r := range list {
-		if r.Job.State == "paused" && r.Step == step && r.Evidence == evidence {
+		if r.Recipient.Mode == a.mode() && r.Job.State == "paused" && r.Step == step && r.Evidence == evidence {
 			return true, nil
 		}
 	}

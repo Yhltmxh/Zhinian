@@ -7,7 +7,7 @@ import { Approval } from "./Approval.tsx";
 import { useVisibleQuery } from "../useVisibleQuery.ts";
 import type { previewNote } from "../ime/notes.ts";
 import { accessQuery, type Access } from "./credentials.ts";
-import { modelQuery, preview, type Settings } from "./options.ts";
+import { isService, modelQuery, preview, type Settings } from "./options.ts";
 
 /** 只接收刚刚核实过的原件与本机短会话。 */
 interface Props {
@@ -97,6 +97,7 @@ function Request({
     );
   }
   const selected = view?.recipient;
+  const live = selected && "mode" in selected && selected.mode === "live";
   return (
     <>
       <div className="row">
@@ -118,7 +119,11 @@ function Request({
               模型请求预览
             </h3>
             <span className="tag">
-              {view.simulation ? "仅本机模拟" : "离线验证"}
+              {live
+                ? `${selected.profile.provider} · 正式请求`
+                : view.simulation
+                  ? "仅本机模拟"
+                  : "离线验证"}
             </span>
           </div>
           <p>
@@ -168,10 +173,12 @@ function Request({
           <p>
             {view.simulation
               ? "使用临时合成凭据。"
-              : "非流式，只收一个 JSON 对象，关闭思考与工具。"}
+              : selected.profile.custom
+                ? "非流式，只收一个 JSON 对象，不启用工具。"
+                : "非流式，只收一个 JSON 对象，关闭思考与工具。"}
             预览不连接服务，不记录 Token 用量。
           </p>
-          {!view.simulation && !view.offline ? (
+          {!view.simulation && !view.offline && !live ? (
             <button type="button" onClick={() => setView(null)}>
               关闭预览
             </button>
@@ -215,26 +222,31 @@ export function ModelPreview(props: Props) {
   if (!data.profiles)
     return (
       <p>
-        如需预览模型请求，请先<a href="#settings">设置模型 API</a>
-        。可使用离线示例。
+        如需预览模型请求，请先<a href="#settings">设置模型 API</a>。
+        {credentials.data.mode === "live"
+          ? "可用 DeepSeek 预设或自定义服务商。"
+          : credentials.data.mode === "isolated"
+            ? "请配置 DeepSeek 并生成合成凭据。"
+            : "可使用离线示例。"}
       </p>
     );
   const { keys } = credentials.data;
   const k = data.profiles.dictionary ? keys?.dictionary : keys?.global;
   if (
-    data.profiles.global.provider === "DeepSeek" &&
+    isService(data.profiles.global) &&
     k?.state !== "memory" &&
     k?.state !== "protected"
   )
     return (
       <p>
         请在<a href="#settings">模型设置</a>录入
-        {data.profiles.dictionary ? "词典专用" : "全局"}合成凭据后再预览。
+        {data.profiles.dictionary ? "词典专用" : "全局"}
+        {credentials.data.mode === "live" ? "" : "合成"}凭据后再预览。
       </p>
     );
   return (
     <Request
-      key={String(data.revision) + k?.version}
+      key={credentials.data.mode + String(data.revision) + k?.version}
       {...props}
       settings={data}
       access={credentials.data}

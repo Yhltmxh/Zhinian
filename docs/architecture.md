@@ -97,14 +97,14 @@ D 和后续客户端沿用任务协议。任务意图、计划草稿与产物版
 
 ### 近期接入设计
 
-沿用同一 Go 后台和固定流程。[第三阶段](roadmap.md#第三阶段怎样接入-deepseek)计划接入 DeepSeek 官方 API。3A 已验证[合成凭据](#52-本机访问与隐私)与[离线协议](#deepseek-请求与回执)。3B 已在[隔离工作台](deepseek-trial.md#在工作台完成四次请求)把[非固定回答交还原业务](#真实回答怎样交给业务模块)。3C 经授权后才在 Windows 实连。三种用途同版交付，共用 `app → model.Call`。只读收件无需等待真实模型。
+沿用同一 Go 后台和固定流程。[第三阶段](roadmap.md#第三阶段怎样接入-deepseek)保留 DeepSeek 官方预设并支持[自定义服务商](chat-design.md#选择服务商)。3A 已验证[合成凭据](#52-本机访问与隐私)与[离线协议](#deepseek-请求与回执)。3B 已在[隔离工作台](deepseek-trial.md#在工作台完成四次请求)把[非固定回答交还原业务](#真实回答怎样交给业务模块)。[3C 候选构建](deepseek-windows.md)只在本机验证过，Windows 实连待单独授权。三种用途同版交付，共用 `app → model.Call`。只读收件无需等待真实模型。
 
 | 操作 | 沿用的职责与拟议分工 | 失败或权限变化时 |
 |---|---|---|
 | 查看设置、任务与消息 | `app` 提供配置、任务进度与原记录入口，`policy` 判权。消息中心按引用汇总。拟由 `notify` 记录提醒是否已处理，避免重启后重复打扰 | 普通配置不能扩大权限。展示详情与发出提醒前复核，失权后停止展示。通知投递不明时保留待查记录 |
 | [整理与导出输入法词条](ime-design.md) | `app` 管理版本与任务，把获准的条目交给 `ime` 校验、比较和生成两表。`policy` 判权，`local` 保护独立目录。小狼毫和 Rime 管理部署、输入与学习 | 确认本批内容和目标，只发布完整的新版本目录。回退也须确认。不能证明安全时停在预览，外改或提交结果不明时保留双方待核对 |
 | [从笔记整理词条](ime-ai.md) | `library` 核实选定字段，`distill` 管模板、证据校验和合格结果。`app` 调用 `ime` 做本地校验与比较，记录用户逐条决定。1A 做本地挑词和固定回答，1B 经 `model` 解析接收方并在本机核对模拟批准。1C、1D 由 `model` 记录尝试、交接离线替身、核算模拟 Token | 不能证明原件仍是获准版本时停止交接。送达不明不得重发。模型不接触词表文件，用户确认保存后另行决定导出 |
-| [基础对话](ai-agent-design.md#基础对话怎样工作) | `chat` 维护本机问答。`app` 每轮签收一个任务，`model` 负责唯一的出站与用量记录 | 上文、接收方或权限变化时重看预览。重连查原轮次，送达不明不重发 |
+| [基础对话](ai-agent-design.md#基础对话怎样工作) | `chat` 维护本机问答。`app` 每轮签收一个任务，`model` 负责唯一的出站与用量记录 | 上文、接收方或权限变化时停止提交并重查。重连查原轮次，送达不明不重发 |
 | [在对话中查询和更新词典](ai-agent-design.md#在对话中查询和更新词典) | `chat` 区分问答与词典操作。`app` 核实目标，按权查业务记录，复用词表页的校验、审阅、版本和回执。本机查询不调用模型 | 目标不清先澄清。模型只能建议意图，不能发起操作或确认。旧修订、外改或撤权先于提交时，停止并保留已有决定 |
 | 只读收件 | 拟由 `mail` 管理账号范围内的邮件元数据、同步位置和规则。服务商差异留在接入处。`app` 记录同步任务，消息中心按权查询邮件，`local` 保护凭据 | 先保存记录再推进同步位置。每轮收取限制批量与等待时间，避免单个账号占住执行循环。断连不清理本地记录 |
 
@@ -114,12 +114,14 @@ D 和后续客户端沿用任务协议。任务意图、计划草稿与产物版
 
 [2A](roadmap.md#从离线对话到真实服务) 由 `app` 调用 [`chat`](../internal/chat/turn.go)，`chat` 只依赖 `policy` 与 `local`。它管理会话与消息版本，分别为普通问答和词典操作意图理解提供输入、固定指令和回答校验。导入历史仍归 `archive`，提炼与笔记词条建议仍归 `distill`。三种模型用途均由 `app` 调用 `model.Call`。依赖见[生产依赖表](#2-代码结构与依赖方向)。
 
-**第三阶段的普通实例。** 解除对话对 `-ime-demo`、主库和词表导出目录的依赖。未配置模型时仍可按权读历史和本机查改词典。启动时由 Go 后台确定可用模式。演示实例只用固定回答，隔离接收端只由测试装配。普通实例目前只预览，3C 实连还须配置与逐次批准。页面不能用一个地址或参数切换传输。Go 调用者与工作台复用同一套预览、签收、取消和查回操作。
+**第三阶段的普通实例。** 无需 `-ime-demo`、主库和导出目录。普通 Windows 后台配对成功时返回 `home: "chat"`，默认进入[单页对话](chat-design.md)。有权读历史和在本机查改词典无需配置模型。`-preview-only` 或非 Windows 普通构建只预览。`-ime-demo` 只用固定回答，不能与 `-preview-only` 并用。两种显式离线启动遇同目录已有实例都拒绝转交。隔离接收端限测试装配。页面不能更换传输。Go 调用者和工作台共用预览、签收、取消和查回入口。
+
+**对话往返设置。** 在同一配对内，工作台临时保留会话号、各会话的输入、上文轮数与待查回编号。设置页只收到保存后是否返回的标记，草稿不进入导航记录、广播或浏览器存储。返回时重新查询权限、上文及模型状态。不得恢复旧预览或用新凭据自动发送。刷新、配对失效或停服后丢弃草稿。
 
 | 交接点 | 责任与恢复依据 |
 |---|---|
-| 新建与预览 | `app` 分别核对本机接收、保存和阅读许可。`chat` 按本会话获准的完整问答版本取上文并确定角色。意图理解仅取本次明确选定的用户原句。预览到期或放弃即释放。页面不能指定系统指令或拼装历史 |
-| 批准与签收 | `policy` 固定[本次清单](#51-每次执行都要经过的检查)。`chat` 在保存许可内固定输入及有序引用，`app` 按命令键和预期会话修订签收本轮问答或一次意图理解。签收落稳前不得派发，孤立的输入不能当成任务。重交先查原签收 |
+| 新建与预览 | 正式首问才为新会话分别签发保存和阅读许可。`app` 核对本机接收、保存和阅读。单页入口默认取最近 32 轮完整问答，提交有序轮次号。`chat` 在本会话内重读原文并确定角色。意图理解仅取明确选定的原句。页面不能指定系统指令或拼装历史 |
+| 批准与签收 | 普通问答的[一次发送](../web/src/chat/send.ts)按当时的消息、上文、全局配置和凭据版本核对本机预览。`policy` 逐项检查外发、计费和暂存，固定[本次清单](#51-每次执行都要经过的检查)。`chat` 固定输入及有序引用。`app` 按命令键和会话修订签收。签收落稳前不得派发。未收回执先查原任务，孤立输入不能当成任务 |
 | 派发与返回 | `app` 出队时重查输入版本、状态和许可。`model` 核清单、查未决、登记尝试并在接管前复核。完整响应获准暂存后可按原尝试在本机续验。`chat` 再验保存权限，按用途和原操作、尝试号只落一次合格回答或意图建议。已存结果只补缺失回执 |
 | 查询与续谈 | `app` 按权组合会话、原任务和尝试。会话修订防止双页分叉。读权失效时不交付关联正文，撤外发阻止后续发送。停止、关页与迟到回执沿用[任务规则](#42-任务结果与决定各记一份)。故障示例见[每轮恢复](ai-agent-design.md#一轮对话怎样恢复) |
 
@@ -156,7 +158,7 @@ D 和后续客户端沿用任务协议。任务意图、计划草稿与产物版
 | `internal/archive` | 入库、增量、版本证据、原文 Markdown 和按引用定位，负责资料库及其映射 | 不按标题合并会话，不改主库 | `policy`、`local` |
 | `internal/distill` | 样本排序、构造单会话输入或单篇笔记的词条请求内容、解释和验证输出、保存分步结果与摘要 | 无网络和主库写权限，只产出建议 | `archive`、`policy`、`local` |
 | `internal/library` | 主库扫描、身份与保护记录、领域与链接、笔记字段与版本核验、主库候选、审阅决议、差异和正式版本 | 唯一的应用内主库写入口。标签、移动、恢复旧版也走相同检查 | `archive`、`policy`、`local` |
-| `internal/model` | 已有配置、接收方选择、尝试与 Token 用量、三种用途的离线交接。已在包内按 DeepSeek 格式构造请求、按引用使用合成凭据、核对回执并管理获准的响应暂存 | 唯一的模型调用入口。不能授权自己、判断词典业务或执行模型返回的指令 | `policy`、`local` |
+| `internal/model` | 管理模型设置、接收方、尝试与 Token 用量。为三种用途构造请求，按引用使用对应模式的凭据，核对回执并管理获准的响应暂存 | 唯一的模型调用入口。不能授权自己、判断词典业务或执行模型返回的指令 | `policy`、`local` |
 | `internal/policy` | 授权范围、撤销、版本、拒绝原因，统一作出策略判断 | 不读提示词来授予权限，不把任务状态当权限 | `local` |
 | `internal/local` | 受限文件访问、临时文件与替换、锁、系统凭据、短期运行信息。平台差异集中在 `*_windows.go` | 不知道知识层级、笔记能否覆盖或模型能否调用 | 无 |
 
@@ -199,7 +201,7 @@ D 和后续客户端沿用任务协议。任务意图、计划草稿与产物版
 | `private/writes/O/`、`private/replacements/O/`、`private/history/O/` | `local` 按 `archive` 或 `library` 请求写入 | 逐文件提交意图、实际前后版本、恢复回执和旧字节。业务归属仍由相应库维护，授权决定在上层 |
 | `private/sourceattempts/O/` | `local` | 资料库新建在尝试发布前保存的暂存记录摘要。用于发现整份写入记录丢失，不含正文，不代表成功 |
 | `private/staging/`、`private/run/` | `app`、`local` | 尚未接单的上传、请求预览和选样清单到期清理。已接单输入在安全归档前不可丢。锁和登录票据随进程失效 |
-| `private/secrets/` | `local` | 第三阶段经用户选择才保存受当前 Windows 用户保护的凭据。仅本次运行的凭据不落盘。排除备份，迁移需重新配置 |
+| `private/secrets/` | `local` | 全局和词典凭据按槽保护。正式模式只允许当前 Windows 用户保护，离线合成样本可选仅内存。排除备份，迁移需重新配置 |
 | `cache/`、`logs/` | 各模块分目录、`app` 管理日志 | 路径查找表、标签、反链、全文或向量索引、汇总可从相应记录重建。诊断日志可轮换，不承担恢复职责 |
 
 这里区分三种容易混淆的数据。`private/archive` 保存当时获准导入的证据，`sources` 保存可由用户修改的本地阅读版，`vault` 保存已生效的知识。外改不能追溯性地改变原对话。两份原文的空间开销换来不依赖编辑器的历史定位，按消息版本复用相同正文，绝不因选中一个会话而永久保存整份导出。只带走库时仍可阅读，丢失私有记录时无法证明助手所有权、旧授权和用量，重新接入必须保守处理。
@@ -308,23 +310,25 @@ HTTP 路径统一以 `/api` 开头，下表省略此前缀和会话认证信息�
 | `POST /runtime/stop` | 配对后明确提交 `confirm: true`，只停本实例。等待在途提交结束时仍受请求和会话期限约束。返回 `202` 与 `stopping: true` 表示已停接任务。是否退出以启动窗口为准。回执丢失不自动重发 |
 | `GET /settings/reminders`、`POST /settings/reminders` | 只返回显示开关 `enabled` 和修订 `revision`。未设置时默认关闭，修订为 0。切换时明确提交 `requestKey, expectedRevision, enabled`，只接受原修订上的改变。最近一次同键同参可查回，冲突后须重查，未知版本或损坏时保留原件并暂停提醒 |
 | `GET /settings/models`、`POST /settings/models` | 返回 `revision, profiles`，未设置时为 0 和 `null`。保存交 `requestKey, expectedRevision, profiles`。必须给完整 `global` 和显式 `dictionary`，后者为 `null` 时沿用全局，否则整组替换。只接受[指定的七个非敏感字段](../internal/model/settings.go)。同键同参可查回最近一次保存，旧修订不得覆盖 |
-| `GET /settings/credentials`、`POST /settings/credentials` | [状态与更换](../internal/app/credentials.go)只交付模式、设置修订及分槽的状态和随机版本。操作交 `revision, slot, expected, action`，不接收密钥。普通实例录入在 Windows 本机窗口进行，最多两分钟。测试实例只生成临时合成凭据 |
+| `GET /settings/credentials`、`POST /settings/credentials` | [状态与移除](../internal/app/credentials.go)只交付模式、设置修订及分槽状态和随机版本。操作交 `revision, slot, expected, action`，正式模式另交 `live: true`。不接收密钥。隔离试用可生成临时合成值 |
+| `POST /settings/model-key` | [设置页专用密码框](../web/src/models/KeyPanel.tsx)提交槽、修订、版本、动作、模式标记和 `key`。限配对、同源、严格 JSON。正式模式只接受 `protect`。仅预览模式只收合成格式，允许仅内存。响应与凭据状态查询相同，不回传输入或片段 |
 | `GET /messages` | `app.Messages` 按签收号汇总当前任务、备份和词表回执。待办 `todos` 包括已暂停归档、需核对现场的备份和词表导出，其余已结束记录进入普通消息 `updates`。每项只给 `id, kind, event, updated`。分来源标记隔离数和清单不可用，避免把暂时无法核实误报为空 |
-| `GET /permissions` | 设置与归档共用当前策略身份、修订和仍可撤销的接收、保存、阅读、导出许可、本机模拟批准、单次离线派发和独立的 `model-response` 暂存许可。模拟记录只给编号、动作、来源、集合、项数、决定时间和截止秒。单次备份在原任务核对。可选的 `previews` 只列可查回的导出编号，最多两份。作决定须明确提交 `requestKey, expectedIdentity, expectedRevision`，首次修订为 0 |
-| `GET /chat/sessions`、`POST /chat/new`、`/chat/read`、`/chat/turns` | [对话接口](../internal/httpui/chat.go)按当前模式和保存、读取许可列会话。新建交 `mode`（普通 `local`、隔离 `isolated`、旧演示省略），只授予本机保存。打开原会话、读轮次与回答须另获读取许可 |
-| `POST /chat/input`、`/chat/preview`、`/chat/send` | 临时接收后，以单值头 `X-Zhinian-Chat` 和 `X-Zhinian-Upload` 核对会话、接收号，再读请求体。批准本轮时另核 `X-Zhinian-Preview`。角色与上文由后台复原，按原清单和会话修订签收一次。旧演示交 `dispatch: true`，本机 HTTPS 还须 `stage: true`。普通实例禁发 |
-| `GET /chat/jobs`、`POST /chat/cancel` | 按用途列任务、可核对的尝试与模拟用量。本机暂存清理或发布状态仍待核实时另报 `cleanupPending: true`，不含文件或任务标识，不影响可信用量。停止只针对指定任务和修订。没有正文读权时不能从进度读取问答 |
+| `GET /permissions` | 设置与归档共用当前策略身份、修订和仍可撤销的接收、保存、阅读、导出许可、本机模拟批准、单次离线派发、正式外发 `outbound` 和独立的 `model-response` 暂存许可。模拟记录只给编号、动作、来源、集合、项数、决定时间和截止秒。单次备份在原任务核对。可选的 `previews` 只列可查回的导出编号，最多两份。作决定须明确提交 `requestKey, expectedIdentity, expectedRevision`，首次修订为 0 |
+| `GET /chat/sessions`、`POST /chat/new`、`/chat/read`、`/chat/turns` | [对话接口](../internal/httpui/chat.go)按模式和许可列会话。新建交 `mode`（正式 `live`、仅预览 `local`、隔离 `isolated`、旧演示省略）。默认仅授予保存。正式首问可加 `open: true`，只对刚创建的会话另授读权。重交、撤权或部分完成不能补授。通用列表不读取首问 |
+| `GET /chat/history` | 仅连续对话单独查询。可读的正式会话可附 `title`，取首个普通问题合并空白后的前 32 字，单条消息失联时省略。交付前再核清单与读权 |
+| `POST /chat/input`、`/chat/preview`、`/chat/send` | 临时接收后，以单值头 `X-Zhinian-Chat` 和 `X-Zhinian-Upload` 核对会话、接收号，再读请求体。批准本轮时另核 `X-Zhinian-Preview`。预览返回 `template` 和按角色还原的消息，按原清单与会话修订签收。发送交 `dispatch: true`。本机 HTTPS 和正式模式还须 `stage: true`，正式模式再交 `charge: true`。仅预览模式禁发 |
+| `GET /chat/jobs`、`POST /chat/cancel` | 按用途列任务、可核对的尝试与用量。正式模式返回 `live: true, simulation: false`。本机暂存清理或发布状态仍待核实时另报 `cleanupPending: true`，不含文件或任务标识，不影响可信用量。停止只针对指定任务和修订。没有正文读权时不能从进度读取问答 |
 | `POST /chat/local`、`/chat/dictionary`、`/chat/recheck`、`/chat/review` | 先申请本机接收，再核对本句。追问引用绑定会话和对象，交付前按权复查。审核原建议沿用词表的决定和修订，不能替代保存 |
 | `POST /chat/edit-input`、`/chat/change`、`/chat/edits`、`/chat/edit`、`/chat/prepare` | 单独核对修改输入，按命令键和预期修订签收、更正或取消。任一页可列出和打开同一待办。准备保存时重读整表，沿用词表预览和提交规则 |
 | `POST /ime/notes`、`POST /ime/fields` | 用户按挂载号和目录读权主动列出主库的笔记选择号与相对位置。选一篇后以 `note, read` 取显式标题、各个标签或跳过原因。复查只读所选原件，固定失败可登记失联，与 A-06 扫描和手动备份互斥 |
 | `POST /ime/allow-field`、`POST /ime/materials` | 每个字段的词条用途单独决定。按笔记、目录读权和有序的字段号与许可号对预览。仅返回选中的字段，移交前再验。用途和对应撤销不进手动备份 |
-| `POST /ime/model-preview` | 与 `/ime/materials` 共用 `note, read, fields`。返回 `simulation`（旧演示格式为真，DeepSeek 格式为假）、原策略 `head`、范围 `scope`、核对凭据 `ticket`、接收方 `recipient`、模板 `template` 和选材 `fields`。`approved` 只标识同范围尚有效的模拟批准，`recorded` 也可标识已结束的历史决定。未命中时为空串。只有固定演示的合成选材和测试程序中的本机接收端允许 `offline: true`。`existing` 指向原任务，`pending` 暂停新派发，`retry` 绑定须另批的失败或原结果无法取回的证据 |
+| `POST /ime/model-preview` | 与 `/ime/materials` 共用 `note, read, fields`。返回 `simulation`（旧演示格式为真，预设和自定义协议为假）、原策略 `head`、范围 `scope`、核对凭据 `ticket`、接收方 `recipient`、模板 `template` 和选材 `fields`。`approved` 只标识同范围尚有效的模拟批准，`recorded` 也可标识已结束的历史决定。未命中时为空串。只有固定演示的合成选材和测试程序中的本机接收端允许 `offline: true`。正式模式以 `recipient.mode` 标明 `live`，不可沿用离线决定。`existing` 指向原任务，`pending` 暂停新派发，`retry` 绑定须另批的失败或原结果无法取回的证据 |
 | `POST /ime/model-approve` | 原策略身份与修订、命令键、原选材引用 `selection` 和 `scope, ticket, simulation: true`。拒绝另交正文或选项。成功返回本机决定回执，不签收任务。撤销用 `/permissions/revoke` |
-| `POST /ime/model-jobs` | 按原预览交决定、选材、`scope, ticket, simulation`。单次新派发交 `dispatch: true`，本机 HTTPS 另交 `stage: true`。预览有 `retry` 时原样交回。已有明确失败或送达后无法取回原结果时，新派发还须确认重复调用风险。只复用则交 `dispatch: false, reuse`，不再批准暂存，指定原任务，失效不转新派发。成功回 202 和原有或新签收的任务，不回候选 |
-| `GET /ime/model-jobs` | 返回 `head, simulation, jobs, gap, usage`。固定演示和本机 HTTPS 各按本模式列签收号、进度修订、派发许可、模型及取消状态，另列模拟尝试和用量。此处 `simulation` 表示模拟用量。缺口时隐藏用量。交付前重查进度和用量，有变化时回 409，只重读清单 |
-| `POST /ime/model-cancel` | 按 `job, requestKey, expectedRevision` 和 `all: true` 或 `item: 1` 停止本批。按原任务修订记取消意图，同键同参只查现状。本机 HTTPS 的待审建议仍有暂存且从未批准保存时，可以拒存并清除暂存。已有保存决定后，即使正式结果暂时失联，也拒绝迟到的拒存 |
-| `POST /ime/model-candidates` | 按 `job, against` 接手原任务。重查来源与许可。固定演示核回答摘要，本机 HTTPS 只读原尝试或正式结果。等待保存时 `stagedUntil` 标明暂存截止秒，不暴露候选和数量。正式保存并另获读权后沿用下项审阅流程 |
-| `POST /ime/candidates` | 提交 `selection, mode, against`。本地 `local` 只交本次挑词的一个字段和单个 `pick`，按从 1 起、含两端的 Unicode 码点范围选择。标签须完整。可给 `codes` 按原序重新核对全批改码。隔离启动 `-ime-demo` 且选材预览返回 `simulation` 时才可请求 `sample`。离线任务复核用 `mode: offline` 和原 `task`，另验原选材。不接收原回答。对照版无读权时标明无法核对。返回批次号、审阅修订和逐项状态，已存未准读或保存中断时不交付条目 |
+| `POST /ime/model-jobs` | 按原预览交决定、选材、`scope, ticket, simulation`。单次新派发交 `dispatch: true`，本机 HTTPS 和正式模式另交 `stage: true`。正式请求须 `simulation: false, charge: true`。预览有 `retry` 时原样交回。已有明确失败或送达后无法取回原结果时，新派发还须确认重复调用风险。只复用则交 `dispatch: false, reuse`，不附暂存或计费决定，指定原任务，失效不转新派发。成功回 202 和原有或新签收的任务，不回候选 |
+| `GET /ime/model-jobs` | 返回 `head, simulation, jobs, gap, usage`。按运行模式列签收号、进度修订、许可、模型、取消状态、尝试和用量。固定演示和本机 HTTPS 的 `simulation` 为真，正式模式另标 `live: true`。缺口时隐藏用量。交付前重查进度和用量，有变化时回 409，只重读清单 |
+| `POST /ime/model-cancel` | 按 `job, requestKey, expectedRevision` 和 `all: true` 或 `item: 1` 停止本批。按原任务修订记取消意图，同键同参只查现状。本机 HTTPS 或正式模式的待审建议仍有暂存且从未批准保存时，可以拒存并清除暂存。已有保存决定后，即使正式结果暂时失联，也拒绝迟到的拒存 |
+| `POST /ime/model-candidates` | 按 `job, against` 接手原任务。重查来源与许可。固定演示核回答摘要，本机 HTTPS 或正式模式只读原尝试或正式结果。等待保存时 `stagedUntil` 标明暂存截止秒，不暴露候选和数量。正式保存并另获读权后沿用下项审阅流程 |
+| `POST /ime/candidates` | 提交 `selection, mode, against`。本地 `local` 只交本次挑词的一个字段和单个 `pick`，按从 1 起、含两端的 Unicode 码点范围选择。标签须完整。可给 `codes` 按原序重新核对全批改码。隔离启动 `-ime-demo` 且选材预览返回 `simulation` 时才可请求 `sample`。任务复核交原 `task`，`mode` 为 `offline` 或 `live`，另验模式和原选材。不接收原回答。对照版无读权时标明无法核对。返回批次号、审阅修订和逐项状态，已存未准读或保存中断时不交付条目 |
 | `POST /ime/save-result`、`POST /ime/read-result` | 分别提交决定、原选材与挑词方式、步骤号 `id`。保存许可也限定本批记录审阅的用途。中断后须明确恢复，重试不覆写已有结果 |
 | `POST /ime/review` | 原输入与 `id, store, read, revision, item, choice, requestKey`。按从 1 起的候选序号暂缓、拒绝或恢复（`hold, reject, resume`）。重交查原修订，同键换参或按旧修订改判拒绝。采用只经词表保存 |
 | `POST /ime/check-sources` | 核对展示中的 `versions`（至多 3 版）和草稿 `tickets`（至多 1000 项），或两者留空数组、仅以接收号 `preview` 复核保存预览。成功只回当前策略身份和修订 `identity, revision`，不续期 |
@@ -504,26 +508,28 @@ P1-01 至 P1-03 在 Windows 本地 NTFS 上用只共享读取的文件句柄和�
 
 - 仅监听 `127.0.0.1` 的动态端口，精确核对 Host。启动器提供短时一次性本机登录凭据，首选本机窗口显示配对码，限次且过期作废。同源页面交换为仅保存在页面内存的短会话，所有私有 API 要求专用认证头。刷新失去会话可从已有实例重新配对并查询任务。更改状态要求精确同源 Origin、专用请求头与正确内容类型，拒绝跨域和未认证读取。禁止远程脚本、嵌框和跨源资源，私有响应禁缓存。参照 [OWASP 跨站请求防护](https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html)。
 - A 按文本展示原文和差异，不执行 HTML，不自动加载远程图片或打开链接。上传只检查支持的条目，限制文件数、解压后实际字节、嵌套深度和处理时间。拒绝绝对路径、路径穿越、设备名、数据流、重解析点和大小写冲突，禁止把压缩包批量解到库。普通路径优先用 [Go 受限根目录 API](https://go.dev/blog/osroot)，原生替换另校验目录和文件身份。参照 [OWASP 文件上传防护](https://cheatsheetseries.owasp.org/cheatsheets/File_Upload_Cheat_Sheet.html)。
-- 外部模型只连用户明确核对的 HTTPS 服务身份，禁自动重定向、隐式代理和未声明的转发。切换地址、账号或提供商须重验。密钥录入后不回显，配置只存引用。Windows 用当前用户范围的 [DPAPI](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata) 和私有目录访问控制。凭据保护不可用就仅进程内使用或暂停，不落明文。
+- 外部模型只连用户明确核对的 HTTPS 服务身份，禁自动重定向、隐式代理和未声明的转发。切换地址、账号或提供商须重验。密钥录入后不回显，配置只存引用。Windows 用当前用户范围的 [DPAPI](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata) 和私有目录访问控制。正式凭据保护不可用即暂停。
 - [诊断日志](https://cheatsheetseries.owasp.org/cheatsheets/Logging_Cheat_Sheet.html)仅保留本地随机 ID、步骤、计数、耗时与脱敏错误码。排除密钥、授权头、提示词、正文、完整路径、服务商原始错误及可识别标题。用量和审阅依据写专属私有记录。普通 Markdown、私有业务文件及本地备份默认可读，依赖账户隔离和用户选择的磁盘保护。无法防御同账户恶意程序或用户主动共享文件。
 
-**3A 的密钥边界。** [设置页](ai-agent-design.md#首次配置-deepseek)只发起配置、替换或移除，展示账号别名和保存状态。`app` 协调本机操作，`local` 负责 Windows 本机录入和保护。录入不回显，密钥不经网页、命令行参数或聊天消息。`model` 用不含密钥的引用绑定服务、账号与凭据版本，只在已核准的单次传输中使用对应密钥。账号别名供人辨认，不能证明平台身份。保护失败不得降级为明文，改用内存须经用户选择。
+**模型密钥边界。** 只有[设置页](ai-agent-design.md#首次配置-deepseek)提供 React 非受控密码框。对话按状态和版本决定能否发送，缺配置时引导前往设置。代价是浏览器录入时短暂接触明文。页面只在用户提交时读取一次，切出、取消、提交或卸载清空输入。禁止回填、广播、浏览器持久化、日志或错误回显。配对后的本机专用入口只收同源请求。`app` 核对设置修订和凭据版本，`local` 负责当前用户保护，正式模式禁止降级到临时凭据。`model` 按不含密钥的引用绑定服务、账号与版本，只有已核准的单次传输可以使用。账号别名用于辨认和区分凭据绑定，不发送给平台。预设沿用原有绑定。自定义使用独立的版本前缀，绑定厂商、完整端点、协议和账号别名。更换其中一项不复用另一接收方的凭据。只改模型或容量仍须重新核对本次请求。
 
-**更换与停止。** 凭据版本独立于别名，即使换回同名账号也不能复活旧预览。设置、凭据的变更与接管共用提交锁。派发前须能核实当前引用和批准时一致，缺失、过期、已移除或替换中断时停止。旧记录只供按权查回，不恢复发送许可。仅内存使用时重启即失效。移除本机凭据不代表平台已撤销密钥。
+**更换与停止。** 凭据版本独立于别名，即使换回同名账号也不能复活旧预览。设置、凭据的变更与接管共用提交锁。派发前须能核实当前引用和批准时一致，缺失、过期、已移除或替换中断时停止。旧记录只供按权查回，不恢复发送许可。离线合成值选仅内存时重启即失效。移除本机凭据不代表平台已撤销密钥。
 
 ### 5.3 模型调用与 Token 用量
 
-**3A 的运行模式。** [普通实例](deepseek-trial.md)支持本机查改词典和三种请求预览。模型设置分全局、词典两组，选择 DeepSeek 后只认固定服务、模型与技术上限。两组[凭据](../internal/local/credential.go)在 `private/secrets` 分槽并独立轮换，配置和请求只引用随机版本。录入期间释放应用锁，提交前复核原设置修订和槽版本。每个会话随第一次保存决定固定模式。旧演示标记为空，普通模式为 `local`，测试模式为 `isolated`。先逐笔核对任务、接收方和尝试，再按模式展示用量。切换模式仍检查未决证据。
+**运行模式。** `live` 是 Windows 正式模式，`local` 只预览，`isolated` 由测试程序连接回环接收端，旧演示省略模式。会话随首次保存决定固定模式。正式模式与[合成试用](deepseek-trial.md)的全局、词典专用[凭据](../internal/local/credential.go)在 `private/secrets` 分槽并独立轮换。选定 DeepSeek 预设时只认固定服务、模型和技术上限。用户明确选择的[自定义选项](../internal/model/settings.go)增加 `custom: true`，且须通过完整的域名、路径、模型名和技术上限检查。省略标记保持旧编码，不把旧端点升级为外发地址。全局与词典可各选一种服务，隔离试验仅允许预设。输入期间不持应用锁，提交前复核设置修订和槽版本。工作台失联时隐藏未经核实的模式、预览与用量。
 
-[隔离传输](../internal/model/trial.go)仅在测试程序中绑定专用 IPv4 回环 HTTPS 服务和证书。不接受配置中的地址作为连接目标。建连和 TLS 握手各限 5 秒，总等待上限 12 分钟，响应含排队空行最多 512 KiB，单个回答最多 64 KiB。平台标识只留摘要，测试接收端约定的数字请求号可按原尝试查回。
+**正式传输与本机验证。** [`model.Official`](../internal/model/official.go) 只在 Windows 普通程序使用系统信任根，按提交锁内复核的 URL 核实主机和端口。每次新建一条 HTTP/1 连接，禁代理、跳转、重放和复用。测试程序只能连接指定的 IPv4 回环地址。除[隔离试用](../internal/model/trial.go)外，可用[本机 TLS 替身](../internal/model/official_trial.go)验证正式模式，仅替换拨号目标和信任根，保留原请求地址与主机名校验。设置不能指定测试接收端。
+
+建连和 TLS 握手各限 5 秒，总等待上限 12 分钟。响应含排队空行最多 512 KiB，单个回答最多 64 KiB。正式回执仅提供可核实的 `requestDigest`、`responseDigest` 摘要。隔离接收端约定的数字请求号可按原尝试查回。
 
 **旧版离线示例。** 1B 支持单个全局默认和一组完整的词典专用设置，只接受非流式 `chat-completions` 选项和不含认证信息、查询或片段的 HTTPS 端点。`local` 为本次接收方生成临时合成凭据，Windows 使用当前用户保护，失败即暂停。Linux 开发时仅留内存。两端都不接收真实凭据、不建立模型连接。预览和演示批准不登记尝试。
 
-**固定演示的笔记词条任务。** [签收任务](../internal/app/model_jobs.go)放在 `private/model-jobs`，新命令复用旧任务时在 `private/model-reuse` 记录命令摘要与原签收号。每个签收号只准一个词条步骤。[`model.Call`](../internal/model/call.go) 绑定该任务、步骤、批准、输入证据、接收方和确定的模型，在 `private/attempts` 登记唯一尝试。普通实例不开放派发。固定演示只向进程内的 `model.Fixed` 同步交接，释放原件和短锁后再等回答。排队后改默认选项不会改发给另一方。
+**固定演示的笔记词条任务。** [签收任务](../internal/app/model_jobs.go)放在 `private/model-jobs`，新命令复用旧任务时在 `private/model-reuse` 记录命令摘要与原签收号。每个签收号只准一个词条步骤。[`model.Call`](../internal/model/call.go) 绑定该任务、步骤、批准、输入证据、接收方和确定的模型，在 `private/attempts` 登记唯一尝试。固定演示只在 `-ime-demo` 下开放。固定演示只向进程内的 `model.Fixed` 同步交接，释放原件和短锁后再等回答。排队后改默认选项不会改发给另一方。
 
 [恢复](../internal/model/recover.go)只按原尝试和下表的送达证据处理。仅固定演示的回答可以从程序内的固定样本重现，尝试只存回答摘要和核实过的用量。重开时校验摘要，复查来源和用途，再交给原审阅流程。回答内容变化不会自动重发。经用户批准保存的候选仍归 `distill`。任务和尝试[对不上](../internal/app/model_history.go)时暂停汇总，阻止有重叠的派发。服务限流按同一端点主机暂停，换账号别名或模型不能绕过。明确失败后另批须核对原失败记录。
 
-[用量报告](../internal/model/usage.go)按任务、模型和本机合计分别标记已知数、缺失、冲突和溢出，其中 `known` 用十进制字符串表示已知 Token 数，全未知或溢出时为空串。次数仍为 JSON 数字。终态任务后来收到可归属的用量时只补原尝试。工作台只显示模拟读数。真实服务、多步骤和备用仍是设计。
+[用量报告](../internal/model/usage.go)按任务、模型和本机合计分别标记已知数、缺失、冲突和溢出，其中 `known` 用十进制字符串表示已知 Token 数，全未知或溢出时为空串。次数仍为 JSON 数字。终态任务后来收到可归属的用量时只补原尝试。正式与模拟读数分开，缺失不代表免费。多步骤和备用仍是设计。
 
 **第二阶段的共用入口。** [`model.Call`](../internal/model/call.go) 按用途分别核实输入、模板、结果归属和结束条件。问答和意图理解使用本机会话依据，禁止伪造笔记来复用批准。
 
@@ -563,21 +569,21 @@ P1-01 至 P1-03 在 Windows 本地 NTFS 上用只共享读取的文件句柄和�
 
 #### DeepSeek 请求与回执
 
-第三阶段只适配[官方 Chat Completions 接口](https://api-docs.deepseek.com/zh-cn/api/create-chat-completion/)。差异留在 `model` 内。先按[平台约定与取舍](engineering/references.md#deepseek-开放平台)造合成回执，3C 才核实实际格式。
+DeepSeek 预设适配[官方 Chat Completions 接口](https://api-docs.deepseek.com/zh-cn/api/create-chat-completion/)。自定义服务共用非流式文本格式和 Bearer 认证。协议差异留在 `model` 内。先按[平台约定与取舍](engineering/references.md#deepseek-开放平台)造合成回执，3C 才核实实际格式。
 
 | 交接点 | 首次接入的约定 |
 |---|---|
-| 选择接收方 | 真实传输只允许 `POST https://api.deepseek.com/chat/completions`。按[模型设置](ai-agent-design.md#首次配置-deepseek)选择一组完整配置，核对 HTTPS 服务身份。设置中的自填别名、演示地址或兼容协议名不能证明接收方。禁止隐式代理、重定向、自动重放和备用切换 |
-| 批准与接管 | `policy` 固定模式、用途、证据、模板与请求格式版本、设置修订、凭据引用和版本、模型及选项。`model` 复核最终请求字节与批准清单。只向核准的接收方附加本次认证头。认证信息不进正文、审批、请求摘要或任务。重启后无权凭旧批准启动新传输 |
-| 请求正文 | 固定 `model`、有序 `messages`、`max_tokens`、`stream: false` 和 `thinking: {"type":"disabled"}`。问答收纯文本。意图理解与笔记建议指定 `response_format: {"type":"json_object"}`，各自模板含 JSON 指令和独立的合成示例。示例纳入预览和模板版本。拒绝额外字段、工具和未获准的上文。按本机字节限制与模型容量预检，超限请用户缩减 |
+| 选择接收方 | DeepSeek 预设只允许 `POST https://api.deepseek.com/chat/completions`。自定义只向保存的完整 HTTPS 地址 POST，不改写路径。按[模型设置](ai-agent-design.md#首次配置-deepseek)选择一组完整配置，核对 HTTPS 服务身份。设置中的自填别名、演示地址或兼容协议名不能证明接收方。禁止隐式代理、重定向、自动重放和备用切换 |
+| 批准与接管 | 正式模式由 `policy` 在外发、计费和暂存均获确认后签收，外发与暂存可单独撤销。批准固定模式、用途、证据、模板与请求格式版本、设置修订、凭据引用和版本、模型及选项。`model` 复核最终请求字节与批准清单。只向核准的接收方附加本次认证头。认证信息不进正文、审批、请求摘要或任务。重启后无权凭旧批准启动新传输 |
+| 请求正文 | 固定 `model`、有序 `messages`、`max_tokens` 和 `stream: false`。仅 DeepSeek 预设增加 `thinking: {"type":"disabled"}`。问答收纯文本。意图理解与笔记建议指定 `response_format: {"type":"json_object"}`，各自模板含 JSON 指令和独立的合成示例。示例纳入预览和模板版本。拒绝额外字段、工具和未获准的上文。按本机字节限制与模型容量预检，超限请用户缩减 |
 | 接收与等待 | 单独限制建连时间、请求总时长和响应字节数。按平台排队行为验证等待期限，不沿用[离线问答](../internal/app/chat_worker.go)的 30 秒作为服务上限。空行计入读取上限，不能结束请求或延长总期限。工作台可请求停止并查原任务。接管后断连、超时、响应未读完或服务异常，不能确定送达时按 `unknown` 处理 |
-| 完整回答 | 核对响应类型、服务、获准模型、`chat.completion` 和唯一的 `assistant` 回答。识别 `system_fingerprint`、可空的 `logprobs` 等已知元数据。只取 `content`，不保留、显示或回传 `reasoning_content`。不向业务透传未知字段。出现工具、拒答、多个答案、非文本、空白或截断时不交付，只有 `finish_reason=stop` 的完整非空文本可续验 |
+| 完整回答 | 核对响应类型、服务、获准模型、`chat.completion` 和唯一的 `assistant` 回答。识别 `system_fingerprint`、可空的 `logprobs` 等已知元数据。自定义响应还允许 `service_tier` 字符串或空值、空的 `tool_calls` 和 `annotations` 以及 `function_call: null`。实质性工具内容仍拒绝。只取 `content`，不保留、显示或回传 `reasoning_content`。不向业务透传未知字段。出现工具、拒答、多个答案、非文本、空白或截断时不交付，只有 `finish_reason=stop` 的完整非空文本可续验 |
 | 明确失败 | 服务明确拒绝时，401 提示核对密钥，402 提示到平台处理余额，429 暂停并保留进度。`length`、`content_filter`、`insufficient_system_resource`、`aborted` 均不能当成成功。界面仅用本机原因和下一步。确认送达后如需再发须另批 |
-| 尝试与用量 | 分开核实响应 `id` 和平台提供的请求标识，限长并校验格式，只关联原尝试。取 `usage` 中的 `prompt_tokens`、`completion_tokens` 和 `total_tokens` 作为输入、输出和总数。缓存、推理和安全审核明细不再相加。业务校验失败仍保留可信读数，不为补齐用量重发 |
+| 尝试与用量 | 分开核实响应 `id` 和平台提供的请求标识，限长并校验格式，只关联原尝试。取 `usage` 中的 `prompt_tokens`、`completion_tokens` 和 `total_tokens` 作为输入、输出和总数。缓存、推理和安全审核明细不再相加。业务校验失败仍保留可信读数，不为补齐用量重发。任务和尝试按签收时的 `custom` 标记核实来源。同一模型标识合并统计，含自定义服务时分组也带标记。每次的接收方仍按原回执和任务单独核对 |
 
 #### 真实回答怎样交给业务模块
 
-**3B 已从应用入口验证。** 固定回答可按摘要核对内置样本，隔离工作台的回答只能取自原尝试或已保存的业务结果。下列顺序已在本机 HTTPS 验证，3C 仍须用真实回执复核。三种用途按运行模式隔离批准、结果复用、未决检查和用量。缺少模式的旧记录仍按原离线用途处理。真实请求不能靠换账号、换模式再切回或重建会话绕过未决检查。
+**本机验证范围。** 固定回答可按摘要核对内置样本，隔离与正式模式的回答只能取自原尝试或已保存的业务结果。下列顺序已在本机 HTTPS 验证，3C 仍须用真实回执复核。三种用途按运行模式隔离批准、结果复用、未决检查和用量。缺少模式的旧记录仍按原离线用途处理。真实请求不能靠换账号、换模式再切回或重建会话绕过未决检查。
 
 1. **发送前明确暂存。** 预览说明本机将为哪项任务暂存哪些内容、有效期和清理条件。`policy` 分别核对外发与本次恢复所需的暂存许可，缺一项即不发。[同一次签收](../internal/policy/offline.go)记录两项决定，分配可独立撤销的许可号。暂存到原预览截止，最迟 15 分钟。重启不延长期限，也不恢复派发权。问答和意图还须核对本机会话读写许可。笔记的字段用途和临时响应许可不能代替正式保存、读取建议的许可。
 2. **先记回执。** `model` 核对原尝试、结束原因和用量。完整回答在提交时再验暂存许可、相关读权和用途，仅按尝试号保存恢复所需的文本、指纹与状态。若不能再存正文，只记录可核实的送达状态、原因和用量，不得从固定样本补造。仅撤外发、设置改版或所用凭据失效时尽力中止传输。已经完整收到的回答仍按本机许可结算，任务取消或暂存失权则不得再存正文。
@@ -774,7 +780,7 @@ A-17 恢复须匹配同一操作和决定。已签回执只返回当时的基线
 | 一个直接 Go 扩展 `golang.org/x/sys` | [Windows 系统调用封装](https://pkg.go.dev/golang.org/x/sys/windows)用于实例句柄、DPAPI 和文件操作。[unix 包](https://pkg.go.dev/golang.org/x/sys/unix)用于 Linux 回归的文件身份与排他新建。缺少直接绑定时仅在 `local` 通过系统 DLL 窄封装。比手写全部调用少维护平台细节 | [锁定](../go.mod) v0.51.0，BSD-3-Clause，无传递模块或额外运行库。升级复查权限、句柄和 NTFS 竞争，发布带许可 |
 | `react`、`react-dom` 与 TypeScript | 技术栈已定。原生控件与本地状态覆盖 A，暂不增加组件库、路由和全局状态依赖 | 只发布编译后的脚本和样式，不从 CDN 拉取 |
 | 构建机使用 `typescript`、相应 React 类型声明和 `esbuild` | 类型检查、打包 TSX 和静态资源。相对完整开发服务器工具链，配置少，代价是自行提供简短构建命令和开发刷新方式 | Node 与打包器只在开发构建时需要，锁定依赖并查发布清单。单文件实测不合格时可用解压即用目录 |
-| 首个外部模型服务采用 [DeepSeek Chat Completions](#deepseek-请求与回执) | Go 标准库处理单次非流式 HTTPS 请求。先用隔离接收端，禁工具，不推定有幂等或请求查询接口。代价是自行维护协议映射与异常样本 | 平台变更时复核[公开约定](engineering/references.md#deepseek-开放平台)及回执。归档、本机查改、浏览和备份都可离线 |
+| 首个预设采用 [DeepSeek Chat Completions](#deepseek-请求与回执)，可自定义同协议服务 | Go 标准库处理单次非流式 HTTPS 请求。先用隔离接收端，禁工具，不推定有幂等或请求查询接口。代价是自行维护协议映射与异常样本。其他服务的别名、扩展回执或不同认证协议可能不兼容，接入前须独立核对 | 平台变更时复核[公开约定](engineering/references.md#deepseek-开放平台)及回执。归档、本机查改、浏览和备份都可离线 |
 
 **构建与检查。** A-01 按[检查指南](engineering/checks.md#代码出现后如何接入)接入两端检查。锁定工具链和依赖，先校验类型、打包 Web，再构建嵌入资源的 Go 程序。开发与 CI 使用同一检查入口，工具不随发布包交付。
 

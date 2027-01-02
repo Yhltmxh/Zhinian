@@ -1,6 +1,7 @@
 package httpui
 
 import (
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"net/http/httptest"
 	"strings"
@@ -23,16 +24,20 @@ func testDecision(t *testing.T, a *app.App, key string) app.Decision {
 
 // 从 Go 核对并预览。交给哪个入口签收都只能使用本次命令，不能拿显示文字另组模型报文。
 func previewFromGo(t *testing.T, a *app.App) app.ChatSubmission {
+	return previewWithMode(t, a, "isolated")
+}
+
+func previewWithMode(t *testing.T, a *app.App, mode string) app.ChatSubmission {
 	t.Helper()
 	ctx := t.Context()
 	p := model.Profile{Provider: "DeepSeek", Name: "deepseek-flash", Endpoint: "https://api.deepseek.com/chat/completions", Account: "trial", Protocol: "chat-completions", ContextTokens: 65536, OutputTokens: 2048}
 	if _, err := a.SetModelSettings(ctx, app.ModelChange{RequestKey: strings.Repeat("9", 32), Profiles: model.Profiles{Global: p}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.ChangeModelKey(ctx, app.KeyChange{Revision: 1, Slot: "global", Action: "memory"}); err != nil {
+	if _, err := a.ChangeModelKey(ctx, app.KeyChange{Live: mode == "live", Revision: 1, Slot: "global", Action: "memory"}); err != nil {
 		t.Fatal(err)
 	}
-	id, err := a.StartChat(ctx, app.ChatStart{Mode: "isolated", Decision: testDecision(t, a, "1")})
+	id, err := a.StartChat(ctx, app.ChatStart{Mode: mode, Decision: testDecision(t, a, "1")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,7 +54,7 @@ func previewFromGo(t *testing.T, a *app.App) app.ChatSubmission {
 	if err != nil || a.ConfirmDelivery(ctx, v) != nil || len(v.Messages) != 2 || v.Messages[1].Content != goQuestion {
 		t.Fatal("无法核对本机问答预览", err)
 	}
-	return app.ChatSubmission{ChatQuery: q, Decision: testDecision(t, a, "4"), Scope: v.Scope, Ticket: v.Ticket, Stage: true, Dispatch: true}
+	return app.ChatSubmission{ChatQuery: q, Decision: testDecision(t, a, "4"), Scope: v.Scope, Ticket: v.Ticket, Stage: true, Dispatch: true, Charge: mode == "live"}
 }
 
 func waitConversation(t *testing.T, a *app.App, id string, n int) app.ChatView {
@@ -78,6 +83,12 @@ func waitConversation(t *testing.T, a *app.App, id string, n int) app.ChatView {
 
 // 工作台签收，Go 入口接手，重新配对从 HTTP 读原答。零请求的分支也要实际核对传输和服务计数。
 func TestDeepSeekHTTPHandoff(t *testing.T) {
+	for _, mode := range []string{"isolated", "live"} {
+		t.Run(mode, func(t *testing.T) { checkHTTPHandoff(t, mode) })
+	}
+}
+
+func checkHTTPHandoff(t *testing.T, mode string) {
 	d, err := local.OpenData(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -87,7 +98,11 @@ func TestDeepSeekHTTPHandoff(t *testing.T) {
 			t.Error("释放临时数据失败")
 		}
 	})
-	a, f := newReceiver(t, d, "http")
+	sample := "http"
+	if mode == "live" {
+		sample = "service-http"
+	}
+	a, f := newReceiver(t, d, sample)
 	var pin string
 	s := New(host, func(code string) error { pin = code; return nil })
 	s.App = a
@@ -98,7 +113,7 @@ func TestDeepSeekHTTPHandoff(t *testing.T) {
 		return paired(t, s, pin)
 	}
 	token := login()
-	cmd := previewFromGo(t, a)
+	cmd := previewWithMode(t, a, mode)
 	raw, err := json.Marshal(cmd)
 	if err != nil {
 		t.Fatal("无法生成提交")
@@ -113,8 +128,22 @@ func TestDeepSeekHTTPHandoff(t *testing.T) {
 	if send(string(raw), "").Code != 401 {
 		t.Fatal("未配对就能提交")
 	}
-	for i, change := range []string{"", `,"stage":false`, `,"stage":null`, `,"stage":true,"target":"任意地址"`, `,"stage":true,"stage":true`} {
-		bad := strings.Replace(string(raw), `,"stage":true`, change, 1)
+	field := "stage"
+	if mode == "live" {
+		field = "charge"
+	}
+	// 不依赖字段序列化顺序。先确认原值，再构造缺项、拒绝、空值、越界与重复字段。
+	for i, change := range []string{"", `,"FIELD":false`, `,"FIELD":null`, `,"FIELD":true,"target":"任意地址"`, `,"FIELD":true,"FIELD":true`} {
+		var body map[string]jsontext.Value
+		if json.Unmarshal(raw, &body) != nil || string(body[field]) != "true" {
+			t.Fatal("基准缺少本次确认")
+		}
+		delete(body, field)
+		without, e := json.Marshal(body)
+		if e != nil {
+			t.Fatal(e)
+		}
+		bad := strings.TrimSuffix(string(without), "}") + strings.ReplaceAll(change, "FIELD", field) + "}"
 		w := send(bad, token)
 		if w.Code != []int{403, 403, 400, 400, 400}[i] || strings.Contains(w.Body.String(), goQuestion) {
 			t.Fatal("缺项或自填目标仍签收，或回显原文", w.Code)
@@ -146,7 +175,7 @@ func TestDeepSeekHTTPHandoff(t *testing.T) {
 	f.check(t, 0)
 	startOfflineWorker(t, s)
 	v := waitConversation(t, a, cmd.Session, 1)
-	if v.Turns[0].Task.ID != signed.ID || v.Turns[0].Answer != goReply || v.Usage.All.Total.Known != "99" {
+	if v.Usage.Simulation != (mode == "isolated") || v.Turns[0].Task.ID != signed.ID || v.Turns[0].Answer != goReply || v.Usage.All.Total.Known != "99" {
 		t.Fatal("Go 接手改变原任务")
 	}
 	if again, e := a.SubmitChat(t.Context(), cmd); e != nil || again != v.Turns[0].Task {

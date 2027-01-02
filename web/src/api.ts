@@ -270,20 +270,24 @@ export async function request(
         "暂时无法核对，请检查词典范围、会话和读权后重新查询。",
       );
     if (path.startsWith("/api/chat/")) {
-      if (res.status === 413)
-        throw new Rejected(
-          "超出本轮容量。请缩短问题、减少勾选的上文或降低单次输出上限。",
-        );
+      if (res.status === 413) {
+        const reason: unknown = await res.json();
+        if (record(reason) && reason.error === "chat_length")
+          throw new Rejected(
+            "超出本轮容量。请缩短问题、缩小上文范围或降低单次输出上限。",
+          );
+        throw new Rejected("请求过大。请缩短本条消息后再试。");
+      }
       if (res.status === 400)
         throw new Rejected(
-          "请核对本轮输入和模型设置。使用 DeepSeek 时须为对应账号录入合成凭据。",
+          "请核对本轮输入和模型设置。请在设置中为对应服务商和账号录入本机凭据。",
         );
       if (res.status === 409 || res.status === 410)
         throw new Rejected(
-          "会话、预览或设置已变化。请核对已有轮次后重新预览。",
+          "会话或设置已变化。请核对已有轮次和发送范围后再试。",
         );
       if (res.status === 403)
-        throw new Rejected("许可已失效。请重新核对本机会话和本轮批准。");
+        throw new Rejected("许可已失效。请核对本机会话和本轮权限。");
     }
     if (path === "/api/ime/candidates" && res.status === 400)
       throw new InvalidCandidate(
@@ -301,18 +305,19 @@ export async function request(
       if (res.status === 503)
         throw new RequestError("暂时无法核实建议来源，请检查主库和本机存储。");
     }
-    if (path === "/api/settings/credentials") {
+    if (
+      path === "/api/settings/credentials" ||
+      path === "/api/settings/model-key"
+    ) {
       const detail: unknown = await res.json();
       if (record(detail) && detail.error === "key_protection")
         throw new Rejected(
-          "Windows 当前用户保护失败。请另选仅本次运行，或暂停配置。",
+          "Windows 当前用户保护失败，未保存新凭据。请检查本机保护和数据目录。",
         );
       if (record(detail) && detail.error === "key_input")
-        throw new Rejected(
-          "未完成本机录入。请在 Windows 窗口中核对合成值格式。",
-        );
+        throw new Rejected("未完成录入。请核对凭据类型和格式，重新输入。");
       if (res.status === 409)
-        throw new Rejected("正在录入或设置与凭据已变化。请核对最新状态。");
+        throw new Rejected("设置或凭据已变化。请核对最新状态。");
       throw new RequestError("暂时无法核实本机凭据。");
     }
     if (path === "/api/settings/models") {
@@ -326,9 +331,9 @@ export async function request(
     const offline = /^\/api\/ime\/model-(jobs|cancel|candidates)$/u.test(path);
     if (offline) {
       if (res.status === 400 || res.status === 403 || res.status === 410)
-        throw new Rejected("请重新核对离线任务、笔记和词条用途许可。");
+        throw new Rejected("请重新核对模型任务、笔记和词条用途许可。");
       if (res.status === 503)
-        throw new RequestError("暂时无法核对离线任务，请检查本机存储。");
+        throw new RequestError("暂时无法核对模型任务，请检查本机存储。");
     }
     if (path === "/api/ime/model-preview" && res.status === 413)
       throw new Rejected("请求超出本轮容量。请缩小选材或降低单次输出上限。");
@@ -490,15 +495,16 @@ export async function request(
 }
 
 /** 配对只交换短码，令牌不写入 URL、浏览器存储或日志。 */
-export async function pair(code: string, signal: AbortSignal): Promise<string> {
+export async function pair(code: string, signal: AbortSignal) {
   const data = await request("/api/pair", "", { code }, signal);
   if (
     !record(data) ||
+    ("home" in data && data.home !== "chat") ||
     typeof data.token !== "string" ||
     !/^[A-Z2-7]{26,}$/.test(data.token)
   )
     return invalid();
-  return data.token;
+  return { token: data.token, live: data.home === "chat" };
 }
 
 /** 新码只在启动窗口展示，页面仅得到显示回执。 */

@@ -1,20 +1,17 @@
 /** 一次只处理一轮。预览只在可见且选择未变时有效，刷新历史不会重交命令。 */
 import { useEffect, useRef, useState } from "react";
-import { feedback, invalid, Rejected, request, requestKey } from "../api.ts";
-import { decision, receipt, type Head } from "../permissions.ts";
+import { feedback, Rejected } from "../api.ts";
+import type { Head } from "../permissions.ts";
 import { currentKey, accessQuery } from "../models/credentials.ts";
 import { useVisibleQuery } from "../useVisibleQuery.ts";
 import { useAction } from "../action.ts";
-import { refusal, tokenCount } from "../models/jobs.ts";
-import { TrialConsent } from "../models/TrialConsent.tsx";
+import { ReceiptIDs } from "../models/Usage.tsx";
+import { refusalText, tokenCount } from "../models/jobs.ts";
+import { RequestConsent } from "../models/RequestConsent.tsx";
 import type { Choices } from "../models/options.ts";
-import {
-  chatTask,
-  conversation,
-  verifyPreview,
-  chatDispatch,
-} from "./records.ts";
+import { conversation, verifyPreview, chatDispatch } from "./records.ts";
 
+import { preview, submitChat, cancelTurn } from "./send.ts";
 import { lookup, useLookup } from "./Lookup.tsx";
 import { Work, type Correction } from "./DictionaryWork.tsx";
 import { localQuestion } from "./dictionary.ts";
@@ -69,9 +66,17 @@ function Review({ value: v }: { value: Preview }) {
         本轮发送预览 · {v.step === "chat.ask" ? "普通问答" : "词典意图理解"}
       </h3>
       <p>
-        {mode ? "离线验证" : "离线模拟"}，使用
+        {mode === "live"
+          ? `${p.provider} 正式请求`
+          : mode
+            ? "离线验证"
+            : "离线模拟"}
+        ，使用
         {v.recipient.override ? "词典专用" : "全局"}设置第{" "}
-        {v.recipient.revision} 版。批准仅限本次，实际外发为零。
+        {v.recipient.revision} 版，模板 {v.template}。
+        {mode === "live"
+          ? "仅核对预览不会外发。"
+          : "批准仅限本次，实际外发为零。"}
       </p>
       <p>
         {p.provider} · {p.account} · {p.name}
@@ -82,10 +87,12 @@ function Review({ value: v }: { value: Preview }) {
       </small>
       {mode && (
         <p>
-          {mode === "local"
-            ? "普通实例仅预览，尚未连接服务。"
-            : "实际接收方为本机 HTTPS 测试程序。"}
-          非流式，关闭思考与工具。输出为
+          {mode === "live"
+            ? "批准后按上方端点发送。"
+            : mode === "local"
+              ? "当前实例仅预览，尚未连接服务。"
+              : "实际接收方为本机 HTTPS 测试程序。"}
+          {p.custom ? "非流式，不启用工具。" : "非流式，关闭思考与工具。"}输出为
           {v.step === "chat.ask" ? "纯文本" : "单个 JSON 对象"}。
         </p>
       )}
@@ -114,58 +121,36 @@ function Review({ value: v }: { value: Preview }) {
   );
 }
 
-async function preview(
-  token: string,
-  signal: AbortSignal,
-  v: View,
-  basis: Head,
-  question: string,
-  selected: Turn[],
-  step: "chat.ask" | "dictionary.intent",
-  active: () => boolean,
-) {
-  const session = v.session.id;
-  const c = { ...decision(basis), session };
-  const permit = await receipt(
-    await request("/api/chat/input", token, c, signal),
-    c,
-  );
-  if (
-    !active() ||
-    signal.aborted ||
-    permit.revoked ||
-    permit.revision !== permit.current
-  )
-    return invalid();
-  const q = {
-    session,
-    step,
-    intake: permit.id,
-    revision: v.revision,
-    question,
-    history: selected.map((t) => t.job),
-  };
-  const result = await request("/api/chat/preview", token, q, signal);
-  const value = verifyPreview(
-    result,
-    { identity: basis.identity, revision: permit.current },
-    question,
-    selected,
-    step,
-    v.mode,
-  );
-  return { q, value };
-}
 type Checked = Awaited<ReturnType<typeof preview>> & {
   /** 只供当前页重新核对目标，不进入预览、命令、广播或持久存储。 */ attach:
     ((job: string) => void) | null;
 };
 
+function roundNumbers(turns: Turn[], history: string[]) {
+  return history
+    .map((id) => turns.findIndex((t) => t.job === id) + 1)
+    .join("、");
+}
+
+// 发送按钮只描述已核对的预览，不从仍可编辑的勾选推断消息数。
+function questionScope({ value, q }: Checked, turns: Turn[]) {
+  if (value.step !== "chat.ask") return undefined;
+  const context = q.history.length
+    ? "含第 " + roundNumbers(turns, q.history) + " 轮完整问答"
+    : "不含上文";
+  return `共 ${value.messages.length} 条消息，${context}。`;
+}
+
 function working(t: Turn) {
   return t.task.state === "queued" || t.task.state === "running";
 }
 
-/** 只在原会话渲染一份草稿。用户离页后不保留问题文字和上文选择。 */
+// null 只表示曾有选择被清空。既不保留旧轮次，也不把主动取消选择当成失效。
+function clearHistorySelection(ids: string[] | null) {
+  return ids?.length ? null : ids;
+}
+
+/** 暂时隐藏页面时可保留问题文字。切换会话或卸载后丢弃整份草稿。 */
 export function Room({
   token,
   expire,
@@ -181,11 +166,14 @@ export function Room({
   const local = useLookup(token, expire, view?.session.id ?? "", view?.head);
   const [route, routeTo] = useState<"auto" | "local" | "ask" | "edit">("auto");
   const [question, input] = useState("");
+  const [history, choose] = useState<string[] | null>([]);
+  const ids = history ?? [];
   const [correcting, setCorrecting] = useState<Correction | null>(null);
   useEffect(() => {
     if (revoked) {
       setCorrecting(null);
       input("");
+      choose([]);
     }
   }, [revoked]);
   useEffect(() => {
@@ -204,10 +192,9 @@ export function Room({
     routeTo(here ? "local" : "ask");
     invalidate();
     mode(next);
-    choose([]);
+    choose(clearHistorySelection);
     note("");
   }
-  const [ids, choose] = useState<string[]>([]);
   const [checked, set] = useState<Checked | null>(null);
   const [notice, note] = useState("");
   const basis = useRef<Head | null>(null);
@@ -262,13 +249,13 @@ export function Room({
   }, [checked]);
   const read = view?.session.read;
   useEffect(() => {
-    // 失联、隐藏、撤权和重开均不能恢复之前的勾选与预览。
-    if (!read) {
+    // 凭据失联时撤下预览和批准。无法核实会话读权时还要清空上文选择。
+    if (!read || keys.error) {
       version.current++;
       set(null);
-      choose([]);
+      if (!read) choose(clearHistorySelection);
     }
-  }, [read]);
+  }, [read, keys.error]);
   if (!view) return <p role="status">请核对会话读取许可，等待后台确认。</p>;
   const v = view;
   const selected = v.turns.filter((t) => ids.includes(t.job) && !!t.answer);
@@ -286,7 +273,8 @@ export function Room({
     checked.q.revision === v.revision &&
     checked.value.head.identity === v.head.identity &&
     checked.value.head.revision >= v.head.revision &&
-    checked.q.history.length === selected.length
+    checked.q.history.length === selected.length &&
+    checked.q.history.every((id, i) => id === selected[i]?.job)
       ? checked
       : null;
   const busy = v.turns.some(working);
@@ -335,14 +323,16 @@ export function Room({
         if (!hint && result.status !== "clarify") reset();
         mode("chat.ask");
         routeTo("auto");
-        choose([]);
+        choose(clearHistorySelection);
       },
       reject,
     );
   }
   function review() {
     const capture =
-      intent && v.mode === "isolated" ? local.capture(v.session.read) : null;
+      intent && (v.mode === "isolated" || v.mode === "live")
+        ? local.capture(v.session.read)
+        : null;
     const original = version.current;
     const h = basis.current;
     const start =
@@ -377,40 +367,22 @@ export function Room({
   function send({ value, q, attach }: Checked, choice?: Choices) {
     const delivery = chatDispatch(value, choice);
     if (!delivery || document.hidden || busy || action.pending) return;
-    const { scope, ticket, retry, recipient } = value;
-    const command = {
-      ...q,
-      ...decision(value.head),
-      scope,
-      ticket,
-      retry,
-      ...delivery,
-    };
     invalidate();
     note("");
     let expected = "";
     action.submit(
-      async (signal) => {
-        const bytes = await crypto.subtle.digest(
-          "SHA-256",
-          new TextEncoder().encode(
-            "dictionary-offline-v1\0" +
-              command.expectedIdentity +
-              "\0" +
-              command.requestKey,
-          ),
-        );
-        expected = Array.from(new Uint8Array(bytes), (n) =>
-          n.toString(16).padStart(2, "0"),
-        ).join("");
-        if (signal.aborted || document.hidden) return invalid();
-        attach?.(expected);
-        return chatTask(
-          await request("/api/chat/send", token, command, signal),
-          recipient.profile.name,
-          expected,
-        );
-      },
+      (signal) =>
+        submitChat(
+          token,
+          signal,
+          { q, value },
+          delivery,
+          () => !document.hidden,
+          (job) => {
+            expected = job;
+            attach?.(job);
+          },
+        ),
       () => {
         reset();
         note("已签收，请在本会话核对进度。");
@@ -426,19 +398,8 @@ export function Room({
     );
   }
   function stop(t: Turn) {
-    const cmd = {
-      job: t.job,
-      expectedRevision: t.task.revision,
-      requestKey: requestKey(),
-      all: true,
-    };
     action.submit(
-      async (signal) =>
-        chatTask(
-          await request("/api/chat/cancel", token, cmd, signal),
-          t.task.model,
-          t.job,
-        ),
+      (signal) => cancelTurn(token, signal, t),
       () => {
         note("已请求停止。已接管的请求仍将核对送达与用量。");
         refresh();
@@ -480,8 +441,12 @@ export function Room({
               {t.hint && (
                 <div className="chat-message">
                   <strong>
-                    {v.mode === "isolated" ? "本机接收的建议" : "模拟建议"} ·
-                    尚未执行
+                    {v.mode === "live"
+                      ? `${t.recipient.profile.provider} 理解建议`
+                      : v.mode === "isolated"
+                        ? "本机接收的建议"
+                        : "模拟建议"}{" "}
+                    · 尚未执行
                   </strong>
                   <p>
                     {t.hint.action === "clarify"
@@ -509,10 +474,18 @@ export function Room({
                   )}
                 </div>
               )}
-              {attempt?.reason && <p>{refusal[attempt.reason]}</p>}
+              {attempt?.reason && (
+                <p>{refusalText(attempt.reason, v.mode === "live")}</p>
+              )}
               {t.answer && (
                 <Message
-                  role={v.mode === "isolated" ? "本机接收的回答" : "模拟回答"}
+                  role={
+                    v.mode === "live"
+                      ? `${t.recipient.profile.provider} 回答`
+                      : v.mode === "isolated"
+                        ? "本机接收的回答"
+                        : "模拟回答"
+                  }
                   body={t.answer}
                 />
               )}
@@ -523,6 +496,7 @@ export function Room({
               <details>
                 <summary>本轮范围与用量</summary>
                 {attempt && <p>尝试 {attempt.attempt}</p>}
+                {attempt && <ReceiptIDs entry={attempt} />}
                 {attempt?.requestNumber && (
                   <p>本机请求号 {attempt.requestNumber}</p>
                 )}
@@ -533,16 +507,15 @@ export function Room({
                 <p>
                   上文
                   {t.history.length
-                    ? "包含第 " +
-                      t.history
-                        .map((id) => v.turns.findIndex((t) => t.job === id) + 1)
-                        .join("、") +
-                      " 轮"
+                    ? "包含第 " + roundNumbers(v.turns, t.history) + " 轮"
                     : "未选择"}
                   ，本轮{t.step === "chat.ask" ? "仅问答" : "仅理解本句"}
                   。任务号 {t.job}
                 </p>
-                <small>离线派发许可 #{t.task.approval.slice(-8)}</small>
+                <small>
+                  {v.mode === "live" ? "外发" : "离线派发"}许可 #
+                  {t.task.approval.slice(-8)}
+                </small>
                 {usage && (
                   <p>
                     输入 {tokenCount(usage.input)} · 输出{" "}
@@ -648,6 +621,11 @@ export function Room({
                   : "只发本轮"}
             </small>
           </div>
+          {history === null && !intent && !checking && (
+            <p role="alert">
+              上文选择已清空。要引用之前的问答，请重新勾选相应轮次。
+            </p>
+          )}
           {intent && (
             <p>
               只理解这一句话，逐字核对新值。不会附带上文、词典、查询结果或笔记，也不会执行修改。
@@ -672,25 +650,31 @@ export function Room({
           <small>
             {checking
               ? "只允许本机临时接收。不会进入问答上文或调用模型。可试「查看词典」「查找 知年」「新增个人词 知年，拼音 zhi nian」「排除 知年」。"
-              : v.mode
-                ? "预览只将本轮输入临时交给本机。请先配置模型和合成凭据。"
-                : "预览只将本轮输入临时交给本机。签收时保存，后台会继续处理。请先在设置中填入离线示例。"}
+              : v.mode === "live"
+                ? "预览仅在本机核对。签收后会保存输入并向预览中的服务商发送本次批准的内容。"
+                : v.mode
+                  ? "预览只将本轮输入临时交给本机。请先配置模型和合成凭据。"
+                  : "预览只将本轮输入临时交给本机。签收时保存，后台会继续处理。请先在设置中填入离线示例。"}
           </small>
           {keys.error && <p role="alert">{keys.error}</p>}
           {live && (
             <>
               <small>临时接收许可 #{live.q.intake.slice(-8)}</small>
               <Review value={live.value} />
-              {v.mode === "isolated" && !live.value.pending && (
-                <TrialConsent
-                  key={live.value.ticket.seal}
-                  purpose={purpose}
-                  expires={live.value.ticket.expires}
-                  retry={!!live.value.retry}
-                  disabled={action.pending || busy}
-                  submit={(choice) => send(live, choice)}
-                />
-              )}
+              {(v.mode === "isolated" || v.mode === "live") &&
+                !live.value.pending && (
+                  <RequestConsent
+                    key={live.value.ticket.seal}
+                    live={v.mode === "live"}
+                    provider={live.value.recipient.profile.provider}
+                    purpose={purpose}
+                    scope={questionScope(live, v.turns)}
+                    expires={live.value.ticket.expires}
+                    retry={!!live.value.retry}
+                    disabled={action.pending || busy}
+                    submit={(choice) => send(live, choice)}
+                  />
+                )}
             </>
           )}
           <div className="row">
@@ -720,7 +704,9 @@ export function Room({
             ) : (
               <button
                 className="primary"
-                disabled={action.pending || busy || !question.trim()}
+                disabled={
+                  action.pending || busy || !!keys.error || !question.trim()
+                }
                 onClick={review}
               >
                 允许接收并预览

@@ -72,7 +72,7 @@ export function reviewInput(q: CandidateQuery): WordInput {
   const { selection } = q;
   return q.mode === "local"
     ? { selection, mode: q.mode, pick: q.pick }
-    : q.mode === "offline"
+    : q.mode === "offline" || q.mode === "live"
       ? { selection, mode: q.mode, task: q.task }
       : { selection, mode: "sample" };
 }

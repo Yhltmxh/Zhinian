@@ -11,7 +11,7 @@ import (
 	"github.com/Yhltmxh/Zhinian/internal/model"
 )
 
-var errModelGap = errors.New("离线任务与尝试需要核对")
+var errModelGap = errors.New("模型任务与尝试需要核对")
 
 // 在任务锁内核对两份独立事实。仅枚举尝试无法发现整项目录消失。
 // 未决任务或已完成的响应缺失时，换模型也不能把缺口解释成没有发送过。
@@ -162,7 +162,7 @@ func (a *App) reuseModel(ctx context.Context, in modelInput, r modelRecord) (Mod
 	if err != nil {
 		return ModelJob{}, err
 	}
-	current := IMECandidates{IMEInput: IMEInput{Mode: "offline", Selection: in.selection, Task: r.Job.ID}}
+	current := IMECandidates{IMEInput: IMEInput{Mode: r.wordAttempt().Mode(), Selection: in.selection, Task: r.Job.ID}}
 	if err := a.resultFor(ctx, &current, batch, in.status); err != nil {
 		return ModelJob{}, err
 	}

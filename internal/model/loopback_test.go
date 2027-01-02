@@ -81,7 +81,7 @@ func newReceiver(t *testing.T, scripts ...responseScript) *localReceiver {
 	return r
 }
 
-func (r *localReceiver) destination() (string, bool) {
+func (r *localReceiver) destination(Profile) (string, bool) {
 	if r == nil {
 		return "", false
 	}

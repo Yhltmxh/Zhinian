@@ -1,4 +1,4 @@
-/** 离线词条任务只轮询进度和用量。候选须由用户在词表里按原任务另行接手。 */
+/** 词条任务只轮询进度和用量。候选须由用户在词表里按原任务另行接手。 */
 import {
   useCallback,
   useEffect,
@@ -14,8 +14,8 @@ import { allowed } from "../ime/notes.ts";
 import type { DraftActions } from "../ime/review.ts";
 import type { ReviewScope } from "../ime/useReview.ts";
 import { modelJob, modelJobs, progress } from "./jobs.ts";
-import { refusal } from "./jobs.ts";
-import { Usage } from "./Usage.tsx";
+import { refusalText } from "./jobs.ts";
+import { Usage, ReceiptIDs } from "./Usage.tsx";
 import { resumeReview } from "./resume.ts";
 
 type Panel = ReturnType<typeof modelJobs>;
@@ -31,8 +31,12 @@ const source = {
   parse: modelJobs,
   channel: "zhinian-permissions",
   interval: (v: Panel | null) =>
-    v?.jobs.some(active) ? 800 : v?.simulation === false ? 60000 : 4000,
-  timeout: "核对离线任务超时，已撤下之前的进度。",
+    v?.jobs.some(active)
+      ? 800
+      : v?.simulation === false && !v.live
+        ? 60000
+        : 4000,
+  timeout: "核对词条任务超时，已撤下之前的进度。",
 };
 
 function Details({
@@ -63,6 +67,7 @@ function Details({
           </>
         )}
       </dl>
+      {entry && <ReceiptIDs entry={entry} />}
     </details>
   );
 }
@@ -79,7 +84,7 @@ interface Props {
   };
 }
 
-/** 普通实例或没有签收记录时不展示。刷新和取消都不能授权再次派发。 */
+/** 只预览实例或没有签收记录时不展示。刷新和取消都不能授权再次派发。 */
 export function ModelJobs({ token, expire, editor }: Props) {
   const { data, error, refresh } = useVisibleQuery(token, expire, source);
   const action = useAction(expire);
@@ -144,6 +149,7 @@ export function ModelJobs({ token, expire, editor }: Props) {
         resumeReview(
           token,
           job.id,
+          data?.live === true,
           status,
           list,
           valid,
@@ -176,6 +182,8 @@ export function ModelJobs({ token, expire, editor }: Props) {
         );
         if (
           value.id !== job.id ||
+          value.model !== job.model ||
+          value.custom !== job.custom ||
           !value.cancelled ||
           value.revision <= job.revision
         )
@@ -200,17 +208,33 @@ export function ModelJobs({ token, expire, editor }: Props) {
     );
   }
   if (!data?.jobs.length && !opened && !notice && !error) return null;
+  // 权限刷新时保留审阅组件及未提交的改码，但隐藏正文。无清单时不能推断本次是否外发。
+  const title = !data
+    ? "词条任务"
+    : data.live
+      ? "模型词条任务"
+      : "离线词条任务";
   const byJob = new Map(data?.usage.tasks.map((t) => [t.job, t]));
   return (
-    <section className="panel model-jobs" aria-label="离线词条任务">
+    <section className="panel model-jobs" aria-label={title}>
       <div className="row spread">
-        <h2>离线词条任务</h2>
-        <span className="tag">离线验证 · 合成回答</span>
+        <h2>{title}</h2>
+        {data && (
+          <span className="tag">
+            {data.live ? "正式请求 · 按回执核对" : "离线验证 · 合成回答"}
+          </span>
+        )}
       </div>
-      <p>
-        仅统计模拟 Token，未连接模型服务。
-        <a href="#settings">到设置核对或撤销派发许可</a>
-      </p>
+      {data ? (
+        <p>
+          {data.live
+            ? "仅按本机回执统计 Token。缺失不代表免费，费用请到平台核对。"
+            : "仅统计模拟 Token，未连接模型服务。"}
+          <a href="#settings">到设置核对或撤销派发许可</a>
+        </p>
+      ) : (
+        !error && <p role="status">正在核对任务…</p>
+      )}
       {error && <p role="alert">{error}</p>}
       {notice && <p role="status">{notice}</p>}
       {data &&
@@ -252,7 +276,7 @@ export function ModelJobs({ token, expire, editor }: Props) {
               {j.cancelled && j.state !== "cancelled" && " · 已请求取消"}
             </p>
             {entry && <Usage value={entry.totals} />}
-            {entry?.reason && <p>{refusal[entry.reason]}</p>}
+            {entry?.reason && <p>{refusalText(entry.reason, data.live)}</p>}
             {entry?.requestNumber && (
               <small>本机请求号 {entry.requestNumber}</small>
             )}
@@ -265,7 +289,7 @@ export function ModelJobs({ token, expire, editor }: Props) {
                   disabled={action.pending}
                   onClick={() => cancel(j)}
                 >
-                  取消离线任务
+                  {data.live ? "取消本次任务" : "取消离线任务"}
                 </button>
               )}
               {j.state === "waiting_review" &&

@@ -16,7 +16,7 @@ go build -trimpath -o build/ai-2ab/zhinian.exe ./cmd/zhinian
 Set-Location .\build\ai-2ab
 ```
 
-在程序目录的 PowerShell 中粘贴下段。每次生成新根目录，里面的 `vault` 放合成主库，`output` 接收导出，知年首次启动时新建 `data`。保留这个窗口和打印的临时根目录。请勿指定现有资料、备份、同步或输入法目录。只试模拟批准时可去掉最后一行的 `-ime-demo`。
+在程序目录的 PowerShell 中粘贴下段。每次生成新根目录，里面的 `vault` 放合成主库，`output` 接收导出，知年首次启动时新建 `data`。保留这个窗口和打印的临时根目录。请勿指定现有资料、备份、同步或输入法目录。只试模拟批准时可将最后一行的 `-ime-demo` 改为 `-preview-only`。
 
 ```powershell
 $root = Join-Path ([IO.Path]::GetTempPath()) ("zhinian-ai-" + [guid]::NewGuid().ToString("N"))
@@ -94,7 +94,7 @@ $root
 
 ## 对照本地挑词和纯手填
 
-每次先停掉上个实例，重新运行创建临时目录的整段命令，去掉最后一行的 `-ime-demo`。每次都按第 1 步建立相同的第一版。
+每次先停掉上个实例，重新运行创建临时目录的整段命令，将最后一行的 `-ime-demo` 改为 `-preview-only`。每次都按第 1 步建立相同的第一版。
 
 - **本地挑词**　做完第 2 步，在「挑词来源」选标题。选中前四个字「重庆银行」（Ctrl+Home 后按四次 Shift+→），选「个人词库」，点「本地挑词」。补上 `chong qing yin hang` 后点「重新核对」。按第 4 步保存、读取本批结果，把唯一一项加入草稿，再做第 5 至 7 步。
 - **纯手填**　直接在「个人词库」添加同样的词语和拼音，按 Enter，再做第 5 至 7 步。无需打开笔记。离线任务、直接查看模拟建议、本地挑词和纯手填四份副本的同版同行序成品应逐字节一致。

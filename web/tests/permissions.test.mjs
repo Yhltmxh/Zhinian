@@ -328,6 +328,10 @@ test("一次签收的派发与暂存可同时展示，也可各自撤销和重�
   };
   const read = (grants, revision = 3) =>
     permissions({ head: { ...head, revision }, grants }).grants;
+  const outbound = { ...dispatch, action: "outbound" };
+  assert.equal(read([stage, outbound, field, reading])[1].action, "outbound");
+  assert.match(sourceLabel(outbound), /模型外发/u);
+  assert.throws(() => read([{ ...outbound, source: "ime-result" }]));
   const all = [stage, dispatch, field, reading];
   assert.deepEqual(read(all), all);
   assert.deepEqual(read([stage, field, reading]), [stage, field, reading]);

@@ -9,7 +9,7 @@ import (
 
 // ModelReview 用签收号接手一批已完成的建议，不从进度记录直接交付内容。
 type ModelReview struct {
-	// Job 是原离线任务号。
+	// Job 是原模型任务号。
 	Job string `json:"job"`
 	// Against 固定用户当前核对的词典版本和读权。
 	Against IMERef `json:"against"`
@@ -25,10 +25,10 @@ func (a *App) ModelCandidates(ctx context.Context, q ModelReview) (IMECandidates
 	if err != nil {
 		return IMECandidates{}, err
 	}
-	if r.Recipient.Mode != a.mode() || r.Job.State != "waiting_review" || r.Recipient.Mode == "isolated" && r.Job.Cancelled {
+	if r.Recipient.Mode != a.mode() || r.Job.State != "waiting_review" || r.Recipient.Stages() && r.Job.Cancelled {
 		return IMECandidates{}, ErrConflict
 	}
-	return a.IMECandidates(ctx, IMECandidateQuery{Against: q.Against, IMEInput: IMEInput{Selection: r.Selection, Mode: "offline", Task: q.Job}})
+	return a.IMECandidates(ctx, IMECandidateQuery{Against: q.Against, IMEInput: IMEInput{Selection: r.Selection, Mode: r.wordAttempt().Mode(), Task: q.Job}})
 }
 
 // 首次完成、重新打开和保存前都使用这套核对。固定样本只按已收指纹找回，
@@ -37,7 +37,7 @@ func (a *App) offlineWords(ctx context.Context, in modelInput, r modelRecord) (d
 	if r.Recipient.Mode != a.mode() {
 		return distill.WordBatch{}, ErrDenied
 	}
-	if a.trial != nil {
+	if a.protocol() {
 		return a.isolatedWords(ctx, in, r)
 	}
 	if !a.sampleFields(in.fields) {

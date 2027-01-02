@@ -1,7 +1,8 @@
-/** 离线任务只展示本机核账信息，进度中不接受请求或回答。 */
+/** 任务只展示本机核账信息，进度中不接受请求或回答。 */
 import { count, grantID, instant, invalid, record } from "../api.ts";
 import { digest, type Permissions } from "../permissions.ts";
 import { allowed, type Materials } from "../ime/notes.ts";
+import { serviceModel } from "./options.ts";
 import { sameHead } from "../ime/versions.ts";
 
 /** 后台业务状态与传输是否送达分别显示。 */
@@ -14,8 +15,8 @@ export const progress = {
   unknown: "送达不明，已阻止重发",
   unverified: "缺少尝试记录，暂停核对",
   invalid: "回答未通过整批校验",
-  limited: "模拟服务限流，已暂停",
-  rejected: "模拟服务拒绝受理",
+  limited: "服务限流，已暂停",
+  rejected: "服务拒绝受理",
   restricted: "来源或用途已变化",
   paused: "已暂停，请重新核对批准依据",
 };
@@ -34,10 +35,16 @@ export function modelJob(
   value: unknown,
   expected?: {
     /** 与回执一致的模型展示标识。 */ model: string;
+    /** 提交时核对过的自定义来源。 */ custom?: boolean;
     /** 只复用时必须查回原任务。 */ existing?: string;
   },
 ) {
-  if (!record(value) || Object.keys(value).length !== 7) return invalid();
+  if (
+    !record(value) ||
+    Object.keys(value).length !== 7 + Number("custom" in value) ||
+    ("custom" in value && value.custom !== true)
+  )
+    return invalid();
   const {
     id,
     revision,
@@ -57,6 +64,7 @@ export function modelJob(
     !modelName(model) ||
     (expected &&
       (expected.model !== model ||
+        !!expected.custom !== !!value.custom ||
         (expected.existing !== undefined && expected.existing !== id))) ||
     typeof cancelled !== "boolean" ||
     (status === "queued" && (revision !== 1 || cancelled)) ||
@@ -68,7 +76,16 @@ export function modelJob(
       revision < (cancelled ? 4 : 3))
   )
     return invalid();
-  return { id, revision, approval, state: status, created, model, cancelled };
+  return {
+    id,
+    revision,
+    approval,
+    state: status,
+    created,
+    model,
+    cancelled,
+    ...(value.custom === true ? { custom: true } : {}),
+  };
 }
 
 function reading(v: unknown, n: number) {
@@ -124,7 +141,12 @@ export function totals(v: unknown) {
 }
 function grouped(v: unknown) {
   if (!record(v) || !modelName(v.model)) return invalid();
-  return { model: v.model, totals: totals(v.totals) };
+  if ("custom" in v && v.custom !== true) return invalid();
+  return {
+    model: v.model,
+    totals: totals(v.totals),
+    ...(v.custom === true ? { custom: true } : {}),
+  };
 }
 const statuses = [
   "prepared",
@@ -146,14 +168,37 @@ export const refusal = {
   source: "笔记原件或选材许可已变化，本批未保存，已清除暂存回答。",
   auth: "合成凭据未获接受。请核对账号和凭据，重新预览后另行决定。",
   balance: "模拟余额不足。实际余额请到原平台核对，知年不查询余额。",
-  rate: "模拟服务限流。已暂停同一服务的请求，不会自动重试或改用其他模型。",
+  rate: "服务限流。已暂停同一服务的请求，不会自动重试或改用其他模型。",
 };
 
-function taskUsage(v: unknown, words: boolean) {
+const serviceReasons = {
+  ...refusal,
+  auth: "服务商未接受凭据。请核对账号和密钥，重新预览后另行决定。",
+  balance: "服务商提示余额不足。请在平台核对，知年不会查询余额。",
+  rate: "服务商限流。已暂停同一服务的请求，不会自动重试或改用其他模型。",
+};
+
+/** 只映射本机核过的固定原因，不能展示平台错误原文。 */
+export function refusalText(reason: keyof typeof refusal, live: boolean) {
+  return (live ? serviceReasons : refusal)[reason];
+}
+
+function taskUsage(v: unknown, words: boolean, live: boolean) {
   if (
     !record(v) ||
     Object.keys(v).length !==
-      6 + Number("reason" in v) + Number("requestNumber" in v) ||
+      6 +
+        Number("reason" in v) +
+        Number("requestNumber" in v) +
+        Number("requestDigest" in v) +
+        Number("responseDigest" in v) ||
+    ("responseDigest" in v && (!live || !digest(v.responseDigest))) ||
+    ("requestDigest" in v && (!live || !digest(v.requestDigest))) ||
+    (("responseDigest" in v || "requestDigest" in v) &&
+      (v.state === "prepared" ||
+        v.state === "not_sent" ||
+        v.state === "sending")) ||
+    (live && "requestNumber" in v) ||
     ("reason" in v &&
       !(
         (!words && v.state === "received" && v.reason === "unavailable") ||
@@ -198,6 +243,8 @@ function taskUsage(v: unknown, words: boolean) {
       v.reason === "source"
         ? v.reason
         : undefined,
+    requestDigest: digest(v.requestDigest) ? v.requestDigest : undefined,
+    responseDigest: digest(v.responseDigest) ? v.responseDigest : undefined,
     requestNumber:
       typeof v.requestNumber === "string" ? v.requestNumber : undefined,
     job: v.job,
@@ -268,7 +315,8 @@ function matches(job: ReturnType<typeof modelJob>, state: string | undefined) {
 export function modelJobs(value: unknown) {
   if (
     !record(value) ||
-    Object.keys(value).length !== 5 ||
+    Object.keys(value).length !== 5 + Number("live" in value) ||
+    ("live" in value && (value.live !== true || value.simulation !== false)) ||
     !record(value.head) ||
     !digest(value.head.identity) ||
     !count(value.head.revision) ||
@@ -282,9 +330,18 @@ export function modelJobs(value: unknown) {
   const { usage, simulation, gap } = value;
   return {
     simulation,
+    live: value.live === true,
     gap,
     jobs,
-    usage: verifyUsage(usage, jobs, simulation, gap, matches, "words"),
+    usage: verifyUsage(
+      usage,
+      jobs,
+      simulation,
+      gap,
+      matches,
+      "words",
+      value.live === true,
+    ),
     head: { identity: value.head.identity, revision: value.head.revision },
   };
 }
@@ -294,6 +351,7 @@ export function verifyUsage<
   T extends {
     /** 签收任务号。 */ id: string;
     /** 同一次尝试的模型展示标识。 */ model: string;
+    /** 只按任务签收时的来源核对。 */ custom?: boolean;
   },
 >(
   usage: unknown,
@@ -301,7 +359,8 @@ export function verifyUsage<
   simulation: boolean,
   gap: boolean,
   consistent: (job: T, state: string | undefined) => boolean,
-  purpose: "words" | "chat" = "chat",
+  purpose: "words" | "chat",
+  live: boolean,
 ) {
   if (
     !record(usage) ||
@@ -312,21 +371,30 @@ export function verifyUsage<
   )
     return invalid();
   const all = totals(usage.all),
-    tasks = usage.tasks.map((v: unknown) => taskUsage(v, purpose === "words")),
+    tasks = usage.tasks.map((v: unknown) =>
+      taskUsage(v, purpose === "words", live),
+    ),
     models = usage.models.map((raw: unknown) => {
-      if (!record(raw) || Object.keys(raw).length !== 2) return invalid();
+      if (
+        !record(raw) ||
+        Object.keys(raw).length !== 2 + Number("custom" in raw)
+      )
+        return invalid();
       return grouped(raw);
     });
   const byID = new Map(jobs.map((j) => [j.id, j]));
   const attempts = new Map(tasks.map((t) => [t.job, t.state]));
   if (
+    jobs.some((j) =>
+      live ? !serviceModel(j.model, !!j.custom) : !!j.custom,
+    ) ||
     byID.size !== jobs.length ||
     attempts.size !== tasks.length ||
     (!gap && jobs.some((j) => !consistent(j, attempts.get(j.id)))) ||
     new Set(tasks.map((t) => t.attempt)).size !== tasks.length ||
     tasks.some((t) => byID.get(t.job)?.model !== t.model) ||
     new Set(models.map((g) => g.model)).size !== models.length ||
-    (!simulation && (jobs.length || gap)) ||
+    (!simulation && !live && (jobs.length || gap)) ||
     (gap && tasks.length)
   )
     return invalid();
@@ -336,7 +404,11 @@ export function verifyUsage<
     return invalid();
   for (const g of models) {
     const rows = withUsage.filter((t) => t.model === g.model);
-    if (!rows.length) return invalid();
+    if (
+      !rows.length ||
+      rows.some((t) => byID.get(t.job)?.custom) !== !!g.custom
+    )
+      return invalid();
     checkTotals(rows, g.totals);
   }
   return { all, tasks, models };
@@ -347,12 +419,13 @@ export function selectionFor(
   v: unknown,
   job: string,
   status: Permissions,
+  live = false,
 ): Materials {
   if (
     !record(v) ||
     v.task !== job ||
     !digest(job) ||
-    v.mode !== "offline" ||
+    v.mode !== (live ? "live" : "offline") ||
     !sameHead(v.head, status.head) ||
     !record(v.selection)
   )
@@ -393,7 +466,8 @@ export function checkOverall(
   if (!Array.isArray(byModel)) return invalid();
   const overall = totals(raw);
   const models = byModel.map((m: unknown) => {
-    if (!record(m) || Object.keys(m).length !== 2) return invalid();
+    if (!record(m) || Object.keys(m).length !== 2 + Number("custom" in m))
+      return invalid();
     const group = grouped(m);
     if (!group.totals.count) return invalid();
     return group;
@@ -409,6 +483,10 @@ export function checkOverall(
     if (new Set(groups.map((m) => m.model)).size !== models.length)
       return invalid();
     for (const row of models) {
+      if (
+        groups.some((g) => g.model === row.model && g.custom) !== !!row.custom
+      )
+        return invalid();
       checkTotals(
         groups.filter((m) => m.model === row.model),
         row.totals,

@@ -49,7 +49,9 @@ func (a *App) SetModelSettings(ctx context.Context, c ModelChange) (model.Settin
 	if a.stopped {
 		return model.Settings{}, ErrStopped
 	}
-	if a.imeDemo && c.Profiles.Global.DeepSeek() || a.trial != nil && !c.Profiles.Global.DeepSeek() {
+	// 隔离试验只验证预设，不能给自定义地址套用另一接收方的验证结果。
+	if a.imeDemo && c.Profiles.Global.Service() || a.protocol() && !c.Profiles.Global.Service() ||
+		a.trial != nil && (c.Profiles.Global.Custom || c.Profiles.Dictionary != nil && c.Profiles.Dictionary.Custom) {
 		return model.Settings{}, ErrDenied
 	}
 	v, err := model.Save(ctx, a.data, c)

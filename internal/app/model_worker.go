@@ -25,7 +25,7 @@ type modelFlight struct {
 // 调用方持任务锁。原任务取消时会一并结束等待，单独撤派发只中止尚未完成的传输。
 func (a *App) startFlight(work context.Context, f modelFlight) context.Context {
 	wait := work
-	if a.trial != nil {
+	if a.protocol() {
 		wait, f.stopTransport = context.WithCancel(work)
 	}
 	a.inFlight = f
@@ -73,7 +73,7 @@ func (a *App) runModels(ctx context.Context) error {
 		switch r.Job.State {
 		case "queued", "running", "unverified":
 		case "waiting_review":
-			if a.trial != nil {
+			if a.protocol() {
 				if err := a.revisitWords(ctx, r); err != nil {
 					return err
 				}
@@ -131,7 +131,7 @@ func (a *App) processModel(ctx context.Context, r modelRecord) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.inFlight = modelFlight{}
-	if a.trial != nil {
+	if a.protocol() {
 		a.notifyCleanup()
 		// 等待笔记或回到任务锁前，清理循环可能已按取消或撤权撤下暂存。
 		// 以原尝试最终状态结算，不能把旧校验结果交成新的待审任务。
@@ -156,7 +156,7 @@ func (a *App) processModel(ctx context.Context, r modelRecord) error {
 	if current.Job.State != r.Job.State {
 		return ErrConflict
 	}
-	if r.Recipient.Mode == "isolated" && state == "waiting_review" {
+	if r.Recipient.Stages() && state == "waiting_review" {
 		if current.Job.Cancelled {
 			if err = model.DiscardWords(a.data, current.Job.ID, current.Job.Approval, current.Result, "declined"); err != nil {
 				return modelError(err)
@@ -178,7 +178,7 @@ func (a *App) processModel(ctx context.Context, r modelRecord) error {
 func (a *App) handoffModel(ctx context.Context, r modelRecord) (model.Wait, error) {
 	var wait model.Wait
 	err := a.withModelInput(ctx, r.Selection, func(in modelInput) error {
-		if a.trial == nil && !a.sampleFields(in.fields) {
+		if !a.protocol() && !a.sampleFields(in.fields) {
 			return ErrDenied
 		}
 		if err := a.checkModelHistory(ctx, r.Evidence, r.Recipient); err != nil {
@@ -192,8 +192,8 @@ func (a *App) handoffModel(ctx context.Context, r modelRecord) (model.Wait, erro
 		}
 		q.Job, q.Approval = r.Job.ID, r.Job.Approval
 		var transfer model.Transport
-		if a.trial != nil {
-			transfer = a.trial
+		if a.protocol() {
+			transfer = a.transport()
 		} else if a.transfer != nil {
 			transfer = a.transfer
 		} else {
@@ -239,7 +239,7 @@ func (a *App) settleModel(ctx context.Context, r *modelRecord, before bool, disp
 		}
 		return "not_sent", nil
 	case "received":
-		if r.Recipient.Mode == "isolated" {
+		if r.Recipient.Stages() {
 			// 先安排原期限，单篇笔记的定位锁可能被其他任务长期占用。
 			a.notifyCleanup()
 			return a.settleWords(ctx, r, outcome)

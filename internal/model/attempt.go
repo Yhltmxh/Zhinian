@@ -37,9 +37,9 @@ var (
 
 // 每个任务只签收一个逻辑步骤和一次发送。审批、请求与去重各用自己的证据。
 type intent struct {
-	// Mode 在第三阶段只允许 isolated。缺省仍是旧版合成试验。
+	// Mode 区分本机隔离与正式传输。缺省仍是旧版合成试验。
 	Mode string `json:"mode,omitzero"`
-	// Loopback 只指本机合成协议试验。缺省仍为进程内固定回答。
+	// Loopback 只指本机合成协议试验。正式请求由 Mode 单独标明。
 	Loopback bool `json:"loopback,omitzero"`
 	// Job 是签收号，丢回执后仍按同一编号核对。
 	Job string `json:"job"`
@@ -51,10 +51,12 @@ type intent struct {
 	Approval string `json:"approval"`
 	// Recipient 包括服务、账号、模型、技术上限及选项修订的指纹。
 	Recipient string `json:"recipient"`
-	// Service 固定模拟服务主机，用于暂停同一平台的后续请求，不按本地别名判断。
+	// Service 绑定服务范围，用于暂停同一平台的后续请求，不按本地别名判断。
 	Service string `json:"service"`
 	// Model 是用户核对过的模型标识，汇总时不得改用最新设置。
 	Model string `json:"model"`
+	// Custom 只标识已核实的自定义正式服务。旧尝试与预设保持原编码。
+	Custom bool `json:"custom,omitzero"`
 	// Request 由调用入口从最终不可变载荷计算，不存请求正文。
 	Request string `json:"request"`
 	// Result 用于匹配已有回答。笔记建议按内容和模型策略复用，问答还绑定会话、轮次与读写许可。
@@ -70,8 +72,11 @@ func hashBytes(b []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// 旧回环协议、隔离试验和正式服务都从原回执恢复，固定演示不保存回答副本。
+func (c intent) storesResponse() bool { return c.Loopback || c.Mode == "live" }
+
 func (c intent) valid() bool {
-	if c.Mode != "" && (c.Mode != "isolated" || !c.Loopback) {
+	if c.Custom && c.Mode != "live" || c.Mode != "" && (!stagedMode(c.Mode) || (c.Mode == "isolated") != c.Loopback) {
 		return false
 	}
 	if c.Retry != "" && !digestPattern.MatchString(c.Retry) {
@@ -97,7 +102,7 @@ func (c intent) same(other intent) bool { return reflect.DeepEqual(c, other) }
 
 // 已接单但未能核清送达时，不以新接收方、新分段或不同结果键作为安全依据。
 func (c intent) overlaps(other intent) bool {
-	if c.Step != other.Step {
+	if c.Mode != other.Mode || c.Step != other.Step {
 		return false
 	}
 	if c.Result == other.Result {
@@ -116,7 +121,7 @@ type attempt struct {
 	Schema int `json:"schema"`
 	// ID 与任务一一对应，只作本机核账，不发给服务。
 	ID string `json:"id"`
-	// Simulation 明确隔离离线记录，当前不允许登记真实调用。
+	// Simulation 隔离试验与正式记录，必须与本次传输模式一致。
 	Simulation bool `json:"simulation"`
 	// Intent 在首次登记后不可变。
 	Intent intent `json:"intent"`
@@ -132,7 +137,7 @@ type attempt struct {
 	RequestNumber string `json:"requestNumber,omitzero"`
 	// Reason 为本机归类的失败原因，禁止使用服务错误文本。
 	Reason string `json:"reason,omitzero"`
-	// Response 仅隔离协议试验暂存已收到的合成纯文本。凭据、扩展和原报文不落盘。
+	// Response 仅按原许可暂存已收到的纯文本。凭据、扩展和原报文不落盘。
 	Response string `json:"response,omitzero"`
 	// Removal 仅用于协议暂存。第一代清除时留下标志，第二代覆盖旧槽才算完成。
 	Removal string `json:"removal,omitzero"`
@@ -152,13 +157,13 @@ type attempt struct {
 func attemptID(job string) string { return hashBytes([]byte("offline-attempt-v1\x00" + job)) }
 
 func (a attempt) valid() bool {
-	if a.RequestNumber != "" && (!trialNumber.MatchString(a.RequestNumber) || a.RequestID != hashBytes([]byte(a.RequestNumber))) {
+	if a.RequestNumber != "" && (a.Intent.Mode != "isolated" || !trialNumber.MatchString(a.RequestNumber) || a.RequestID != hashBytes([]byte(a.RequestNumber))) {
 		return false
 	}
 	if a.ResponseID != "" && !digestPattern.MatchString(a.ResponseID) || a.RequestID != "" && !digestPattern.MatchString(a.RequestID) {
 		return false
 	}
-	if (a.ResponseID != "" || a.RequestID != "" || a.Reason != "") && a.Intent.Mode != "isolated" {
+	if (a.ResponseID != "" || a.RequestID != "" || a.Reason != "") && !stagedMode(a.Intent.Mode) {
 		return false
 	}
 	switch a.Reason {
@@ -192,17 +197,17 @@ func (a attempt) valid() bool {
 	if a.failed() && !digestPattern.MatchString(a.Failure) || !a.failed() && a.Failure != "" {
 		return false
 	}
-	if a.Schema != 1 || !a.Simulation || !a.Intent.valid() || a.ID != attemptID(a.Intent.Job) {
+	if a.Schema != 1 || a.Simulation != (a.Intent.Mode != "live") || !a.Intent.valid() || a.ID != attemptID(a.Intent.Job) {
 		return false
 	}
-	if a.NeedsCheck && (a.Intent.Mode != "isolated" || a.State != received || a.Removal == "" || a.Reason != "") {
+	if a.NeedsCheck && (!stagedMode(a.Intent.Mode) || a.State != received || a.Removal == "" || a.Reason != "") {
 		return false
 	}
 	if a.Removal != "" {
-		if !a.Intent.Loopback || a.Response != "" || a.State != received && a.State != invalid || a.Removal != "clearing" && a.Removal != "cleared" {
+		if !a.Intent.storesResponse() || a.Response != "" || a.State != received && a.State != invalid || a.Removal != "clearing" && a.Removal != "cleared" {
 			return false
 		}
-	} else if a.Intent.Loopback && a.State == received {
+	} else if a.Intent.storesResponse() && a.State == received {
 		if a.Response == "" || len(a.Response) > 64<<10 || hashBytes([]byte(a.Response)) != a.Answer {
 			return false
 		}
@@ -237,6 +242,11 @@ func readAttempt(d *local.Data, id string) (attempt, error) {
 
 // 调用者持有数据根的提交锁。快照保存错误可能发生在发布后，只能重新查账。
 func writeAttempt(d *local.Data, a attempt) (attempt, error) {
+	return commitAttempt(d, a, nil)
+}
+
+// 新回执或补记用量在重写暂存时必须持有发布复核函数。
+func commitAttempt(d *local.Data, a attempt, current func() bool) (attempt, error) {
 	if a.failed() && a.Failure == "" {
 		a.Failure = hashBytes([]byte(rand.Text()))
 	}
@@ -248,8 +258,11 @@ func writeAttempt(d *local.Data, a attempt) (attempt, error) {
 		return attempt{}, ErrInvalid
 	}
 	var s local.Snapshot
-	if a.Intent.Mode == "isolated" && a.Response != "" {
-		s, err = d.SaveStagedResponse(a.ID, a.revision, b)
+	if stagedMode(a.Intent.Mode) && a.Response != "" {
+		s, err = d.SaveStagedResponse(a.ID, a.revision, b, current)
+		if errors.Is(err, local.ErrStageExpired) {
+			return attempt{}, err
+		}
 	} else {
 		s, err = d.SaveSnapshot("attempts", a.ID, a.revision, b)
 	}
@@ -291,7 +304,7 @@ func (q Request) prepare(ctx context.Context, d *local.Data, c intent, grant per
 	if err := previous.check(grant.retry); err != nil {
 		return attempt{}, false, err
 	}
-	a, err := writeAttempt(d, attempt{Schema: 1, ID: attemptID(c.Job), Simulation: true, Started: time.Now().UTC(), Intent: c, Resumed: previous.limit, State: prepared})
+	a, err := writeAttempt(d, attempt{Schema: 1, ID: attemptID(c.Job), Simulation: c.Mode != "live", Started: time.Now().UTC(), Intent: c, Resumed: previous.limit, State: prepared})
 	return a, err == nil, err
 }
 

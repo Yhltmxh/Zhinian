@@ -55,7 +55,7 @@ type WordBatch struct {
 	// result 只在本机核实原件和原建议，不向工作台交付结果指纹。
 	result wordResult
 	record string
-	// stage 只为隔离回答在原件仍固定时做最后一次复核，绝不序列化。
+	// stage 只为协议回答在原件仍固定时做最后一次复核，绝不序列化。
 	stage policy.Staged
 	// origins 只存核对时计算的字段摘要，不能用相同选区加伪造的标题代替原件。
 	origins []policy.WordOrigin
@@ -63,7 +63,7 @@ type WordBatch struct {
 	attempt WordAttempt
 }
 
-// ExtractWords 从一个本地选择或一份完整的离线回答核对候选。二者互斥。
+// ExtractWords 从一个本地选择或一份完整的建议数组核对候选。二者互斥。
 // 不访问文件、不请求模型。此处成功不代表可以展示、保存或纳入词表。
 func ExtractWords(fields []WordInput, pick *WordPick, raw []byte) (WordBatch, error) {
 	if len(fields) == 0 || len(fields) > 65 || (pick != nil && len(fields[0].Text) > 512) || (pick == nil) == (raw == nil) {

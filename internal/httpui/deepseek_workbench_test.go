@@ -3,12 +3,14 @@ package httpui
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
 	"flag"
 	"fmt"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -25,7 +27,14 @@ var workbenchCase = flag.String("offline-sample", "", "隔离工作台合成样�
 
 // 默认自动从 Go 签收并核实。浏览器另从独立进程交接，真正结束进程后才允许重开。
 func TestDeepSeekWorkbench(t *testing.T) {
-	sample := *workbenchCase
+	sample, service := strings.CutPrefix(*workbenchCase, "service-")
+	sample, custom := strings.CutPrefix(sample, "custom-")
+	if custom && (!service || (sample != "first" && sample != "second" && sample != "intent" && sample != "visibility")) {
+		t.Fatal("未知自定义服务样本")
+	}
+	if service && sample != "daily" && sample != "resume" && sample != "first" && sample != "second" && sample != "intent" && sample != "visibility" && sample != "decline" && sample != "cancel" && sample != "lost" {
+		t.Fatal("不支持的正式路径合成样本")
+	}
 	root := t.TempDir()
 	var output, vault string
 	if sample != "" {
@@ -40,7 +49,7 @@ func TestDeepSeekWorkbench(t *testing.T) {
 			output = filepath.Join(root, "output")
 		case "intent", "other", "manual":
 			output = filepath.Join(root, "output")
-		case "first", "second", "close", "start-go", "continue", "cancel", "lost", "check-go", "finish-go":
+		case "daily", "resume", "first", "second", "close", "start-go", "continue", "cancel", "lost", "check-go", "finish-go":
 		default:
 			t.Fatal("未知试用样本")
 		}
@@ -60,6 +69,12 @@ func TestDeepSeekWorkbench(t *testing.T) {
 	name := sample
 	if name == "finish-go" {
 		name = "continue"
+	}
+	if custom {
+		name = "custom-" + name
+	}
+	if service {
+		name = "service-" + name
 	}
 	a, receiver := newReceiver(t, d, name)
 	startOfflineWorker(t, &Server{App: a})
@@ -94,12 +109,19 @@ func TestDeepSeekWorkbench(t *testing.T) {
 	runWorkbench(t, a, receiver, d, sample)
 }
 
+func workbenchMode() string {
+	if strings.HasPrefix(*workbenchCase, "service-") {
+		return "live"
+	}
+	return "isolated"
+}
+
 // 由 Go 重读原轮次和三项 Token，用原任务追溯回答，不能从接收端或浏览器缓存补出记录。
 func checkGoChat(t *testing.T, a *app.App, sample string) app.ChatView {
 	t.Helper()
 	ctx := t.Context()
 	list, err := a.ListChats(ctx)
-	if err != nil || a.ConfirmDelivery(ctx, list) != nil || len(list.Sessions) != 1 || list.Mode != "isolated" {
+	if err != nil || a.ConfirmDelivery(ctx, list) != nil || len(list.Sessions) != 1 || list.Mode != workbenchMode() {
 		t.Fatal("原会话不可重开")
 	}
 	names := []string{sample}
@@ -110,11 +132,14 @@ func checkGoChat(t *testing.T, a *app.App, sample string) app.ChatView {
 		names = []string{"start-go", "continue"}
 	}
 	v, err := a.ChatTurns(ctx, list.Sessions[0].ID)
-	if err != nil || a.ConfirmDelivery(ctx, v) != nil || len(v.Turns) != len(names) || len(v.Usage.Tasks) != len(names) {
+	if err != nil || a.ConfirmDelivery(ctx, v) != nil || v.Usage.Simulation != (workbenchMode() == "isolated") || len(v.Turns) != len(names) || len(v.Usage.Tasks) != len(names) {
 		t.Fatal("会话轮次不符")
 	}
 	for i, row := range v.Turns {
 		expected := sampleResponse(names[i])
+		if strings.HasPrefix(*workbenchCase, "service-custom-") && (!row.Task.Custom || !row.Recipient.Profile.Custom || row.Recipient.Profile.Provider != "合成平台" || row.Recipient.Profile.Name != "sample/chat:1" || row.Recipient.Profile.Endpoint != "https://api.synth.test:8443/v1/chat/completions" || len(v.Usage.Models) != 1 || !v.Usage.Models[0].Custom) {
+			t.Fatal("历史接收方或模型用量随现行设置改变")
+		}
 		if row.Question != expected.turns[len(expected.turns)-1] || row.Answer != expected.answer || row.Task.ID != row.Job || row.Task.State != "completed" || len(row.History) != i || i == 1 && row.History[0] != v.Turns[0].Job {
 			t.Fatal("未重读完整的原始一轮")
 		}
@@ -130,7 +155,16 @@ func checkGoChat(t *testing.T, a *app.App, sample string) app.ChatView {
 func checkUsage(t *testing.T, u model.TaskUsage, s localAnswer) {
 	t.Helper()
 	v := u.Totals
-	if u.State != "received" || u.RequestNumber != "trial-request-"+strconv.Itoa(s.number) || v.Count != 1 || v.Uncertain != 0 || v.Input.Known != strconv.Itoa(s.input) || v.Output.Known != strconv.Itoa(s.output) || v.Total.Known != strconv.Itoa(s.input+s.output) || v.Input.Missing+v.Output.Missing+v.Total.Missing != 0 {
+	number := strconv.Itoa(s.number)
+	if workbenchMode() == "live" {
+		digest := func(id string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(id))) }
+		if u.RequestNumber != "" || u.ResponseDigest != digest("trial-"+number) || u.RequestDigest != digest("trial-request-"+number) {
+			t.Fatal("原回执的正式摘要不符")
+		}
+	} else if u.RequestNumber != "trial-request-"+number || u.RequestDigest != "" || u.ResponseDigest != "" {
+		t.Fatal("试用编号与正式回执混淆")
+	}
+	if u.State != "received" || v.Count != 1 || v.Uncertain != 0 || v.Input.Known != strconv.Itoa(s.input) || v.Output.Known != strconv.Itoa(s.output) || v.Total.Known != strconv.Itoa(s.input+s.output) || v.Input.Missing+v.Output.Missing+v.Total.Missing != 0 {
 		t.Fatal("原请求与三项用量不符")
 	}
 }
@@ -163,7 +197,7 @@ func finishFromGo(t *testing.T, a *app.App, v app.ChatView) {
 	checkGoChat(t, a, "continue")
 }
 
-// 测试驱动与工作台只共用已配对的 HTTP 入口。控制管道只报告计数、解除接收等待或退出。
+// 控制管道只供测试进程使用，不接受自定义请求或密钥。
 // 终端显示和正式启动器相同的临时配对信息，不把地址和配对码写入测试日志。
 func runWorkbench(t *testing.T, a *app.App, receiver *receiver, d *local.Data, sample string) {
 	t.Helper()
@@ -191,6 +225,22 @@ func runWorkbench(t *testing.T, a *app.App, receiver *receiver, d *local.Data, s
 	scanner := bufio.NewScanner(os.Stdin)
 	for scanner.Scan() {
 		switch scanner.Text() {
+		case "linux-fixture":
+			// 先在无 DPAPI 的主机核实真实保护失败且没有降级，再由 Go 独立装配回环样本。
+			// Windows 必须走工作台的保存与重启路径，不能使用这个夹具。
+			v, err := a.ModelAccess(t.Context())
+			slot, key := "global", v.Keys.Global
+			if receiver.custom && (sample == "intent" || sample == "visibility") {
+				slot, key = "dictionary", v.Keys.Dictionary
+			}
+			if runtime.GOOS != "linux" || err != nil || v.Mode != "live" || key.State != "missing" || key.Version == "" {
+				t.Fatal("无法核对当前用户保护失败后的状态")
+			}
+			_, err = a.ChangeModelKey(t.Context(), app.KeyChange{Live: true, Revision: v.Keys.Revision, Expected: key.Version, Slot: slot, Action: "memory"})
+			if err != nil {
+				t.Fatal("不能装配本机测试凭据")
+			}
+			fmt.Println("已装配合成样本")
 		case "counts":
 			fmt.Println("计数", receiver.wire.Handoffs(), receiver.arrived.Load(), receiver.valid.Load())
 		case "release":
@@ -213,6 +263,46 @@ func runWorkbench(t *testing.T, a *app.App, receiver *receiver, d *local.Data, s
 func checkWorkbench(t *testing.T, a *app.App, d *local.Data, sample string) {
 	t.Helper()
 	switch sample {
+	case "daily", "resume":
+		meta, err := a.ListChats(t.Context())
+		if err != nil || len(meta.Sessions) != 2 || meta.Sessions[0].Title != "" || meta.Sessions[1].Title != "" || a.ConfirmDelivery(t.Context(), meta) != nil {
+			t.Fatal("通用会话列表不能包含首问")
+		}
+		sessions, err := a.ChatHistory(t.Context())
+		if err != nil || len(sessions.Sessions) != 2 || a.ConfirmDelivery(t.Context(), sessions) != nil {
+			t.Fatal("普通对话会话数错误")
+		}
+		for _, s := range sessions.Sessions {
+			v, err := a.ChatTurns(t.Context(), s.ID)
+			if err != nil || a.ConfirmDelivery(t.Context(), v) != nil {
+				t.Fatal("普通对话读取失败")
+			}
+			indices := []int{0, 1, 2}
+			history := []int{0, 1, 0}
+			if s.Title == "新话题，问候一下" {
+				indices, history = []int{3}, []int{0}
+			} else if s.Title != walk {
+				t.Fatal("非首问标题")
+			} else if sample == "resume" {
+				indices = append(indices, 4)
+				history = append(history, 3)
+			}
+			if len(v.Turns) != len(indices) || len(v.Usage.Tasks) != len(indices) {
+				t.Fatal("轮次与用量总数错误")
+			}
+			for i, idx := range indices {
+				row := v.Turns[i]
+				scope := dailyAnswers()[idx]
+				if row.Answer != scope.answer || row.Question != scope.turns[len(scope.turns)-1] || len(row.History) != history[i] {
+					t.Fatal("普通问答上文或回复错误")
+				}
+				pos := slices.IndexFunc(v.Usage.Tasks, func(u model.TaskUsage) bool { return u.Job == row.Job })
+				if pos < 0 {
+					t.Fatal("没有尝试记录")
+				}
+				checkUsage(t, v.Usage.Tasks[pos], scope)
+			}
+		}
 	case "first", "second", "start-go", "continue", "close", "lost", "finish-go", "check-go":
 		if sample == "check-go" {
 			sample = "continue"
@@ -251,6 +341,21 @@ func checkWorkbench(t *testing.T, a *app.App, d *local.Data, sample string) {
 		v, err := a.ListModelJobs(t.Context())
 		if err != nil || v.Gap || len(v.Jobs) != 1 || len(v.Usage.Tasks) != 1 {
 			t.Fatal("不能核实唯一请求")
+		}
+		if workbenchMode() == "live" {
+			if !v.Live || v.Simulation || v.Usage.Simulation {
+				t.Fatal("正式建议混入了模拟统计")
+			}
+			if sample == "visibility" {
+				list, e := a.ListIME(t.Context())
+				if e != nil || list.Revision != 0 {
+					t.Fatal("未确认就改动了词表")
+				}
+				batch, e := a.ModelCandidates(t.Context(), app.ModelReview{Job: v.Jobs[0].ID})
+				if e != nil || batch.Mode != "live" || !batch.Saved || batch.Read == "" || len(batch.Items) != 2 || batch.Items[0].Source != "重庆银行接口联调" || batch.Items[1].Source != "PostgreSQL" || a.ConfirmDelivery(t.Context(), batch) != nil {
+					t.Fatal("按原任务重读建议或出处失败")
+				}
+			}
 		}
 		if sample == "empty" || sample == "visibility" {
 			checkUsage(t, v.Usage.Tasks[0], sampleResponse(sample))

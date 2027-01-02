@@ -124,3 +124,40 @@ func TestCompletionResponseKeepsAttributableUsage(t *testing.T) {
 		}
 	}
 }
+
+func TestCompletionFailedStatusReceipt(t *testing.T) {
+	for code, expected := range map[int]string{401: "refused", 429: "limit", 500: "timeout", 503: "timeout"} {
+		r := completionReply(code, "application/json", []byte(plainResponse), "sample-1")
+		if r.Content != "" || r.Finish != expected || r.responseID != hashBytes([]byte("synthetic-id")) || usageOf([]byte(r.Usage)).counts().Total != 150 {
+			t.Error("失败状态的送达、用量和标识未独立处理", code)
+		}
+		for _, bad := range []string{strings.Replace(plainResponse, "sample-1", "other", 1), strings.Replace(plainResponse, "synthetic-id", "bad id", 1), strings.Replace(plainResponse, "chat.completion", "other", 1)} {
+			r = completionReply(code, "application/json", []byte(bad), "sample-1")
+			if r.responseID != "" || r.Usage != "" || r.Content != "" || r.Finish != expected {
+				t.Error("保留无法归属的服务回执", code)
+			}
+		}
+	}
+}
+
+func TestFailureReceiptOptionalIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		member string
+		keep   bool
+	}{
+		{"", true}, {`"id":"ok","object":"chat.completion",`, true},
+		{`"id":"",`, false}, {`"id":null,`, false},
+		{`"object":"",`, false}, {`"object":null,`, false},
+	} {
+		raw := []byte(`{` + tc.member + `"model":"sample-1","usage":{"total_tokens":0}}`)
+		v := completionReply(429, "application/json", raw, "sample-1")
+		if v.Finish != "limit" || v.Content != "" || (usageOf([]byte(v.Usage)).counts().Total == 0) != tc.keep {
+			t.Error("错误身份与省略字段混淆", tc.member)
+		}
+	}
+}
+
+// 固定协议的旧用例只给出模型名，不能借用自定义服务允许的元数据。
+func completionReply(status int, media string, raw []byte, model string) Reply {
+	return Profile{Name: model}.readReply(status, media, raw)
+}

@@ -25,8 +25,12 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 		s.sendReading(w, r, v, err)
 		return
 	}
-	if r.Method == "GET" && r.URL.Path == "/api/chat/sessions" {
-		v, err := s.App.ListChats(ctx)
+	if r.Method == "GET" && (r.URL.Path == "/api/chat/sessions" || r.URL.Path == "/api/chat/history") {
+		list := s.App.ListChats
+		if r.URL.Path == "/api/chat/history" {
+			list = s.App.ChatHistory
+		}
+		v, err := list(ctx)
 		s.sendReading(w, r, v, err)
 		return
 	}

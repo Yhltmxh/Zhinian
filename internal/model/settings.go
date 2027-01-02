@@ -1,4 +1,4 @@
-// Package model 管理模型选项、本机请求预览、离线尝试和 Token 用量。当前只用合成凭据和离线传输替身。
+// Package model 管理模型选项、请求预览、单次传输、尝试和 Token 用量。正式派发只经 Call 交给 Windows 核对过的接收方。
 package model
 
 import (
@@ -28,9 +28,11 @@ type Profile struct {
 	ContextTokens int `json:"contextTokens"`
 	// OutputTokens 是一次回答的最大 Token 数，不是已用量。
 	OutputTokens int `json:"outputTokens"`
+	// Custom 必须在选用自定义服务时明示。旧设置和预设不编码此字段，保留既有快照和回执指纹。
+	Custom bool `json:"custom,omitzero"`
 }
 
-// Profiles 只覆盖已有的词典场景，配置不包含授权。
+// Profiles 提供全局设置和可选的词典专用设置，配置不包含授权。
 type Profiles struct {
 	// Global 为必须明确设置的默认接收方。
 	Global Profile `json:"global"`

@@ -1,14 +1,14 @@
-/** 工作台只能查询凭据状态和请求本机录入。密钥不属于任何页面数据结构。 */
+/** 查询与广播不包含凭据内容。录入值只在专用表单提交时交给本机。 */
 import { count, invalid, record } from "../api.ts";
 import { digest } from "../permissions.ts";
 
-/** 空标记沿用旧演示，普通实例只核对预览，测试程序才能派发到本机。 */
-export type Mode = "" | "local" | "isolated";
+/** 空标记沿用旧演示，local 只预览，isolated 仅本机试验，live 允许逐次批准正式派发。 */
+export type Mode = "" | "local" | "isolated" | "live";
 
 /** 限定可展示的本机状态。 */
 export const stateText = {
   missing: "未配置",
-  different: "与当前账号不符",
+  different: "与当前接收方不符",
   memory: "仅本次运行",
   protected: "已在本机保存",
 };
@@ -38,7 +38,8 @@ export function access(v: unknown) {
   )
     return invalid();
   const { mode, keys } = v;
-  if (mode !== "" && mode !== "local" && mode !== "isolated") return invalid();
+  if (mode !== "" && mode !== "local" && mode !== "isolated" && mode !== "live")
+    return invalid();
   const revision = v.keys.revision;
   if (mode === "") {
     for (const k of [keys.global, keys.dictionary])
@@ -74,7 +75,7 @@ export const accessQuery = {
   parse: access,
 };
 
-/** 凭据移除、换钥、停用覆盖或账号不匹配时，撤下旧预览。 */
+/** 凭据移除、换钥、停用覆盖或接收方不匹配时，撤下旧预览。 */
 export function currentKey(
   v: Access | null | undefined,
   override: boolean,

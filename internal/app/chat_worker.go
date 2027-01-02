@@ -13,7 +13,7 @@ import (
 // 打开会话只核对本会话的任务和原尝试。其他模式的中断不能阻止纯本机查询。
 func (a *App) sessionUsage(ctx context.Context, jobs []chatRecord) (model.Report, error) {
 	if len(jobs) == 0 {
-		return model.Report{Simulation: true}, ctx.Err()
+		return model.Report{Simulation: a.service == nil}, ctx.Err()
 	}
 	report, err := model.UsageReport(ctx, a.data)
 	if err != nil {
@@ -32,7 +32,7 @@ func (a *App) sessionUsage(ctx context.Context, jobs []chatRecord) (model.Report
 			return model.Report{}, ErrStorage
 		}
 	}
-	return report, nil
+	return report.ForMode(a.mode()), nil
 }
 
 // 问答与理解本句均不使用笔记证据。预览和派发仍需核对所有模式的未决任务和同服务限流。
@@ -114,7 +114,7 @@ func (a *App) CancelChat(ctx context.Context, c ModelCancellation) (ModelJob, er
 	if a.inFlight.approval == r.Job.Approval && a.inFlight.cancel != nil {
 		a.inFlight.cancel()
 	}
-	if a.trial != nil {
+	if a.protocol() {
 		a.notifyCleanup()
 	}
 	return saved.Job.forView(), err
@@ -177,7 +177,7 @@ func (a *App) restoreChat(ctx context.Context, r chatRecord) (model.Request, cha
 		return model.Request{}, chat.Turn{}, ErrConflict
 	}
 	req.Job, req.Approval = r.Job.ID, r.Job.Approval
-	if r.Recipient.Mode == "isolated" {
+	if r.Recipient.Stages() {
 		req.CheckTurn = func() bool { return a.originalTurnLocked(r) }
 	}
 	return req, t, nil
@@ -236,8 +236,8 @@ func (a *App) processChat(ctx context.Context, want chatRecord) error {
 		var send model.Transport
 		var work context.Context
 		var cancel context.CancelFunc
-		if a.trial != nil {
-			send = a.trial
+		if a.protocol() {
+			send = a.transport()
 			work, cancel = context.WithCancel(ctx)
 		} else {
 			transfer := a.transfer
@@ -257,7 +257,7 @@ func (a *App) processChat(ctx context.Context, want chatRecord) error {
 		cancel()
 		a.mu.Lock()
 		a.inFlight = modelFlight{}
-		if a.trial != nil {
+		if a.protocol() {
 			a.notifyCleanup()
 		}
 		r, err = a.readChatJob(r.Job.ID)
@@ -284,7 +284,7 @@ func (a *App) processChat(ctx context.Context, want chatRecord) error {
 			state = "not_sent"
 		}
 	case "received":
-		if r.Recipient.Mode == "isolated" {
+		if r.Recipient.Stages() {
 			return a.finishIsolatedChat(ctx, r, out)
 		}
 		state = "restricted"
