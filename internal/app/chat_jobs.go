@@ -111,7 +111,7 @@ func (r chatRecord) valid() bool {
 	if !r.Recipient.Valid() || r.Recipient.Mode == "local" {
 		return false
 	}
-	if r.Schema != 1 || r.Recipient.Revision == 0 || !digestID.MatchString(r.Evidence) || j.Created.IsZero() || j.Revision == 0 || j.Model == "" || j.Model != r.Recipient.Profile.Name || j.Cancelled != (r.Cancel != nil) || r.Seq == 0 || (r.Step != policy.Ask && r.Step != policy.Understand) || r.Step == policy.Ask && r.Recipient.Override {
+	if r.Schema != 1 || r.Recipient.Revision == 0 || !digestID.MatchString(r.Evidence) || j.Created.IsZero() || j.Revision == 0 || j.Model == "" || j.Model != r.Recipient.Profile.Name || j.Custom != r.Recipient.Profile.Custom || j.Cancelled != (r.Cancel != nil) || r.Seq == 0 || (r.Step != policy.Ask && r.Step != policy.Understand) || r.Step == policy.Ask && r.Recipient.Override {
 		return false
 	}
 	for _, id := range []string{r.Session, j.ID, r.Input, r.Scope, r.Result, r.Command} {
@@ -423,7 +423,7 @@ func (a *App) SubmitChat(ctx context.Context, c ChatSubmission) (ModelJob, error
 		return ModelJob{}, chatError(err)
 	}
 	rec := chatRecord{
-		Job:     ModelJob{ID: id, Approval: grant.ID, Model: v.Recipient.Profile.Name, Created: time.Now().UTC()},
+		Job:     ModelJob{ID: id, Approval: grant.ID, Model: v.Recipient.Profile.Name, Custom: v.Recipient.Profile.Custom, Created: time.Now().UTC()},
 		Session: c.Session, Read: req.Dialogue.Read, Store: req.Dialogue.Store, Recipient: v.Recipient, Step: plan.Step(), Seq: c.Revision + 1,
 		Schema: 1, Intake: c.Intake, Evidence: plan.Evidence()[0], Command: cmd, Input: c.Input.Digest(), Scope: v.Scope, Result: result}
 	saved, err := a.saveChatJob(rec, "queued")

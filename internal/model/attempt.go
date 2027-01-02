@@ -55,6 +55,8 @@ type intent struct {
 	Service string `json:"service"`
 	// Model 是用户核对过的模型标识，汇总时不得改用最新设置。
 	Model string `json:"model"`
+	// Custom 只标识已核实的自定义正式服务。旧尝试与预设保持原编码。
+	Custom bool `json:"custom,omitzero"`
 	// Request 由调用入口从最终不可变载荷计算，不存请求正文。
 	Request string `json:"request"`
 	// Result 用于匹配已有回答。笔记建议按内容和模型策略复用，问答还绑定会话、轮次与读写许可。
@@ -70,11 +72,11 @@ func hashBytes(b []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// 旧回环协议和两种 DeepSeek 传输都从原回执恢复，固定演示不保存回答副本。
+// 旧回环协议、隔离试验和正式服务都从原回执恢复，固定演示不保存回答副本。
 func (c intent) storesResponse() bool { return c.Loopback || c.Mode == "live" }
 
 func (c intent) valid() bool {
-	if c.Mode != "" && (!stagedMode(c.Mode) || (c.Mode == "isolated") != c.Loopback) {
+	if c.Custom && c.Mode != "live" || c.Mode != "" && (!stagedMode(c.Mode) || (c.Mode == "isolated") != c.Loopback) {
 		return false
 	}
 	if c.Retry != "" && !digestPattern.MatchString(c.Retry) {

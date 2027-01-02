@@ -45,6 +45,8 @@ type ModelJob struct {
 	Created time.Time `json:"created"`
 	// Model 在签收时固定。交付旧演示任务时用 model.DisplayName 遮蔽疑似凭据的名称，核账须读原任务。
 	Model string `json:"model"`
+	// Custom 与签收时的接收方一致。缺省沿用旧任务的演示或预设校验。
+	Custom bool `json:"custom,omitzero"`
 }
 
 // 只转换交付副本。核对旧任务、处理重交和保存修订仍用原始模型名。
@@ -92,7 +94,7 @@ type modelRecord struct {
 
 func (r modelRecord) valid() bool {
 	j := r.Job
-	if r.Schema != 1 || !digestID.MatchString(j.ID) || !grantName.MatchString(j.Approval) || j.Created.IsZero() || !digestID.MatchString(r.Command) || !digestID.MatchString(r.Result) || r.Recipient.Revision == 0 || j.Model != r.Recipient.Profile.Name {
+	if r.Schema != 1 || !digestID.MatchString(j.ID) || !grantName.MatchString(j.Approval) || j.Created.IsZero() || !digestID.MatchString(r.Command) || !digestID.MatchString(r.Result) || r.Recipient.Revision == 0 || j.Model != r.Recipient.Profile.Name || j.Custom != r.Recipient.Profile.Custom {
 		return false
 	}
 	if !r.Recipient.Valid() || r.Recipient.Mode == "local" {
@@ -363,7 +365,7 @@ func (a *App) SubmitModel(ctx context.Context, c ModelSubmission) (ModelJob, err
 		if !fresh || receipt.Revoked {
 			return ErrConflict
 		}
-		r := modelRecord{Schema: 1, Job: ModelJob{ID: id, Approval: receipt.ID, Created: time.Now().UTC(), Model: v.Recipient.Profile.Name}, Command: cmd, Selection: in.selection, Evidence: plan.Evidence(), Recipient: v.Recipient, Result: result}
+		r := modelRecord{Schema: 1, Job: ModelJob{ID: id, Approval: receipt.ID, Created: time.Now().UTC(), Model: v.Recipient.Profile.Name, Custom: v.Recipient.Profile.Custom}, Command: cmd, Selection: in.selection, Evidence: plan.Evidence(), Recipient: v.Recipient, Result: result}
 		saved, e := a.saveModel(r, "queued")
 		if e != nil {
 			return e

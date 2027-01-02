@@ -4,7 +4,7 @@ import { digest, type Head } from "../permissions.ts";
 import {
   recipient,
   protocolDispatch,
-  deepSeekModel,
+  serviceModel,
   type Choices,
 } from "../models/options.ts";
 import type { Mode } from "../models/credentials.ts";
@@ -81,10 +81,17 @@ function isState(state: unknown): state is State {
 }
 
 /** 签收和停止都按原轮次核对，不将等待中的请求当作回答。 */
-export function chatTask(v: unknown, model: string, id?: string) {
+export function chatTask(
+  v: unknown,
+  model: string,
+  id?: string,
+  custom?: boolean,
+) {
   if (
     !record(v) ||
-    Object.keys(v).length !== 7 ||
+    Object.keys(v).length !== 7 + Number("custom" in v) ||
+    ("custom" in v && v.custom !== true) ||
+    (custom !== undefined && !!v.custom !== custom) ||
     !digest(v.id) ||
     (id !== undefined && v.id !== id) ||
     !count(v.revision) ||
@@ -114,6 +121,7 @@ export function chatTask(v: unknown, model: string, id?: string) {
     created: v.created,
     approval: v.approval,
     label: states[state],
+    ...(v.custom === true ? { custom: true } : {}),
   };
 }
 
@@ -166,7 +174,12 @@ function turn(v: unknown, completed: string[], mode: Mode) {
     return invalid();
   const intent = v.step === "dictionary.intent";
   const target = recipient(v.recipient, intent, mode);
-  const task = chatTask(v.task, target.profile.name, v.job);
+  const task = chatTask(
+    v.task,
+    target.profile.name,
+    v.job,
+    !!target.profile.custom,
+  );
   const answer = v.answer;
   const done = task.state === "completed";
   if (
@@ -360,7 +373,9 @@ export function chatJobs(v: unknown) {
   );
   if (
     (((!v.simulation && !v.live) || v.gap) && summary.overall.count) ||
-    (v.live && summary.models.some((g) => !deepSeekModel(g.model))) ||
+    summary.models.some((g) =>
+      v.live ? !serviceModel(g.model, !!g.custom) : !!g.custom,
+    ) ||
     (!v.gap && jobs.some((j) => j.task.state === "paused"))
   )
     return invalid();

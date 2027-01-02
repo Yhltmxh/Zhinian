@@ -28,6 +28,10 @@ var workbenchCase = flag.String("offline-sample", "", "隔离工作台合成样�
 // 默认自动从 Go 签收并核实。浏览器另从独立进程交接，真正结束进程后才允许重开。
 func TestDeepSeekWorkbench(t *testing.T) {
 	sample, service := strings.CutPrefix(*workbenchCase, "service-")
+	sample, custom := strings.CutPrefix(sample, "custom-")
+	if custom && (!service || (sample != "first" && sample != "second" && sample != "intent" && sample != "visibility")) {
+		t.Fatal("未知自定义服务样本")
+	}
 	if service && sample != "daily" && sample != "resume" && sample != "first" && sample != "second" && sample != "intent" && sample != "visibility" && sample != "decline" && sample != "cancel" && sample != "lost" {
 		t.Fatal("不支持的正式路径合成样本")
 	}
@@ -65,6 +69,9 @@ func TestDeepSeekWorkbench(t *testing.T) {
 	name := sample
 	if name == "finish-go" {
 		name = "continue"
+	}
+	if custom {
+		name = "custom-" + name
 	}
 	if service {
 		name = "service-" + name
@@ -130,6 +137,9 @@ func checkGoChat(t *testing.T, a *app.App, sample string) app.ChatView {
 	}
 	for i, row := range v.Turns {
 		expected := sampleResponse(names[i])
+		if strings.HasPrefix(*workbenchCase, "service-custom-") && (!row.Task.Custom || !row.Recipient.Profile.Custom || row.Recipient.Profile.Provider != "合成平台" || row.Recipient.Profile.Name != "sample/chat:1" || row.Recipient.Profile.Endpoint != "https://api.synth.test:8443/v1/chat/completions" || len(v.Usage.Models) != 1 || !v.Usage.Models[0].Custom) {
+			t.Fatal("历史接收方或模型用量随现行设置改变")
+		}
 		if row.Question != expected.turns[len(expected.turns)-1] || row.Answer != expected.answer || row.Task.ID != row.Job || row.Task.State != "completed" || len(row.History) != i || i == 1 && row.History[0] != v.Turns[0].Job {
 			t.Fatal("未重读完整的原始一轮")
 		}
@@ -219,10 +229,14 @@ func runWorkbench(t *testing.T, a *app.App, receiver *receiver, d *local.Data, s
 			// 先在无 DPAPI 的主机核实真实保护失败且没有降级，再由 Go 独立装配回环样本。
 			// Windows 必须走工作台的保存与重启路径，不能使用这个夹具。
 			v, err := a.ModelAccess(t.Context())
-			if runtime.GOOS != "linux" || err != nil || v.Mode != "live" || v.Keys.Global.State != "missing" || v.Keys.Global.Version == "" {
+			slot, key := "global", v.Keys.Global
+			if receiver.custom && (sample == "intent" || sample == "visibility") {
+				slot, key = "dictionary", v.Keys.Dictionary
+			}
+			if runtime.GOOS != "linux" || err != nil || v.Mode != "live" || key.State != "missing" || key.Version == "" {
 				t.Fatal("无法核对当前用户保护失败后的状态")
 			}
-			_, err = a.ChangeModelKey(t.Context(), app.KeyChange{Live: true, Revision: v.Keys.Revision, Expected: v.Keys.Global.Version, Slot: "global", Action: "memory"})
+			_, err = a.ChangeModelKey(t.Context(), app.KeyChange{Live: true, Revision: v.Keys.Revision, Expected: key.Version, Slot: slot, Action: "memory"})
 			if err != nil {
 				t.Fatal("不能装配本机测试凭据")
 			}

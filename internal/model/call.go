@@ -146,7 +146,7 @@ type Reply struct {
 
 // Transport 只允许本包提供的传输。先核对实际目的地，接管后才在锁外处理等待和迟到用量。
 type Transport interface {
-	destination() (string, bool)
+	destination(Profile) (string, bool)
 	accept(delivery) func(context.Context) Reply
 }
 
@@ -161,7 +161,7 @@ type delivery struct {
 // Transfer 仅作进程内离线替身。回调由本次尝试绑定，不能自行指定任务或覆盖结果。
 type Transfer func(Recipient, string, func(string) error) func(context.Context) Reply
 
-func (f Transfer) destination() (string, bool) { return "", f != nil }
+func (f Transfer) destination(Profile) (string, bool) { return "", f != nil }
 func (f Transfer) accept(v delivery) func(context.Context) Reply {
 	return f(v.recipient, v.body, v.late)
 }
@@ -171,10 +171,10 @@ func matchesTransport(send Transport, loopback bool, r Recipient) bool {
 	if send == nil {
 		return false
 	}
-	target, valid := send.destination()
+	target, valid := send.destination(r.Profile)
 	if r.Mode == "live" {
 		_, official := send.(*Official)
-		return official && !loopback && valid && target == deepSeekEndpoint && r.Profile.DeepSeek() && r.Target == ""
+		return official && !loopback && valid && target == r.Profile.Endpoint && r.Profile.Service() && r.Target == ""
 	}
 	if r.Mode != "" {
 		_, isTrial := send.(*Trial)
@@ -233,7 +233,7 @@ func call(ctx context.Context, d *local.Data, p *policy.Policy, q Request, send 
 	if err != nil {
 		return nil, err
 	}
-	c := intent{Mode: q.Recipient.Mode, Loopback: q.loopback || q.Recipient.Mode == "isolated", Job: q.Job, Step: plan.Step(), Scope: plan.Digest(), Approval: q.Approval, Recipient: q.Recipient.Fingerprint(), Model: q.Recipient.Profile.Name, Service: q.Recipient.service(), Request: hashBytes([]byte(body)), Result: result, Evidence: plan.Evidence()}
+	c := intent{Mode: q.Recipient.Mode, Loopback: q.loopback || q.Recipient.Mode == "isolated", Job: q.Job, Step: plan.Step(), Scope: plan.Digest(), Approval: q.Approval, Recipient: q.Recipient.Fingerprint(), Model: q.Recipient.Profile.Name, Custom: q.Recipient.Profile.Custom, Service: q.Recipient.service(), Request: hashBytes([]byte(body)), Result: result, Evidence: plan.Evidence()}
 	grant, release, err := p.AcquireTransfer(ctx, q.Approval, plan)
 	if err != nil {
 		return nil, err
@@ -325,7 +325,7 @@ func (q Request) handoff(ctx context.Context, d *local.Data, p *policy.Policy, p
 			return nil, ErrConflict
 		}
 		// 登记后仍可换钥或改设置。与撤销共用锁，重读版本并只在最后一次核对通过时移交认证头。
-		current, err := resolveDeepSeek(d, c.Step != policy.Ask, r.Target, r.Mode == "live")
+		current, err := resolveService(d, c.Step != policy.Ask, r.Target, r.Mode == "live")
 		if err != nil || current != r {
 			return nil, ErrConflict
 		}

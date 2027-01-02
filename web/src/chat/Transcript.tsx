@@ -93,7 +93,12 @@ function Exchange({
                   : "不含上文"}
               </p>
               <p>
-                {turn.recipient.profile.account} · 全局设置第{" "}
+                {turn.recipient.profile.custom && (
+                  <>
+                    <bdi>{turn.recipient.profile.provider}</bdi> ·{" "}
+                  </>
+                )}
+                <bdi>{turn.recipient.profile.account}</bdi> · 全局设置第{" "}
                 {turn.recipient.revision} 版 · 输出上限{" "}
                 {turn.recipient.profile.outputTokens} Token
               </p>

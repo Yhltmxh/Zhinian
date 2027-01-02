@@ -15,7 +15,7 @@ func TestResponseGrantIndependent(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			plan := original.DeepSeek("isolated", sample)
+			plan := original.Completion("isolated", sample)
 			ticket := issuePreview(t, p, plan, "")
 			c.Action = Offline
 			if _, _, err = p.ApproveOffline(ctx, c, plan, plan.Digest(), ticket); err == nil {

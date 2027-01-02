@@ -66,7 +66,11 @@ function Review({ value: v }: { value: Preview }) {
         本轮发送预览 · {v.step === "chat.ask" ? "普通问答" : "词典意图理解"}
       </h3>
       <p>
-        {mode === "live" ? "DeepSeek 正式请求" : mode ? "离线验证" : "离线模拟"}
+        {mode === "live"
+          ? `${p.provider} 正式请求`
+          : mode
+            ? "离线验证"
+            : "离线模拟"}
         ，使用
         {v.recipient.override ? "词典专用" : "全局"}设置第{" "}
         {v.recipient.revision} 版，模板 {v.template}。
@@ -84,11 +88,11 @@ function Review({ value: v }: { value: Preview }) {
       {mode && (
         <p>
           {mode === "live"
-            ? "批准后按上方官方端点发送。"
+            ? "批准后按上方端点发送。"
             : mode === "local"
               ? "当前实例仅预览，尚未连接服务。"
               : "实际接收方为本机 HTTPS 测试程序。"}
-          非流式，关闭思考与工具。输出为
+          {p.custom ? "非流式，不启用工具。" : "非流式，关闭思考与工具。"}输出为
           {v.step === "chat.ask" ? "纯文本" : "单个 JSON 对象"}。
         </p>
       )}
@@ -438,7 +442,7 @@ export function Room({
                 <div className="chat-message">
                   <strong>
                     {v.mode === "live"
-                      ? "DeepSeek 理解建议"
+                      ? `${t.recipient.profile.provider} 理解建议`
                       : v.mode === "isolated"
                         ? "本机接收的建议"
                         : "模拟建议"}{" "}
@@ -477,7 +481,7 @@ export function Room({
                 <Message
                   role={
                     v.mode === "live"
-                      ? "DeepSeek 回答"
+                      ? `${t.recipient.profile.provider} 回答`
                       : v.mode === "isolated"
                         ? "本机接收的回答"
                         : "模拟回答"
@@ -647,7 +651,7 @@ export function Room({
             {checking
               ? "只允许本机临时接收。不会进入问答上文或调用模型。可试「查看词典」「查找 知年」「新增个人词 知年，拼音 zhi nian」「排除 知年」。"
               : v.mode === "live"
-                ? "预览仅在本机核对。签收后会保存输入并向 DeepSeek 发送本次批准的内容。"
+                ? "预览仅在本机核对。签收后会保存输入并向预览中的服务商发送本次批准的内容。"
                 : v.mode
                   ? "预览只将本轮输入临时交给本机。请先配置模型和合成凭据。"
                   : "预览只将本轮输入临时交给本机。签收时保存，后台会继续处理。请先在设置中填入离线示例。"}
@@ -662,6 +666,7 @@ export function Room({
                   <RequestConsent
                     key={live.value.ticket.seal}
                     live={v.mode === "live"}
+                    provider={live.value.recipient.profile.provider}
                     purpose={purpose}
                     scope={questionScope(live, v.turns)}
                     expires={live.value.ticket.expires}

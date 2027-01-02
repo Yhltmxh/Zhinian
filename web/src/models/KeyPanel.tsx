@@ -5,6 +5,8 @@ import type { useAction } from "../action.ts";
 import { access, accessQuery, stateText, type Access } from "./credentials.ts";
 import {
   firstProfile,
+  isService,
+  type Profiles,
   modelQuery,
   savedSettings,
   type Settings,
@@ -24,68 +26,77 @@ interface Props {
 /** 首次保存之前就说明平台数据用途。链接只能由用户主动打开。 */
 export function PlatformNotice({
   live,
+  profiles,
 }: {
+  /** 只对预设展示该平台的官方条款。自定义服务不继承其说明。 */ profiles: Profiles | null;
   /** 普通 Windows 实例可经用户确认后外发。 */ live: boolean;
 }) {
+  const custom = profiles?.global.custom || profiles?.dictionary?.custom;
+  const preset =
+    !profiles?.global.custom ||
+    (profiles.dictionary && !profiles.dictionary.custom);
   return (
-    <p>
-      {live
-        ? "保存设置和录入 Key 不会连接平台。发送内容将交给 DeepSeek，平台可能计费。"
-        : "当前仅用合成资料，尚未连接服务。真实服务由平台计费。"}
-      除另有书面约定，平台可能将加密、去标识化后的输入和输出用于模型训练、评估和改进。请核对
-      <a
-        href="https://cdn.deepseek.com/policies/zh-CN/deepseek-open-platform-terms-of-service.html"
-        target="_blank"
-        rel="noreferrer"
-      >
-        开放平台服务协议
-      </a>
-      、
-      <a
-        href="https://cdn.deepseek.com/policies/zh-CN/deepseek-open-platform-privacy-policy.html"
-        target="_blank"
-        rel="noreferrer"
-      >
-        隐私政策
-      </a>
-      和
-      <a
-        href="https://api-docs.deepseek.com/zh-cn/quick_start/pricing/"
-        target="_blank"
-        rel="noreferrer"
-      >
-        计费说明
-      </a>
-      。不配置也可以在对话中查词、改词。
-    </p>
+    <>
+      <p>
+        {live
+          ? "保存设置和录入 Key 不会连接平台。发送时会把本轮内容交给所选服务商，平台可能计费。"
+          : "当前仅用合成资料，尚未连接服务。真实服务由平台计费。"}
+        {custom &&
+          "自定义服务请先核对下方实际地址、服务商的数据用途、隐私政策和计费。"}
+      </p>
+      {preset && (
+        <p>
+          DeepSeek
+          预设使用官方接口。除另有书面约定，平台可能将加密、去标识化后的输入和输出用于模型训练、评估和改进。请核对
+          <a
+            href="https://cdn.deepseek.com/policies/zh-CN/deepseek-open-platform-terms-of-service.html"
+            target="_blank"
+            rel="noreferrer"
+          >
+            开放平台服务协议
+          </a>
+          、
+          <a
+            href="https://cdn.deepseek.com/policies/zh-CN/deepseek-open-platform-privacy-policy.html"
+            target="_blank"
+            rel="noreferrer"
+          >
+            隐私政策
+          </a>
+          和
+          <a
+            href="https://api-docs.deepseek.com/zh-cn/quick_start/pricing/"
+            target="_blank"
+            rel="noreferrer"
+          >
+            计费说明
+          </a>
+          。不配置也可以在对话中查词、改词。
+        </p>
+      )}
+    </>
   );
 }
 
 /** 同一槽只允许操作打开时的版本。工作台切出或版本变化时销毁旧输入。 */
 interface SlotProps extends Props {
-  /** 全局与词典专用凭据不能混用。 */ slot: "global" | "dictionary";
+  /** 全局与词典专用凭据不能混用。 */ slot: Slot;
+  /** 全页只打开一个槽，切换时销毁原表单。 */ operation: Operation | null;
+  /** 只回传操作类型，绝不传递输入。 */ select: (
+    value: Operation | null,
+  ) => void;
 }
 
 type Operation = "memory" | "protect" | "remove";
-
-// 设置页按修订和版本重建表单，轮询不能把旧输入交给新账号。
-function KeyControls(props: SlotProps) {
-  const { current, settings, slot } = props;
-  const keys = current.keys;
-  if (!keys || keys.revision !== settings.revision) return null;
-  return (
-    <SlotEditor
-      key={[current.mode, slot, keys.revision, keys[slot].version].join("/")}
-      {...props}
-    />
-  );
-}
+type Slot = "global" | "dictionary";
 
 function SlotEditor({
   token,
   settings,
   current,
   slot,
+  operation,
+  select,
   action,
   finish,
   returnToChat,
@@ -94,9 +105,10 @@ function SlotEditor({
   const live = current.mode === "live";
   const isolated = current.mode === "isolated";
   const old = current.keys?.[slot];
-  const [operation, edit] = useState<Operation | null>(
-    live && slot === "global" && old?.state === "missing" ? "protect" : null,
-  );
+  function edit(next: Operation | null) {
+    warn("");
+    select(next);
+  }
   const [warning, warn] = useState("");
   const field = useRef<HTMLInputElement>(null);
   // 直接打开设置时保留页标题焦点，避免打断用户管理后台或其他许可。
@@ -126,7 +138,6 @@ function SlotEditor({
   function cancel() {
     if (field.current) field.current.value = "";
     edit(null);
-    warn("");
   }
   function commit(kind: Operation) {
     if (!old || pending || document.hidden) return;
@@ -134,8 +145,21 @@ function SlotEditor({
     // 仅提交事件取一次明文，不把输入绑定到 React 状态或放进失败回执。
     let key = field.current?.value ?? "";
     if (field.current) field.current.value = "";
-    if (enter && (!key || key.length > 120 || key.trim() !== key)) {
-      warn("请输入完整凭据，不能包含首尾空格或超过 120 个字符。");
+    const limit = live && profile?.custom ? 1024 : 120;
+    // 首次使用预设也要先核对完整的 Bearer 值，避免无效输入触发默认设置写入。
+    if (
+      enter &&
+      (live
+        ? key.length < 8 ||
+          key.length > limit ||
+          !/^[A-Za-z0-9._~+/-]+={0,2}$/u.test(key)
+        : !key || key.length > limit || key.trim() !== key)
+    ) {
+      warn(
+        live
+          ? `请输入 8 至 ${limit} 个字符的 API Key，请勿包含空格、引号或 Bearer 前缀。`
+          : `请输入完整凭据，不能包含首尾空格或超过 ${limit} 个字符。`,
+      );
       field.current?.focus();
       return;
     }
@@ -219,7 +243,7 @@ function SlotEditor({
       },
     );
   }
-  const ready = profile?.provider === "DeepSeek";
+  const ready = isService(profile) && !(isolated && profile?.custom);
   return (
     <div className="key-controls">
       {operation === "remove" ? (
@@ -258,7 +282,7 @@ function SlotEditor({
               disabled={pending}
               placeholder={
                 live
-                  ? "输入 DeepSeek API Key"
+                  ? `输入 ${profile?.provider ?? ""} API Key`
                   : "仅限 ZHINIAN-OFFLINE- 开头的合成值"
               }
             />
@@ -335,9 +359,36 @@ export function Credentials(props: Props) {
   const { settings, current } = props;
   const keys = current.keys;
   if (!keys || keys.revision !== settings.revision) return null;
+  // 轮询可更新状态，但不能把输入交给另一设置或另一凭据版本。
+  return (
+    <CredentialSlots
+      key={[
+        current.mode,
+        keys.revision,
+        keys.global.version,
+        keys.dictionary.version,
+      ].join("/")}
+      {...props}
+    />
+  );
+}
+
+function CredentialSlots(props: Props) {
+  const { settings, current } = props;
+  const keys = current.keys;
+  const [editing, choose] = useState<{
+    slot: Slot;
+    operation: Operation;
+  } | null>(
+    current.mode === "live" &&
+      keys?.global.state === "missing" &&
+      (keys.dictionary.state === "missing" || props.returnToChat)
+      ? { slot: "global", operation: "protect" }
+      : null,
+  );
+  if (!keys) return null;
   const defaults = current.mode === "live" && settings.revision === 0;
-  const hasProfile =
-    defaults || settings.profiles?.global.provider === "DeepSeek";
+  const hasProfile = defaults || isService(settings.profiles?.global);
   if (
     !hasProfile &&
     keys.global.state === "missing" &&
@@ -345,7 +396,7 @@ export function Credentials(props: Props) {
   )
     return null;
   const live = current.mode === "live";
-  const heading = live ? "DeepSeek 本机凭据" : "本机合成凭据";
+  const heading = live ? "模型服务凭据" : "本机合成凭据";
   return (
     <section className="credential-section" aria-label={heading}>
       <h3>{heading}</h3>
@@ -371,17 +422,38 @@ export function Credentials(props: Props) {
             <div className="row spread">
               <strong>
                 {title}
-                {p ? " · " + p.account + " · " + p.name : " · 已停用"}
+                {p ? (
+                  <>
+                    {" "}
+                    · <bdi>{p.provider}</bdi> · <bdi>{p.account}</bdi> ·{" "}
+                    <bdi>{p.name}</bdi>
+                  </>
+                ) : (
+                  " · 已停用"
+                )}
               </strong>
               <span className="tag">{stateText[k.state]}</span>
             </div>
             {p && (
               <small>
-                {p.endpoint} · 上下文 {p.contextTokens} · 输出上限{" "}
+                <bdi>{p.endpoint}</bdi> · 上下文 {p.contextTokens} · 输出上限{" "}
                 {p.outputTokens} Token
               </small>
             )}
-            <KeyControls {...props} slot={slot} />
+            {k.state === "different" && p && (
+              <p>
+                这份凭据与当前服务商、地址或账号不符，已暂停使用。请为上面的接收方更换
+                Key。
+              </p>
+            )}
+            <SlotEditor
+              {...props}
+              slot={slot}
+              operation={editing?.slot === slot ? editing.operation : null}
+              select={(operation) =>
+                choose(operation ? { slot, operation } : null)
+              }
+            />
           </section>
         );
       })}

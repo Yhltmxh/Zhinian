@@ -182,6 +182,8 @@ export function ModelJobs({ token, expire, editor }: Props) {
         );
         if (
           value.id !== job.id ||
+          value.model !== job.model ||
+          value.custom !== job.custom ||
           !value.cancelled ||
           value.revision <= job.revision
         )
@@ -210,7 +212,7 @@ export function ModelJobs({ token, expire, editor }: Props) {
   const title = !data
     ? "词条任务"
     : data.live
-      ? "DeepSeek 词条任务"
+      ? "模型词条任务"
       : "离线词条任务";
   const byJob = new Map(data?.usage.tasks.map((t) => [t.job, t]));
   return (

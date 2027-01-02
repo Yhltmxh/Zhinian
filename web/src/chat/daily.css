@@ -118,6 +118,8 @@
   display: flex;
   flex-direction: column;
   min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
   position: relative;
 }
 .daily-top {
@@ -126,11 +128,27 @@
   border-bottom: 1px solid var(--line);
   padding: 12px 24px;
 }
+/* 自定义模型和主机名允许很长，窄窗仍需留出消息区。原值可在顶栏滚动阅读。 */
+.daily-top:has(small) {
+  align-items: safe center;
+  max-height: clamp(56px, 16dvh, 144px);
+  overflow-y: auto;
+}
+.daily-top small {
+  color: var(--muted);
+  text-align: end;
+}
+.daily-top strong,
+.daily-top small,
+.context-range,
+.chat-disclosure {
+  overflow-wrap: anywhere;
+}
 .daily-top strong {
   font-size: 1.08rem;
 }
 .chat-log {
-  min-height: 0;
+  min-height: 64px;
   flex: 1;
   overflow: auto;
   overscroll-behavior: contain;
@@ -233,7 +251,7 @@
   font-size: 0.9rem;
 }
 .context-range {
-  max-height: min(42vh, 380px);
+  max-height: clamp(88px, min(42dvh, 100dvh - 324px), 380px);
   position: absolute;
   z-index: 1;
   bottom: calc(100% + 6px);
@@ -244,6 +262,15 @@
   overflow: auto;
   border: 1px solid var(--line);
   box-shadow: 0 6px 26px #19373119;
+}
+/* 多行草稿和换址提示会压缩消息区。空间有限时让整个上文面板随正文滚动，
+   避免向上浮出滚动起点，导致用户无法切换范围。 */
+@media (max-height: 720px), (max-width: 760px) {
+  .context-range {
+    position: static;
+    max-height: 36dvh;
+    margin-bottom: 8px;
+  }
 }
 .context-range button[aria-pressed="true"] {
   background: var(--soft);

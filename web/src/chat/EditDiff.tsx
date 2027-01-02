@@ -35,7 +35,7 @@ export function EditDiff({
       {c.origin ? (
         <p>
           {c.origin.mode === "live"
-            ? "DeepSeek 建议"
+            ? "模型建议"
             : c.origin.mode === "local"
               ? "本地挑词"
               : "离线模拟建议"}{" "}

@@ -1,5 +1,5 @@
 /** 页面只提交选项和凭据操作。普通实例在独立表单录入，隔离测试由后台生成合成凭据。 */
-import { useRef, useState } from "react";
+import { useRef, useState, type RefObject } from "react";
 import { feedback, Rejected, request, requestKey } from "../api.ts";
 import { useAction } from "../action.ts";
 import { Credentials, PlatformNotice } from "./KeyPanel.tsx";
@@ -9,7 +9,8 @@ import {
   deepSeek,
   firstProfile,
   modelQuery,
-  profile,
+  profileIssue,
+  isService,
   savedSettings,
   type Profile,
   type Profiles,
@@ -33,25 +34,85 @@ const blank: Profile = {
   name: "",
 };
 
+// 自定义不沿用预设的模型、账号和地址，避免把原服务误作新接收方。
+const custom: Profile = {
+  ...firstProfile,
+  provider: "",
+  account: "我的账号",
+  endpoint: "",
+  name: "",
+  custom: true,
+};
+
+function compatible(mode: Mode, profiles: Profiles | null) {
+  if (!profiles) return false;
+  if (!isService(profiles.global)) return !mode || mode === "local";
+  if (mode === "isolated")
+    return !profiles.global.custom && !profiles.dictionary?.custom;
+  return !!mode;
+}
+
 /** 只编辑一个完整的接收方。关闭覆盖时保留未提交内容直到退出编辑。 */
 interface FieldsProps {
+  /** 只有本机预览和正式实例能在两种服务间切换。 */ mode: Mode;
   /** 说明选项来源，读屏可按组导航。 */ title: string;
   /** 本页未保存的选项。 */ value: Profile;
+  /** 由编辑页保留另一种服务的草稿，开关词典设置时仍可切回。 */ other: RefObject<Profile | null>;
   /** 每次只替换被编辑的这一组。 */ change: (next: Profile) => void;
 }
 
-function Fields({ title, value, change }: FieldsProps) {
-  const fixed = value.provider === "DeepSeek";
+function Fields({ title, value, change, mode, other }: FieldsProps) {
+  const fixed = !value.custom && value.provider === "DeepSeek";
+  // 在同一编辑页来回查看两种配置时，保留各自的草稿，不把一个平台的字段拼到另一个平台上。
+  function select(next: boolean) {
+    if (!!value.custom === next) return;
+    const previous = other.current;
+    other.current = value;
+    change(
+      previous && !!previous.custom === next
+        ? previous
+        : next
+          ? custom
+          : mode === "live"
+            ? firstProfile
+            : deepSeek,
+    );
+  }
   return (
     <fieldset className="model-fields">
       <legend>{title}</legend>
+      {(mode === "live" || mode === "local") && isService(value) && (
+        <section className="provider-choice">
+          <button
+            type="button"
+            aria-pressed={fixed}
+            onClick={() => select(false)}
+          >
+            DeepSeek 预设
+          </button>
+          <button
+            type="button"
+            aria-pressed={!!value.custom}
+            onClick={() => select(true)}
+          >
+            自定义服务商
+          </button>
+        </section>
+      )}
+      {value.custom && (
+        <p>
+          选择支持 Bearer 认证的非流式 Chat Completions
+          接口。请核对域名、服务条款、数据用途和费用。这里只保存设置，不会自动连接。
+        </p>
+      )}
+      {/* 超限时按整段输入报错，避免粘贴被截断后保存成另一接收方。 */}
       <div>
         <label>
           服务商
           <input
             required
-            maxLength={128}
             readOnly={fixed}
+            placeholder={value.custom ? "填写服务商名称" : ""}
             value={value.provider}
             onChange={(e) => change({ ...value, provider: e.target.value })}
           />
@@ -60,7 +121,6 @@ function Fields({ title, value, change }: FieldsProps) {
           账号标识
           <input
             required
-            maxLength={128}
             placeholder="仅填别名"
             value={value.account}
             onChange={(e) => change({ ...value, account: e.target.value })}
@@ -69,13 +129,26 @@ function Fields({ title, value, change }: FieldsProps) {
         <label className="model-endpoint">
           HTTPS 端点
           <textarea
-            readOnly
+            readOnly={!value.custom}
+            required
+            autoCapitalize="none"
+            onChange={(e) => change({ ...value, endpoint: e.target.value })}
             rows={3}
             spellCheck={false}
-            placeholder="完整地址，不带密钥和查询参数"
+            placeholder={
+              value.custom
+                ? "https://api.example.com/v1/chat/completions"
+                : "完整地址，不带密钥和查询参数"
+            }
             value={value.endpoint}
           />
         </label>
+        {value.custom && (
+          <small className="model-endpoint">
+            填写完整接口路径，知年不会自动追加
+            /v1/chat/completions。请勿填写密钥、查询参数或片段。
+          </small>
+        )}
         <label>
           协议
           <select value={value.protocol} disabled>
@@ -95,9 +168,9 @@ function Fields({ title, value, change }: FieldsProps) {
           ) : (
             <input
               required
-              maxLength={128}
               spellCheck={false}
               value={value.name}
+              placeholder={value.custom ? "填写服务商提供的模型 ID" : ""}
               onChange={(e) => change({ ...value, name: e.target.value })}
             />
           )}
@@ -135,6 +208,7 @@ function Fields({ title, value, change }: FieldsProps) {
 
 /** 编辑期间保留进入表单时的原修订，不能读到更新后静默替换。 */
 interface EditorProps {
+  /** 从自定义快捷入口开始编辑，只影响草稿。 */ startCustom: boolean;
   /** 空模式仅允许旧示例。 */ mode: Mode;
   /** 打开表单时的本机设置。 */ initial: Settings;
   /** 等待提交时锁定表单。 */ pending: boolean;
@@ -143,26 +217,46 @@ interface EditorProps {
   /** 返回设置摘要，不提交。 */ close: () => void;
 }
 
-function Editor({ mode, initial, pending, stale, save, close }: EditorProps) {
-  const compatible =
-    initial.profiles &&
-    (initial.profiles.global.provider === "DeepSeek"
-      ? !!mode
-      : mode !== "isolated" && mode !== "live");
+function Editor({
+  mode,
+  initial,
+  startCustom,
+  pending,
+  stale,
+  save,
+  close,
+}: EditorProps) {
+  const useSaved = compatible(mode, initial.profiles);
   const [global, setGlobal] = useState(
-    (compatible && initial.profiles?.global) ||
-      (mode === "live" ? firstProfile : mode ? deepSeek : blank),
+    startCustom
+      ? custom
+      : (useSaved && initial.profiles?.global) ||
+          (mode === "live" ? firstProfile : mode ? deepSeek : blank),
   );
   const [special, setSpecial] = useState<Profile | null>(
-    (compatible && initial.profiles?.dictionary) || null,
+    (useSaved &&
+      (!startCustom || isService(initial.profiles?.global)) &&
+      initial.profiles?.dictionary) ||
+      null,
   );
-  const deep = global.provider === "DeepSeek";
+  // 从快捷入口只替换当前草稿，切回预设时恢复打开页面前的模型、账号与容量。
+  const globalDraft = useRef<Profile | null>(
+    startCustom && useSaved && isService(initial.profiles?.global)
+      ? (initial.profiles?.global ?? null)
+      : null,
+  );
+  const specialDraft = useRef<Profile | null>(null);
+  const service = isService(global);
   const [own, setOwn] = useState(!!special);
   const [error, setError] = useState("");
   function submit() {
-    if (!profile(global) || (own && !profile(special))) {
+    const generalError = profileIssue(global);
+    const specialError = own && special ? profileIssue(special) : "";
+    if (generalError || specialError || (own && !special)) {
       setError(
-        "请核对服务商、账号别名、模型标识和 HTTPS 地址。地址不能含凭据、查询或片段，输出上限须低于上下文容量。",
+        generalError
+          ? "全局默认 · " + generalError
+          : "词典专用 · " + (specialError || "请补全设置。"),
       );
       return;
     }
@@ -183,13 +277,14 @@ function Editor({ mode, initial, pending, stale, save, close }: EditorProps) {
           {mode === "live"
             ? "账号只填便于识别的别名，切勿填写密钥。"
             : "请只填合成示例，不要粘贴密钥。"}
-          保存后须重新核对请求。
+          保存后须重新核对请求。更换服务商、端点或账号别名后，须为该接收方重新录入凭据。
         </p>
-        {mode && !deep && (
+        {mode && !service && (
           <button
             type="button"
             onClick={() => {
               setGlobal(deepSeek);
+              globalDraft.current = specialDraft.current = null;
               setSpecial(null);
               setOwn(false);
               setError("");
@@ -198,11 +293,12 @@ function Editor({ mode, initial, pending, stale, save, close }: EditorProps) {
             改用 DeepSeek
           </button>
         )}
-        {mode !== "isolated" && mode !== "live" && (!compatible || deep) && (
+        {mode !== "isolated" && mode !== "live" && (!useSaved || service) && (
           <button
             type="button"
             onClick={() => {
               setGlobal(example);
+              globalDraft.current = specialDraft.current = null;
               setSpecial(null);
               setOwn(false);
               setError("");
@@ -211,21 +307,35 @@ function Editor({ mode, initial, pending, stale, save, close }: EditorProps) {
             填入离线示例
           </button>
         )}
-        <Fields title="全局默认" value={global} change={setGlobal} />
+        <Fields
+          mode={mode}
+          title="全局默认"
+          value={global}
+          other={globalDraft}
+          change={setGlobal}
+        />
         <label className="row">
           <input
             type="checkbox"
             checked={own}
             onChange={(e) => {
               if (e.target.checked && !special)
-                setSpecial(deep ? deepSeek : global);
+                setSpecial(
+                  global.custom ? custom : service ? deepSeek : global,
+                );
               setOwn(e.target.checked);
             }}
           />
           词典使用专用设置
         </label>
         {own && special ? (
-          <Fields title="词典专用" value={special} change={setSpecial} />
+          <Fields
+            mode={mode}
+            title="词典专用"
+            value={special}
+            other={specialDraft}
+            change={setSpecial}
+          />
         ) : (
           <p>保存后，词典沿用全局默认，已有专用设置将被移除。</p>
         )}
@@ -264,9 +374,9 @@ export function ModelSettings({
   const view = useVisibleQuery(token, expire, modelQuery, verified);
   const access = useVisibleQuery(token, expire, accessQuery, verified);
   const action = useAction(expire);
-  const [initial, setInitial] = useState<(Settings & { mode: Mode }) | null>(
-    null,
-  );
+  const [initial, setInitial] = useState<
+    (Settings & { mode: Mode; startCustom?: true }) | null
+  >(null);
   const [notice, setNotice] = useState("");
   const title = useRef<HTMLHeadingElement>(null);
   function close() {
@@ -341,7 +451,7 @@ export function ModelSettings({
           {!valid
             ? "设置模式待核对"
             : valid.mode === "live"
-              ? "DeepSeek · 本机配置"
+              ? "模型服务 · 本机配置"
               : valid?.mode === "isolated"
                 ? "离线验证 · 本机 HTTPS"
                 : valid?.mode === "local"
@@ -349,8 +459,8 @@ export function ModelSettings({
                   : "仅本机模拟"}
         </span>
       </div>
-      {!valid ? null : valid.mode ? (
-        <PlatformNotice live={valid.mode === "live"} />
+      {!valid || initial ? null : valid.mode ? (
+        <PlatformNotice live={valid.mode === "live"} profiles={saved ?? null} />
       ) : (
         <p>
           可在「词表」用选中的标题和标签预览请求。不会探测端点或调用模型。隔离试用只统计模拟
@@ -372,6 +482,7 @@ export function ModelSettings({
           <div hidden={!view.data || !valid}>
             <Editor
               mode={initial.mode}
+              startCustom={!!initial.startCustom}
               initial={initial}
               pending={action.pending}
               stale={initial.revision !== view.data?.revision}
@@ -395,20 +506,16 @@ export function ModelSettings({
             ) : view.data.revision ? (
               "已有旧版离线设置。请编辑并重新选择本轮支持的配置。"
             ) : valid.mode === "live" ? (
-              "首次保存 API Key 时一并保存下方的全局默认配置。要换模型或账号别名，请先编辑模型设置。"
+              "首次保存 API Key 时一并保存下方的全局默认配置。也可选择自定义服务商，或先编辑模型与账号。"
             ) : valid.mode ? (
-              "尚未设置。选择 DeepSeek 并填写账号别名，保存后可录入合成凭据。"
+              "尚未设置。选择服务商并填写账号别名，保存后可录入合成凭据。"
             ) : (
               "尚未设置。编辑时可填入离线示例。"
             )}
           </p>
-          {saved &&
-            (!valid.mode
-              ? saved.global.provider === "DeepSeek"
-              : (valid.mode === "isolated" || valid.mode === "live") &&
-                saved.global.provider !== "DeepSeek") && (
-              <p>此配置不适用于当前模式。请编辑并重新选择设置。</p>
-            )}
+          {saved && !compatible(valid.mode, saved) && (
+            <p>此配置不适用于当前模式。请编辑并重新选择设置。</p>
+          )}
           <div className="row">
             <button
               disabled={action.pending}
@@ -419,6 +526,23 @@ export function ModelSettings({
             >
               编辑模型设置
             </button>
+            {(valid.mode === "live" || valid.mode === "local") &&
+              !saved?.global.custom && (
+                <button
+                  disabled={action.pending}
+                  onClick={() => {
+                    setNotice("");
+                    if (view.data)
+                      setInitial({
+                        ...view.data,
+                        mode: valid.mode,
+                        startCustom: true,
+                      });
+                  }}
+                >
+                  自定义服务商
+                </button>
+              )}
             {active && <a href="#ime">到词表选材</a>}
             {valid.mode && <a href="#chat">打开对话</a>}
           </div>

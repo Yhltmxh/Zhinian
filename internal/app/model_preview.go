@@ -24,7 +24,7 @@ type ModelPreview struct {
 	Recorded string `json:"recorded"`
 	// Approved 只返回仍与当前清单完全一致的模拟决定号，否则为空。
 	Approved string `json:"approved"`
-	// Simulation 为真时沿用旧演示清单，不能向 DeepSeek 派发。
+	// Simulation 为真时沿用旧演示清单，不能向服务商派发。
 	Simulation bool `json:"simulation"`
 	// Offline 标明允许另行提交离线任务，正式请求单独核对接收方的 live 模式。
 	Offline bool `json:"offline,omitzero"`

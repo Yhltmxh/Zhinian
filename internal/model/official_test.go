@@ -18,9 +18,14 @@ import (
 // 全部请求都在新的临时根中签收。测试进程不读取用户设置，只用独立前缀的合成值。
 func officialWords(t *testing.T) (*local.Data, *policy.Policy, Request) {
 	t.Helper()
+	return serviceWords(t, deepProfile())
+}
+
+func serviceWords(t *testing.T, profile Profile) (*local.Data, *policy.Policy, Request) {
+	t.Helper()
 	d := open(t, t.TempDir())
 	ctx := t.Context()
-	c := Change{RequestKey: strings.Repeat("1", 32), Profiles: Profiles{Global: deepProfile()}}
+	c := Change{RequestKey: strings.Repeat("1", 32), Profiles: Profiles{Global: profile}}
 	if _, err := Save(ctx, d, c); err != nil {
 		t.Fatal(err)
 	}
@@ -119,34 +124,36 @@ func TestOfficialBoundTransfer(t *testing.T) {
 }
 
 func TestOfficialNoRedirectOrUntrustedCertificate(t *testing.T) {
-	for _, kind := range []string{"redirect", "identity"} {
-		t.Run(kind, func(t *testing.T) {
-			d, p, q := officialWords(t)
-			var arrived atomic.Int32
-			trap := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("跟随重定向") }))
-			defer trap.Close()
-			s := officialReceiver(t, func(w http.ResponseWriter, r *http.Request) {
-				arrived.Add(1)
-				http.Redirect(w, r, trap.URL, http.StatusTemporaryRedirect)
+	for _, profile := range []Profile{deepProfile(), customProfile(t)} {
+		for _, kind := range []string{"redirect", "identity"} {
+			t.Run(profile.Provider+"/"+kind, func(t *testing.T) {
+				d, p, q := serviceWords(t, profile)
+				var arrived atomic.Int32
+				trap := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("跟随重定向") }))
+				defer trap.Close()
+				s := officialReceiver(t, func(w http.ResponseWriter, r *http.Request) {
+					arrived.Add(1)
+					http.Redirect(w, r, trap.URL, http.StatusTemporaryRedirect)
+				})
+				want := int32(1)
+				if kind == "identity" {
+					// 另一独立监听使用同一 DNS 名称，仍不得信任它的临时证书。
+					s.trial.roots = officialReceiver(t, func(http.ResponseWriter, *http.Request) { t.Error("走错接收端") }).trial.roots
+					want = 0
+				}
+				wait, e := Call(t.Context(), d, p, q, s)
+				if e != nil {
+					t.Fatal(e)
+				}
+				out, e := wait(context.Background())
+				if e != nil || out.State != unknown || arrived.Load() != want || s.Handoffs() != 1 {
+					t.Fatal("证书不符或跳转后错误结算", e, out.State)
+				}
+				if _, e := Call(t.Context(), d, p, q, s); e == nil || arrived.Load() != want || s.Handoffs() != 1 {
+					t.Fatal("送达不明被重发")
+				}
 			})
-			want := int32(1)
-			if kind == "identity" {
-				// 另一独立监听使用同一 DNS 名称，仍不得信任它的临时证书。
-				s.trial.roots = officialReceiver(t, func(http.ResponseWriter, *http.Request) { t.Error("走错接收端") }).trial.roots
-				want = 0
-			}
-			wait, e := Call(t.Context(), d, p, q, s)
-			if e != nil {
-				t.Fatal(e)
-			}
-			out, e := wait(context.Background())
-			if e != nil || out.State != unknown || arrived.Load() != want || s.Handoffs() != 1 {
-				t.Fatal("证书不符或跳转后错误结算", e, out.State)
-			}
-			if _, e := Call(t.Context(), d, p, q, s); e == nil || arrived.Load() != want || s.Handoffs() != 1 {
-				t.Fatal("送达不明被重发")
-			}
-		})
+		}
 	}
 }
 

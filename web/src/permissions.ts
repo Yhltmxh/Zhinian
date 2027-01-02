@@ -114,7 +114,7 @@ export function sourceLabel(
         ? "词典建议"
         : value.collection === "dictionary.intent"
           ? "词典意图理解"
-          : "普通问答") + " · DeepSeek"
+          : "普通问答") + " · 模型外发"
     );
   if (value.source === "chat-model")
     return value.collection === "dictionary.intent"
@@ -126,7 +126,7 @@ export function sourceLabel(
       (value.collection === "local"
         ? "本地挑词"
         : value.collection === "live"
-          ? "DeepSeek 建议"
+          ? "模型建议"
           : value.collection === "offline"
             ? "离线派发建议"
             : "模拟建议") + " · 处理结果"

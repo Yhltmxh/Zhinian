@@ -7,20 +7,21 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"runtime"
 	"strings"
 	"testing"
 	"time"
 )
 
-// Official 固定 DeepSeek 官方接收方。只有普通 Windows 进程可使用系统信任链和网络。
+// Official 只按当次批准的 HTTPS 地址派发。只有普通 Windows 进程可使用系统信任链和网络。
 // 测试二进制必须绑定独立回环端和临时证书，零值不可发送。
 type Official struct {
 	windows bool
 	trial   *Trial
 }
 
-// WindowsService 仅装配普通 Windows 实例的固定出口，不做任何连接或探测。
+// WindowsService 仅装配普通 Windows 实例的 HTTPS 出口，不做任何连接或探测。
 // 测试进程与其他系统返回 nil，不能回退到其他接收方。
 func WindowsService() *Official {
 	if runtime.GOOS != "windows" || testing.Testing() {
@@ -37,28 +38,37 @@ func (s *Official) Handoffs() int64 {
 	return s.trial.Handoffs()
 }
 
-func (s *Official) destination() (string, bool) {
-	if s == nil {
+func (s *Official) destination(p Profile) (string, bool) {
+	if s == nil || !p.Service() {
 		return "", false
 	}
 	if s.windows && runtime.GOOS == "windows" && !testing.Testing() && s.trial == nil {
-		return deepSeekEndpoint, true
+		return p.Endpoint, true
 	}
 	if !s.windows && testing.Testing() {
-		if _, ok := s.trial.destination(); ok {
-			return deepSeekEndpoint, true
+		if _, ok := s.trial.destination(p); ok {
+			return p.Endpoint, true
 		}
 	}
 	return "", false
 }
 
-// 接管前已在提交锁内核对固定端点和逐次批准。测试只替换实际拨号地址和证书池，
+// 接管前已在提交锁内核对获准的完整端点和本次批准。测试只替换实际拨号地址和证书池，
 // 请求 URL、Host、TLS 主机校验仍与普通程序一致。没有试验监听时测试进程拒绝连接。
 func (s *Official) accept(v delivery) func(context.Context) Reply {
-	if _, ok := s.destination(); !ok || v.recipient.Mode != "live" || !v.recipient.Profile.DeepSeek() {
+	target, ok := s.destination(v.recipient.Profile)
+	if !ok || v.recipient.Mode != "live" || v.recipient.Target != "" {
 		return nil
 	}
-	route := httpsRoute{endpoint: deepSeekEndpoint, host: "api.deepseek.com:443", timeout: 12 * time.Minute}
+	u, err := url.Parse(target)
+	if err != nil {
+		return nil
+	}
+	port := u.Port()
+	if port == "" {
+		port = "443"
+	}
+	route := httpsRoute{endpoint: target, host: net.JoinHostPort(u.Hostname(), port), timeout: 12 * time.Minute}
 	if t := s.trial; t != nil {
 		route.loopback, route.roots, route.timeout = t.address, t.roots, t.timeout
 		t.handoffs.Add(1)
@@ -66,7 +76,7 @@ func (s *Official) accept(v delivery) func(context.Context) Reply {
 	return route.wait(v)
 }
 
-// 每份路由只随一次已经接管的传输进入锁外等待，不能由设置、正文或环境构造。
+// 每份路由只随一次已经接管的传输进入锁外等待，只从提交锁内核实的接收方构造。
 type httpsRoute struct {
 	endpoint, host string
 	loopback       string
@@ -105,7 +115,7 @@ func (r httpsRoute) wait(v delivery) func(context.Context) Reply {
 					}
 					return dial.DialContext(ctx, "tcp4", r.loopback)
 				}
-				if testing.Testing() || runtime.GOOS != "windows" || addr != "api.deepseek.com:443" || r.endpoint != deepSeekEndpoint || r.roots != nil {
+				if testing.Testing() || runtime.GOOS != "windows" || v.recipient.Mode != "live" || r.endpoint != v.recipient.Profile.Endpoint || !v.recipient.Profile.Service() || r.roots != nil {
 					return nil, ErrInvalid
 				}
 				return dial.DialContext(ctx, "tcp", addr)
@@ -134,7 +144,7 @@ func (r httpsRoute) wait(v delivery) func(context.Context) Reply {
 		if readErr != nil || closeErr != nil || len(raw) > maxCompletion || work.Err() == context.DeadlineExceeded {
 			return unknownReply
 		}
-		reply := completionReply(res.StatusCode, res.Header.Get("Content-Type"), raw, v.recipient.Profile.Name)
+		reply := v.recipient.Profile.readReply(res.StatusCode, res.Header.Get("Content-Type"), raw)
 		reply.requestID, reply.requestNumber = unknownReply.requestID, unknownReply.requestNumber
 		return reply
 	}

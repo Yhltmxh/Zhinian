@@ -131,7 +131,7 @@ export function Grants({ token, status, action, refresh }: GrantsProps) {
                       g.expires && (
                         <small>
                           {g.action === "outbound"
-                            ? "仅限本次 DeepSeek 请求。"
+                            ? "仅限本次模型请求。"
                             : g.action === "offline"
                               ? "仅限本次离线任务。"
                               : "不能派发。"}

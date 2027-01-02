@@ -21,7 +21,7 @@ type ChatActivity struct {
 
 // ChatJobs 在同一次核账中分列本实例的三种用途。笔记任务明细沿用词表入口。
 type ChatJobs struct {
-	// Live 区分已装配官方服务与只提供预览的实例，不能当作发送许可。
+	// Live 区分可按批准派发的正式服务与只提供预览的实例，不能当作发送许可。
 	Live bool `json:"live,omitzero"`
 	// Head 在交付时复核撤权和记录变化。
 	Head policy.Head `json:"head"`

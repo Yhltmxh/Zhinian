@@ -14,7 +14,7 @@ type KeyChange = model.KeyChange
 
 // ModelAccess 给工作台展示本机能力，不确认平台连通性。
 type ModelAccess struct {
-	// Mode 为空沿用固定演示，local 只预览，isolated 使用本机接收端，live 须逐次批准官方派发。
+	// Mode 为空沿用固定演示，local 只预览，isolated 使用本机接收端，live 每次须按当前接收方批准派发。
 	Mode string `json:"mode"`
 	// Keys 只含配置修订、凭据状态与随机版本。
 	Keys model.Keys `json:"keys"`
@@ -104,7 +104,13 @@ func (a *App) EnterModelKey(ctx context.Context, c KeyChange, text string) (Mode
 	if a.trial != nil || a.imeDemo || c.Live != (a.service != nil) || c.Live && c.Action != "protect" {
 		return ModelAccess{}, ErrDenied
 	}
-	input, ok := local.ParseKey(text, c.Live)
+	var input local.KeyInput
+	var ok bool
+	if c.Live {
+		input, ok = local.ParseServiceKey(text)
+	} else {
+		input, ok = local.ParseKey(text, false)
+	}
 	if !ok {
 		return ModelAccess{}, ErrKeyInput
 	}
@@ -153,6 +159,10 @@ func (a *App) changeModelKey(ctx context.Context, c KeyChange, input local.KeyIn
 	}
 	// 设置和凭据可能在填写期间被另一页更换。最终写入仍由 model 在提交锁内复查。
 	_, err = model.SetKey(ctx, a.data, c, input)
+	// 例如自定义服务支持的长度超过预设上限。提交前明确拒绝的输入没有改变原槽，不能打断另一页等候的回答。
+	if errors.Is(err, model.ErrInvalid) {
+		return ModelAccess{}, ErrInvalid
+	}
 	// 本机保护或落盘失败时旧槽也可能已停用。仅中断涉及此槽的在途等待。
 	if f := a.inFlight; f.stopTransport != nil && f.recipient.Override == (c.Slot == "dictionary") && f.recipient.KeyVersion == c.Expected {
 		f.stopTransport()
@@ -172,7 +182,7 @@ func (a *App) resolveModel(dictionary, legacyPreview bool) (model.Recipient, err
 	if s.Profiles == nil {
 		return model.Recipient{}, model.ErrInvalid
 	}
-	if s.Profiles.Global.DeepSeek() {
+	if s.Profiles.Global.Service() {
 		if a.imeDemo {
 			return model.Recipient{}, ErrDenied
 		}
@@ -190,13 +200,13 @@ func (a *App) resolveModel(dictionary, legacyPreview bool) (model.Recipient, err
 	return a.simulation.ResolveChat(a.data)
 }
 
-// NewWindows 在普通 Windows 程序中启用固定出口，设置本身不授权派发。
+// NewWindows 在普通 Windows 程序中启用按接收方核对的 HTTPS 出口，设置本身不授权派发。
 // 测试与非 Windows 进程没有该出口，仍可预览和办理本机业务。
 func NewWindows(data *local.Data) *App {
 	return NewDeepSeek(data, model.WindowsService())
 }
 
-// NewDeepSeek 用已独占的数据根和固定 HTTPS 出口装配普通实例。没有出口时只允许本地预览。
+// NewDeepSeek 用已独占的数据根和受限 HTTPS 出口装配普通实例。没有出口时只允许本地预览。
 func NewDeepSeek(data *local.Data, service *model.Official) *App {
 	a := New(data)
 	a.service = service

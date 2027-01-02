@@ -199,7 +199,7 @@ export function CandidatePane(
         <section className="ime-candidates" aria-label="待审词条">
           <h3 ref={result} tabIndex={-1}>
             {shown.review.mode === "live"
-              ? "DeepSeek 建议 · 待审"
+              ? "模型建议 · 待审"
               : shown.review.mode === "offline"
                 ? selection.simulation
                   ? "离线模拟建议 · 固定回答"

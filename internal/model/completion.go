@@ -26,7 +26,7 @@ type completion struct {
 	MaxTokens int `json:"max_tokens"`
 	// Stream 固定关闭，只接收一次完整回执。
 	Stream bool `json:"stream"`
-	// Thinking 在 DeepSeek 必须显式关闭。旧模拟协议不含此键。
+	// Thinking 在 DeepSeek 必须显式关闭。自定义和旧模拟协议不含此键。
 	Thinking *responseOption `json:"thinking,omitzero"`
 	// Format 只有意图和词条建议收 JSON 对象，问答接收纯文本。
 	Format *responseOption `json:"response_format,omitzero"`
@@ -40,7 +40,9 @@ func (q Request) completionBody(step string, m []policy.Message) (string, error)
 	}
 	packet := completion{Model: p.Name, Messages: m, MaxTokens: p.OutputTokens}
 	if q.Recipient.Mode != "" {
-		packet.Thinking = &responseOption{"disabled"}
+		if p.DeepSeek() {
+			packet.Thinking = &responseOption{"disabled"}
+		}
 		if step != policy.Ask {
 			packet.Format = &responseOption{"json_object"}
 		}
@@ -63,7 +65,7 @@ func (q Request) freezeMessages(plan policy.ModelPlan, messages []policy.Message
 	}
 	if q.Recipient.Mode != "" {
 		// 和预览使用同一编码规则，每次批准还要绑定最终字节。普通模式无法用演示批准获得传输。
-		plan = plan.DeepSeek(q.Recipient.Mode, hashBytes([]byte(body)))
+		plan = plan.Completion(q.Recipient.Mode, hashBytes([]byte(body)))
 	} else if q.loopback {
 		u, err := url.Parse(q.Recipient.Profile.Endpoint)
 		if err != nil || u.Hostname() != "127.0.0.1" || u.Port() == "" || u.Path != "/v1/chat/completions" {

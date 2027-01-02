@@ -7,7 +7,7 @@ import { Approval } from "./Approval.tsx";
 import { useVisibleQuery } from "../useVisibleQuery.ts";
 import type { previewNote } from "../ime/notes.ts";
 import { accessQuery, type Access } from "./credentials.ts";
-import { modelQuery, preview, type Settings } from "./options.ts";
+import { isService, modelQuery, preview, type Settings } from "./options.ts";
 
 /** 只接收刚刚核实过的原件与本机短会话。 */
 interface Props {
@@ -120,7 +120,7 @@ function Request({
             </h3>
             <span className="tag">
               {live
-                ? "DeepSeek · 正式请求"
+                ? `${selected.profile.provider} · 正式请求`
                 : view.simulation
                   ? "仅本机模拟"
                   : "离线验证"}
@@ -173,7 +173,9 @@ function Request({
           <p>
             {view.simulation
               ? "使用临时合成凭据。"
-              : "非流式，只收一个 JSON 对象，关闭思考与工具。"}
+              : selected.profile.custom
+                ? "非流式，只收一个 JSON 对象，不启用工具。"
+                : "非流式，只收一个 JSON 对象，关闭思考与工具。"}
             预览不连接服务，不记录 Token 用量。
           </p>
           {!view.simulation && !view.offline && !live ? (
@@ -222,7 +224,7 @@ export function ModelPreview(props: Props) {
       <p>
         如需预览模型请求，请先<a href="#settings">设置模型 API</a>。
         {credentials.data.mode === "live"
-          ? "请配置 DeepSeek。"
+          ? "可用 DeepSeek 预设或自定义服务商。"
           : credentials.data.mode === "isolated"
             ? "请配置 DeepSeek 并生成合成凭据。"
             : "可使用离线示例。"}
@@ -231,7 +233,7 @@ export function ModelPreview(props: Props) {
   const { keys } = credentials.data;
   const k = data.profiles.dictionary ? keys?.dictionary : keys?.global;
   if (
-    data.profiles.global.provider === "DeepSeek" &&
+    isService(data.profiles.global) &&
     k?.state !== "memory" &&
     k?.state !== "protected"
   )

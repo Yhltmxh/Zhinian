@@ -16,7 +16,11 @@ var ErrProtection = errors.New("本机保护未完成，请核对当前用户和
 
 // KeyInput 只在本机持有认证值，不向页面提供可序列化的字段。零值不表示同意移除。
 // 选择仅本次运行时，数据根保留此值，直至换钥、移除或关闭。
-type KeyInput struct{ text string }
+type KeyInput struct {
+	text string
+	// extended 只给明确走过长凭据解析的输入，普通槽入口继续要求旧长度。
+	extended bool
+}
 
 // String 不向诊断提供凭据片段。
 func (KeyInput) String() string { return "[已遮蔽]" }
@@ -31,6 +35,17 @@ func ParseKey(text string, live bool) (KeyInput, bool) {
 	}
 	return KeyInput{text: text}, true
 }
+
+// ParseServiceKey 接收正式表单中不同服务的 Bearer 值。调用者在提交锁内按实际接收方复核预设上限。
+func ParseServiceKey(text string) (KeyInput, bool) {
+	if !serviceBearer(text, testing.Testing()) {
+		return KeyInput{}, false
+	}
+	return KeyInput{text: text, extended: len(text) > 120}, true
+}
+
+// FitsPreset 供提交时按已核实的服务复核输入，不能据此推断平台有效性。
+func (k KeyInput) FitsPreset() bool { return len(k.text) <= 120 }
 
 // TrialKey 只为本机隔离测试生成一次性合成值，不接收外部密钥。
 func TrialKey() KeyInput { return KeyInput{text: "ZHINIAN-OFFLINE-" + rand.Text()} }
@@ -59,7 +74,19 @@ func validKey(value string, service bool) bool {
 // 试验值沿用已保留的别名前缀，以点号与旧试用槽的语法互斥。
 // 普通程序拒绝整个保留前缀，测试进程只接收本轮合成标记。
 func serviceFormat(value string, synthetic bool) bool {
-	if len(value) < 8 || len(value) > 120 || !bearerPattern.MatchString(value) {
+	return len(value) <= 120 && serviceBearer(value, synthetic)
+}
+
+// 保护和取用层只知道槽类型。正式槽可以保存自定义平台的长凭据，接收方另由 binding 隔离。
+func slotKey(slot, value string) bool {
+	if strings.HasPrefix(slot, "api-") {
+		return serviceBearer(value, testing.Testing())
+	}
+	return trialPattern.MatchString(value)
+}
+
+func serviceBearer(value string, synthetic bool) bool {
+	if len(value) < 8 || len(value) > 1024 || !bearerPattern.MatchString(value) {
 		return false
 	}
 	if synthetic {
@@ -70,7 +97,7 @@ func serviceFormat(value string, synthetic bool) bool {
 
 // KeyState 只反馈版本和本机状态，不向工作台返回任何密钥片段。
 type KeyState struct {
-	// State 区分缺失、其他账号、仅进程有效与当前用户已保护。
+	// State 区分缺失、其他接收方、仅进程有效与当前用户已保护。
 	State string `json:"state"`
 	// Version 在换钥或停用后失效，空值仅用于从未配置。
 	Version string `json:"version"`
@@ -84,7 +111,7 @@ type memoryKey struct {
 type savedKey struct {
 	// Version 为此次操作生成的随机引用，不从密钥产生。停用也要更换。
 	Version string `json:"version"`
-	// Binding 仅为服务和账号的摘要，移除时为空。
+	// Binding 仅为接收方的摘要，移除时为空。
 	Binding string `json:"binding"`
 	// Sealed 只允许保存当前用户保护的密文，空值不得在重启后恢复。
 	Sealed string `json:"sealed"`
@@ -149,7 +176,7 @@ func (d *Data) changeKey(slot, binding, expected, action string, input KeyInput,
 		if input.text != "" || expected == "" {
 			return KeyState{}, errUnsafe
 		}
-	} else if (action != "memory" && action != "protect") || !validKey(input.text, strings.HasPrefix(slot, "api-")) {
+	} else if (action != "memory" && action != "protect") || !input.FitsPreset() && !input.extended || !slotKey(slot, input.text) {
 		return KeyState{}, errUnsafe
 	}
 	version := digest([]byte(rand.Text()))
@@ -218,7 +245,7 @@ func (d *Data) WithKey(slot, binding, version string, use func(string)) error {
 	} else if m := d.keys[slot]; m != nil && m.version == version {
 		value = m.value.text
 	}
-	if !validKey(value, strings.HasPrefix(slot, "api-")) {
+	if !slotKey(slot, value) {
 		return errUnsafe
 	}
 	use(value)

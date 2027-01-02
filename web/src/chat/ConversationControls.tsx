@@ -49,8 +49,15 @@ export function ContextRange({
         </div>
       )}
       <p>
-        发送到 DeepSeek 官方 · {profile.name}，单次输出上限{" "}
-        {profile.outputTokens} Token。
+        发送到{" "}
+        {profile.custom ? <bdi>{profile.provider}</bdi> : "DeepSeek 官方"} ·{" "}
+        {profile.name}，单次输出上限 {profile.outputTokens} Token。
+        {profile.custom && (
+          <>
+            <br />
+            <bdi>{profile.endpoint}</bdi>
+          </>
+        )}
       </p>
       <p>
         {chosen.length

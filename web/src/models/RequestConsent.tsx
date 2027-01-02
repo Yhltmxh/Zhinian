@@ -6,6 +6,7 @@ import type { Choices } from "./options.ts";
 /** 到期或后端重启后，不能再凭此表单发送。已接收的回答仍按预览时的期限处理。 */
 export function RequestConsent({
   purpose,
+  provider,
   live,
   scope,
   expires,
@@ -13,6 +14,7 @@ export function RequestConsent({
   disabled,
   submit,
 }: {
+  /** 仅使用当次预览核实的名称，完整端点在同一预览显示。 */ provider: string;
   /** 来自后台及当前预览，用户不能在此切换接收方。 */ live: boolean;
   /** 原预览指定的用途。 */ purpose:
     "chat.ask" | "dictionary.intent" | "dictionary.suggest";
@@ -36,10 +38,12 @@ export function RequestConsent({
   const limit = new Date(expires * 1000);
   return (
     <fieldset className="trial-consent" disabled={disabled}>
-      <legend>{live ? "DeepSeek 外发 · 仅本次" : "离线验证 · 仅本次"}</legend>
+      <legend>
+        {live ? `${provider} 外发 · 仅本次` : "离线验证 · 仅本次"}
+      </legend>
       <p>
         {live
-          ? "本次请求会将上面的指令和材料发给 DeepSeek。关页后后台继续处理。停止只能尽力取消，已发送的内容无法收回，平台仍可能计费。"
+          ? `本次请求会将上面的指令和材料发给 ${provider}。关页后后台继续处理。停止只能尽力取消，已发送的内容无法收回，平台仍可能计费。`
           : "实际接收方为本机 HTTPS 测试程序，使用合成凭据。关页后后台会继续核对原请求和模拟 Token 用量。"}
       </p>
       <p>
@@ -75,7 +79,7 @@ export function RequestConsent({
           onChange={(e) => sendOnce(e.currentTarget.checked)}
         />
         {live
-          ? "允许将预览内容发送到 DeepSeek 一次"
+          ? `允许将预览内容发送到 ${provider} 一次`
           : "允许将预览内容发送到本机接收端一次"}
       </label>
       {live && (
@@ -111,7 +115,7 @@ export function RequestConsent({
         }
       >
         {live
-          ? "批准本次并发送到 DeepSeek"
+          ? `批准本次并发送到 ${provider}`
           : words
             ? "批准并提交离线任务"
             : "批准并发送到本机"}

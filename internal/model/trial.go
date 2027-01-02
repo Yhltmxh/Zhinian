@@ -53,7 +53,7 @@ func (s *Trial) Target() string {
 // Handoffs 只统计同步接管次数。独立接收端须另核实收次数和内容。
 func (s *Trial) Handoffs() int64 { return s.handoffs.Load() }
 
-func (s *Trial) destination() (string, bool) {
+func (s *Trial) destination(Profile) (string, bool) {
 	if s == nil || !testing.Testing() || s.roots == nil || s.timeout <= 0 || !digestPattern.MatchString(s.target) {
 		return "", false
 	}
@@ -66,7 +66,7 @@ func (s *Trial) destination() (string, bool) {
 
 // 仅移交已经核过监听身份的试用请求，不能从普通程序或正式传输复用此入口。
 func (s *Trial) accept(v delivery) func(context.Context) Reply {
-	if _, ok := s.destination(); !ok || v.recipient.Mode != "isolated" {
+	if _, ok := s.destination(v.recipient.Profile); !ok || v.recipient.Mode != "isolated" || !v.recipient.Profile.DeepSeek() {
 		return nil
 	}
 	s.handoffs.Add(1)

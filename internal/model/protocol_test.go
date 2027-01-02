@@ -156,3 +156,8 @@ func TestFailureReceiptOptionalIdentity(t *testing.T) {
 		}
 	}
 }
+
+// 固定协议的旧用例只给出模型名，不能借用自定义服务允许的元数据。
+func completionReply(status int, media string, raw []byte, model string) Reply {
+	return Profile{Name: model}.readReply(status, media, raw)
+}

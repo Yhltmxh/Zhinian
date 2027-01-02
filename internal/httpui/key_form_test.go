@@ -120,6 +120,50 @@ func TestPairedKeyForm(t *testing.T) {
 	}
 }
 
+// 兼容服务可以使用较长的 Bearer 值。保存只改变当前槽，不能扩大预设的输入范围或探测平台。
+func TestCustomKeyForm(t *testing.T) {
+	s, token := taskServer(t, t.TempDir())
+	d, err := local.OpenData(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := d.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	a, receiver := newReceiver(t, d, "service-first")
+	s.App = a
+	c := modelCommand()
+	profiles := c["profiles"].(map[string]any)
+	base := profiles["global"].(map[string]any)
+	base["provider"], base["endpoint"], base["name"], base["custom"] = "自定义合成", "https://api.synth.test/v1/chat/completions", "sample/chat:1", true
+	profiles["dictionary"] = map[string]any{"provider": "DeepSeek", "account": "合成甲", "name": "deepseek-flash", "endpoint": "https://api.deepseek.com/chat/completions", "protocol": "chat-completions", "contextTokens": 65536, "outputTokens": 2048}
+	archiveAPI(t, s, token, "settings/models", c, 200, nil)
+	const prefix = "ZHINIAN-OFFLINE-3C.custom-test."
+	value := prefix + strings.Repeat("a", 1024-len(prefix))
+	cmd := map[string]any{"slot": "global", "revision": 1, "expected": "", "action": "protect", "live": true, "key": value}
+	check := func(code int) {
+		t.Helper()
+		if body := archiveAPI(t, s, token, "settings/model-key", cmd, code, nil); strings.Contains(body, "custom-test") {
+			t.Fatal("凭据泄露")
+		}
+		receiver.check(t, 0)
+	}
+	for _, raw := range []string{value + "a", value[:512] + "\n", value[:512] + " ", value[:512] + ":"} {
+		cmd["key"] = raw
+		check(400)
+	}
+	cmd["key"], cmd["slot"] = value, "dictionary"
+	check(400)
+	cmd["slot"] = "global"
+	if runtime.GOOS == "windows" {
+		check(200)
+	} else {
+		check(409)
+	}
+}
+
 // 只预览实例即使误收跨模式的输入，也不得把它存到合成槽。
 func TestPreviewKeyForm(t *testing.T) {
 	s, token := taskServer(t, t.TempDir())

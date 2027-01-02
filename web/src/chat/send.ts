@@ -157,6 +157,7 @@ export async function submitChat(
     await request("/api/chat/send", token, command, signal),
     recipient.profile.name,
     expected,
+    !!recipient.profile.custom,
   );
 }
 
@@ -172,5 +173,6 @@ export async function cancelTurn(token: string, signal: AbortSignal, t: Turn) {
     await request("/api/chat/cancel", token, cmd, signal),
     t.task.model,
     t.job,
+    !!t.task.custom,
   );
 }

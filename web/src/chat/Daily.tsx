@@ -10,7 +10,12 @@ import { feedback, Rejected } from "../api.ts";
 import { useAction } from "../action.ts";
 import { useVisibleQuery } from "../useVisibleQuery.ts";
 import { accessQuery, currentKey } from "../models/credentials.ts";
-import { deepSeek, modelQuery } from "../models/options.ts";
+import {
+  deepSeek,
+  isService,
+  serviceHost,
+  modelQuery,
+} from "../models/options.ts";
 import { recentAnswers, type sessions } from "./records.ts";
 import {
   cancelTurn,
@@ -93,7 +98,7 @@ export function Daily({
       ? access.keys
       : null;
   const account = settings?.profiles?.global;
-  const profile = account?.provider === "DeepSeek" ? account : null;
+  const profile = account && isService(account) ? account : null;
   const version =
     keys && profile ? currentKey(access, false, keys.revision) : "";
   const action = useAction(expire);
@@ -128,6 +133,16 @@ export function Daily({
     wait(null);
   }, [waiting, visible]);
   const selected = recentAnswers(turns, limit);
+  // 同一会话可以换平台，用户要在发送前看到哪些上文会随本轮交给新的接收方。
+  const differentService =
+    profile &&
+    selected.some(
+      ({ recipient: { profile: old } }) =>
+        old.endpoint !== profile.endpoint ||
+        old.provider !== profile.provider ||
+        old.account !== profile.account ||
+        old.custom !== profile.custom,
+    );
   const available = turns.filter(
     (t) => t.step === "chat.ask" && !!t.answer,
   ).length;
@@ -319,6 +334,11 @@ export function Daily({
                   ? deepSeek.name
                   : "请核对模型设置")}
           </strong>
+          {profile?.custom && (
+            <small>
+              <bdi>{profile.provider}</bdi> · <bdi>{serviceHost(profile)}</bdi>
+            </small>
+          )}
         </div>
         <Transcript id={id} view={view} pending={sending} advanced={advanced} />
         <div className="chat-column daily-bottom">
@@ -451,7 +471,19 @@ export function Daily({
             </div>
           </div>
           <small className="chat-disclosure">
-            问答保存在本机，发送至 DeepSeek 可能计费
+            {differentService && (
+              <>
+                <strong>
+                  上文包含其他接收方的问答，将一并发送。可选「仅本条」。
+                </strong>
+                <br />
+              </>
+            )}
+            {profile?.custom
+              ? "问答保存在本机，发送至上方服务商可能计费"
+              : profile || settings?.revision === 0
+                ? "问答保存在本机，发送至 DeepSeek 可能计费"
+                : "问答保存在本机，发送至所选服务商可能计费"}
           </small>
         </div>
       </div>

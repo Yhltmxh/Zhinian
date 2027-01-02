@@ -12,7 +12,7 @@ func TestLiveRequiresSeparateApproval(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	live, trial := plan.DeepSeek("live", sample), plan.DeepSeek("isolated", sample)
+	live, trial := plan.Completion("live", sample), plan.Completion("isolated", sample)
 	if live.Digest() == "" || live.Digest() == trial.Digest() {
 		t.Fatal("正式模式没有独立的批准清单")
 	}

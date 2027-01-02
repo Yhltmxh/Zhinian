@@ -36,7 +36,7 @@ export function Approval({
   reject,
 }: Props) {
   const live = "mode" in view.recipient && view.recipient.mode === "live";
-  const group = live ? "DeepSeek 词条任务" : "离线词条任务";
+  const group = live ? "模型词条任务" : "离线词条任务";
   const [agreed, setAgreed] = useState(false);
   const [sendOnce, setSendOnce] = useState(false);
   const [allowRetry, setAllowRetry] = useState(false);
@@ -84,6 +84,7 @@ export function Approval({
           ),
           {
             model: view.recipient.profile.name,
+            custom: !!view.recipient.profile.custom,
             ...(existing ? { existing } : {}),
           },
         );
@@ -94,7 +95,7 @@ export function Approval({
           (existing
             ? "已复用原任务"
             : live
-              ? "已签收 DeepSeek 任务"
+              ? `已签收 ${view.recipient.profile.provider} 任务`
               : "已确认离线任务") +
             " #" +
             job.id.slice(-8) +
@@ -176,6 +177,7 @@ export function Approval({
               <RequestConsent
                 key={view.ticket.seal}
                 live={live}
+                provider={view.recipient.profile.provider}
                 purpose="dictionary.suggest"
                 expires={view.ticket.expires}
                 retry={!!view.retry}

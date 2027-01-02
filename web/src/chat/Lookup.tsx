@@ -340,7 +340,7 @@ export function LookupResult({
           </h3>
           <p>
             {x.mode === "live"
-              ? "DeepSeek 建议"
+              ? "模型建议"
               : x.mode === "local"
                 ? "本地挑词"
                 : "离线模拟建议"}{" "}

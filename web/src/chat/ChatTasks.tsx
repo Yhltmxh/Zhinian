@@ -53,6 +53,7 @@ export function ChatTasks({
           await request("/api/chat/cancel", token, c, signal),
           t.model,
           t.id,
+          !!t.custom,
         ),
       refresh,
     );
@@ -61,7 +62,7 @@ export function ChatTasks({
     history.pushState({ chat: session, conversation }, "", "#chat");
     window.dispatchEvent(new HashChangeEvent("hashchange"));
   }
-  const title = data.live ? "DeepSeek 调用与对话任务" : "离线调用与对话任务";
+  const title = data.live ? "模型调用与对话任务" : "离线调用与对话任务";
   const purposes = [
     ["普通问答", data.questions.all],
     ["词典意图理解", data.intent.all],

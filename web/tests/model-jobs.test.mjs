@@ -78,6 +78,15 @@ test("正式服务只认回执摘要，禁止混入试用和冒充已停用面�
         name;
     assert.throws(() => modelJobs(wrong));
   }
+  const custom = structuredClone(live);
+  custom.jobs[0].model =
+    custom.usage.tasks[0].model =
+    custom.usage.models[0].model =
+      "sample/chat:1";
+  custom.jobs[0].custom = custom.usage.models[0].custom = true;
+  assert.equal(modelJobs(custom).jobs[0].model, "sample/chat:1");
+  delete custom.usage.models[0].custom;
+  assert.throws(() => modelJobs(custom));
   const verified = modelJobs(live);
   assert.equal(verified.live, true);
   assert.equal(verified.usage.tasks[0].requestDigest, row.requestDigest);

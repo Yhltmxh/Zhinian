@@ -81,6 +81,34 @@ func enableService(t *testing.T, a *App) {
 	ensureOmitted(t, k, "ZHINIAN-OFFLINE-", "Bearer")
 }
 
+// 同槽输入在写入之前就被拒时，另一页已经接管的有效请求必须继续等回执。
+func TestLiveKeyInvalidReplacementKeepsTransport(t *testing.T) {
+	a, count := liveApp(t, t.TempDir(), "", nil)
+	defer closeApp(t, a)
+	defer a.Stop()
+	enableService(t, a)
+	ctx := t.Context()
+	r, err := model.ResolveLive(a.data, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stops := 0
+	a.inFlight = modelFlight{recipient: r, stopTransport: func() { stops++ }}
+	defer func() { a.inFlight = modelFlight{} }()
+	cmd := KeyChange{Slot: "global", Live: true, Action: "protect", Revision: r.Revision, Expected: r.KeyVersion}
+	if _, err := a.EnterModelKey(ctx, cmd, "ZHINIAN-OFFLINE-3C."+strings.Repeat("a", 120)); err == nil {
+		t.Fatal("预设接受了超限输入")
+	}
+	if current, err := model.ResolveLive(a.data, false); err != nil || current != r || stops != 0 {
+		t.Fatal("未写入的新值打断了原凭据的在途回答")
+	}
+	cmd.Action = "remove"
+	if _, err := a.ChangeModelKey(ctx, cmd); err != nil || stops != 1 {
+		t.Fatal("成功移除后未中止旧请求")
+	}
+	count(0)
+}
+
 func liveTurn(t *testing.T, a *App, id, step, text string, history ...string) ModelJob {
 	t.Helper()
 	ctx := t.Context()

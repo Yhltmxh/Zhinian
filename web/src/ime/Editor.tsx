@@ -550,7 +550,7 @@ export function Editor({
                       <div className="ime-trace row">
                         <small>
                           {entry.origin.mode === "live"
-                            ? "DeepSeek 建议"
+                            ? "模型建议"
                             : entry.origin.mode === "offline"
                               ? "离线模拟建议"
                               : entry.origin.mode === "sample"

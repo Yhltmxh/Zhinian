@@ -280,7 +280,7 @@ export async function request(
       }
       if (res.status === 400)
         throw new Rejected(
-          "请核对本轮输入和模型设置。使用 DeepSeek 时须为对应账号录入本机凭据。",
+          "请核对本轮输入和模型设置。请在设置中为对应服务商和账号录入本机凭据。",
         );
       if (res.status === 409 || res.status === 410)
         throw new Rejected(

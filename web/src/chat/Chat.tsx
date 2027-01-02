@@ -222,7 +222,7 @@ export function Chat({ token, expire, onDirty, live, pause, resume }: Props) {
           {data && (
             <p>
               {data.mode === "live"
-                ? "签收后在本机保存问题、所选轮次和回答。外发至 DeepSeek 与平台计费须逐次确认。"
+                ? "签收后在本机保存问题、所选轮次和回答。外发给所选服务商与平台计费须逐次确认。"
                 : data?.mode === "local"
                   ? "在本机保存会话和词典修改。当前实例只预览模型请求。"
                   : "提交后在本机保存问题、所选轮次和离线回答。"}{" "}
@@ -300,7 +300,7 @@ export function Chat({ token, expire, onDirty, live, pause, resume }: Props) {
               {!data
                 ? "会话模式待核对"
                 : data.mode === "live"
-                  ? "DeepSeek · 逐次批准外发"
+                  ? "模型服务 · 逐次批准外发"
                   : data?.mode === "isolated"
                     ? "离线验证 · 本机 HTTPS 接收端"
                     : data?.mode === "local"
@@ -342,8 +342,7 @@ export function Chat({ token, expire, onDirty, live, pause, resume }: Props) {
                       新建会话并允许读取，输入「查看词典」。查词和修改不需要模型，保存新版前还要核对差异。
                     </p>
                     <p>
-                      配置 DeepSeek
-                      合成凭据后，可核对待发问题和选中的上文。当前实例不会发送。
+                      配置模型服务和合成凭据后，可核对待发问题和选中的上文。当前实例不会发送。
                     </p>
                   </>
                 ) : (
@@ -352,7 +351,7 @@ export function Chat({ token, expire, onDirty, live, pause, resume }: Props) {
                     <p>
                       新建会话并允许本机读取即可查改词典。
                       {data?.mode === "live"
-                        ? "问答和理解本句需先在设置中配置 DeepSeek。只会发送逐次批准的内容，平台可能计费。"
+                        ? "问答和理解本句需先在设置中选择服务商。只会发送逐次批准的内容，平台可能计费。"
                         : data?.mode === "isolated"
                           ? "体验问答时，先在设置中保存 DeepSeek 选项并生成合成凭据。"
                           : "体验模拟问答时，请先在设置中填入并保存离线示例。"}

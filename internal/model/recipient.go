@@ -18,7 +18,7 @@ type Simulation struct {
 
 // Recipient 绑定服务、模式与可核对的配置，不含密钥或测试地址。
 type Recipient struct {
-	// Mode 缺省仍为旧版固定回答。local 仅供配置和预览，isolated 只核对本机传输，live 限官方服务。
+	// Mode 缺省仍为旧版固定回答。local 仅供配置和预览，isolated 只核对本机传输，live 限预设或已选自定义服务。
 	Mode string `json:"mode,omitzero"`
 	// KeyVersion 是可失效的随机版本，不能恢复任何密钥片段。
 	KeyVersion string `json:"keyVersion,omitzero"`
@@ -43,9 +43,15 @@ func (r Recipient) Valid() bool {
 		return false
 	}
 	if r.Mode == "" {
-		return r.KeyVersion == "" && r.Target == ""
+		return !r.Profile.Custom && r.KeyVersion == "" && r.Target == ""
 	}
-	return r.Profile.DeepSeek() && digestPattern.MatchString(r.KeyVersion) && ((r.Mode == "local" || r.Mode == "live") && r.Target == "" || r.Mode == "isolated" && digestPattern.MatchString(r.Target))
+	if !digestPattern.MatchString(r.KeyVersion) {
+		return false
+	}
+	if r.Mode == "isolated" {
+		return r.Profile.DeepSeek() && digestPattern.MatchString(r.Target)
+	}
+	return (r.Mode == "local" || r.Mode == "live") && r.Target == "" && r.Profile.Service()
 }
 
 var hiddenModelName = regexp.MustCompile(`^hidden-model-[0-9a-f]{20}$`)
@@ -98,7 +104,7 @@ func (s *Simulation) resolve(data *local.Data, dictionary bool) (Recipient, erro
 	if err != nil {
 		return Recipient{}, err
 	}
-	if v.Profiles == nil {
+	if v.Profiles == nil || v.Profiles.Global.Custom || v.Profiles.Dictionary != nil && v.Profiles.Dictionary.Custom {
 		return Recipient{}, ErrInvalid
 	}
 	profile, err := v.Profiles.ForDictionary()

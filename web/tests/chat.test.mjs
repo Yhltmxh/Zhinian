@@ -185,6 +185,11 @@ test("三种用途按同一时点核账，不能漏项、重复或混入任务�
     models: [{ ...group, model }],
   });
   assert.equal(chatJobs(serviceGroup("deepseek-v4-pro")).live, true);
+  const custom = serviceGroup("sample/chat:1");
+  custom.wordModels[0].custom = custom.models[0].custom = true;
+  assert.equal(chatJobs(custom).live, true);
+  delete custom.wordModels[0].custom;
+  assert.throws(() => chatJobs(custom));
   for (const model of ["demo", "sk-SYNTHETIC", "ZHINIAN-OFFLINE-SYNTHETIC"])
     assert.throws(() => chatJobs(serviceGroup(model)));
   const unavailable = structuredClone(valued);

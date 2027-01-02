@@ -210,6 +210,8 @@ func (t *Totals) add(a attempt) {
 type ModelUsage struct {
 	// Model 来自登记时的配置。旧演示的疑似敏感模型名用 DisplayName 生成编号，任务归属仍须按原始记录核对。
 	Model string `json:"model"`
+	// Custom 为真表示同名合计里包含自定义服务，不根据后来设置推断来源。
+	Custom bool `json:"custom,omitzero"`
 	// Totals 仅含该模型。
 	Totals Totals `json:"totals"`
 }
@@ -218,6 +220,7 @@ type ModelUsage struct {
 type TaskUsage struct {
 	// 在汇总前按原接收方和模式核对签收记录，不能只按模型名归属。
 	step, approval, result, mode, recipient, originalName string
+	custom                                                bool
 	// Job 仅用于本机定位原任务。
 	Job string `json:"job"`
 	// Attempt 用于核对同一送达事实。
@@ -282,7 +285,7 @@ func UsageReport(ctx context.Context, d *local.Data) (Report, error) {
 
 // Belongs 先核对原接收方及其模式、用途、许可和结果键，防止过滤时漏计或张冠李戴。
 func (t TaskUsage) Belongs(step, approval, result string, r Recipient) bool {
-	return t.step == step && t.approval == approval && t.result == result && t.mode == r.Mode && t.originalName == r.Profile.Name && t.Model == DisplayName(r.Profile.Name) && t.recipient == r.Fingerprint()
+	return t.step == step && t.approval == approval && t.result == result && t.mode == r.Mode && t.originalName == r.Profile.Name && t.custom == r.Profile.Custom && t.Model == DisplayName(r.Profile.Name) && t.recipient == r.Fingerprint()
 }
 
 // ForMode 从同批尝试中仅统计指定模式，空值指旧版演示。
@@ -318,10 +321,10 @@ func summarize(rows []attempt) Report {
 	live := slices.ContainsFunc(rows, func(a attempt) bool { return a.Intent.Mode == "live" })
 	mixed := live && slices.ContainsFunc(rows, func(a attempt) bool { return a.Intent.Mode != "live" })
 	result := Report{Simulation: !live, rows: rows}
-	groups := make(map[string]Totals)
+	groups := make(map[string]ModelUsage)
 	for _, a := range rows {
 		name := DisplayName(a.Intent.Model)
-		t := TaskUsage{originalName: a.Intent.Model, RequestNumber: a.RequestNumber, mode: a.Intent.Mode, recipient: a.Intent.Recipient, Reason: a.Reason, step: a.Intent.Step, approval: a.Intent.Approval, result: a.Intent.Result, Job: a.Intent.Job, Attempt: a.ID, Started: a.Started, State: a.State}
+		t := TaskUsage{custom: a.Intent.Custom, originalName: a.Intent.Model, RequestNumber: a.RequestNumber, mode: a.Intent.Mode, recipient: a.Intent.Recipient, Reason: a.Reason, step: a.Intent.Step, approval: a.Intent.Approval, result: a.Intent.Result, Job: a.Intent.Job, Attempt: a.ID, Started: a.Started, State: a.State}
 		if a.Intent.Mode == "live" {
 			t.ResponseDigest, t.RequestDigest = a.ResponseID, a.RequestID
 		}
@@ -332,13 +335,15 @@ func summarize(rows []attempt) Report {
 		if mixed || t.Totals.Count == 0 {
 			continue
 		}
-		totals := groups[name]
-		totals.add(a)
-		groups[name] = totals
+		group := groups[name]
+		group.Model = name
+		group.Custom = group.Custom || a.Intent.Custom
+		group.Totals.add(a)
+		groups[name] = group
 		result.All.add(a)
 	}
-	for name, t := range groups {
-		result.Models = append(result.Models, ModelUsage{name, t})
+	for _, group := range groups {
+		result.Models = append(result.Models, group)
 	}
 	slices.SortFunc(result.Models, func(a, b ModelUsage) int { return strings.Compare(a.Model, b.Model) })
 	return result

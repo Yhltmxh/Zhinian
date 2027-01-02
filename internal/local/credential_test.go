@@ -160,6 +160,32 @@ func TestServiceKeyNamespaces(t *testing.T) {
 	}
 }
 
+func TestCustomKeyBoundary(t *testing.T) {
+	d := keyData(t, t.TempDir())
+	defer closeKeyData(t, d)
+	const prefix = "ZHINIAN-OFFLINE-3C."
+	full := prefix + strings.Repeat("x", 1024-len(prefix))
+	for _, raw := range []string{full + "a", full[:120] + " ", full[:120] + "\n", TrialKey().text} {
+		if _, ok := ParseServiceKey(raw); ok {
+			t.Fatal("接受超限、格式错误或其他槽的值")
+		}
+	}
+	key, ok := ParseServiceKey(full)
+	if !ok || key.FitsPreset() {
+		t.Fatal("未按自定义服务的长度解析")
+	}
+	const slot = "api-global"
+	account := digest([]byte("合成自定义服务"))
+	state, err := d.ChangeKey(slot, account, "", "memory", key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	used := false
+	if err := d.WithKey(slot, account, state.Version, func(text string) { used = text == full }); err != nil || !used {
+		t.Fatal("长凭据未完整取用")
+	}
+}
+
 func TestServiceTokenBoundary(t *testing.T) {
 	prefix := "ZHINIAN-OFFLINE-3C."
 	full := prefix + strings.Repeat("v", 120-len(prefix))

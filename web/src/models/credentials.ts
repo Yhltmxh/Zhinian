@@ -8,7 +8,7 @@ export type Mode = "" | "local" | "isolated" | "live";
 /** 限定可展示的本机状态。 */
 export const stateText = {
   missing: "未配置",
-  different: "与当前账号不符",
+  different: "与当前接收方不符",
   memory: "仅本次运行",
   protected: "已在本机保存",
 };
@@ -75,7 +75,7 @@ export const accessQuery = {
   parse: access,
 };
 
-/** 凭据移除、换钥、停用覆盖或账号不匹配时，撤下旧预览。 */
+/** 凭据移除、换钥、停用覆盖或接收方不匹配时，撤下旧预览。 */
 export function currentKey(
   v: Access | null | undefined,
   override: boolean,
