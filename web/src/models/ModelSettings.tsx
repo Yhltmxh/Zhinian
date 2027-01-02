@@ -1,4 +1,4 @@
-/** 页面只提交选项和凭据操作。普通实例在 Windows 录入，隔离测试由后台生成合成凭据。 */
+/** 页面只提交选项和凭据操作。普通实例在独立表单录入，隔离测试由后台生成合成凭据。 */
 import { useRef, useState } from "react";
 import { feedback, Rejected, request, requestKey } from "../api.ts";
 import { useAction } from "../action.ts";
@@ -331,7 +331,7 @@ export function ModelSettings({ token, expire, verified }: Props) {
           {!valid
             ? "设置模式待核对"
             : valid.mode === "live"
-              ? "DeepSeek · 逐次批准外发"
+              ? "DeepSeek · 本机配置"
               : valid?.mode === "isolated"
                 ? "离线验证 · 本机 HTTPS"
                 : valid?.mode === "local"
@@ -385,7 +385,7 @@ export function ModelSettings({ token, expire, verified }: Props) {
             ) : view.data.revision ? (
               "已有旧版离线设置。请编辑并重新选择本轮支持的配置。"
             ) : valid.mode === "live" ? (
-              "尚未设置。选择模型并填写账号别名，保存后可在 Windows 本机窗口录入凭据。"
+              "尚未设置。选择模型并填写账号别名，保存后可在下方管理 API Key，也可以直接在对话页设置。"
             ) : valid.mode ? (
               "尚未设置。选择 DeepSeek 并填写账号别名，保存后可录入合成凭据。"
             ) : (

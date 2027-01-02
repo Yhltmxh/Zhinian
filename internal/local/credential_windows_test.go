@@ -1,18 +1,10 @@
 package local
 
 import (
-	"context"
 	"errors"
-	"golang.org/x/sys/windows"
 	"strings"
 	"testing"
-	"unsafe"
 )
-
-func setTestInput(edit uintptr, value string) {
-	p, _ := windows.UTF16PtrFromString(value)
-	dialogMessage(edit, 0xc, 0, uintptr(unsafe.Pointer(p)))
-}
 
 // 使用相同 NTFS 临时目录重新取得实例锁，不能用仍驻留的内存值证明 DPAPI 可恢复。
 func TestCredentialDPAPIReopen(t *testing.T) {
@@ -82,63 +74,38 @@ func TestCredentialDPAPIFailure(t *testing.T) {
 	noKeyBytes(t, root, input.text)
 }
 
-// 只操作由本进程这一次对话框直接提供的编辑控件，不查找桌面其他窗口。
-func TestCredentialMaskedWindow(t *testing.T) {
-	input := TrialKey()
-	masked := false
-	ctx, cancel := context.WithCancel(t.Context())
-	got, err := readKeyDialog(ctx, "合成账号", false, func(edit uintptr) {
-		masked = dialogMessage(edit, 0x00d2, 0, 0) != 0
-		setTestInput(edit, input.text)
-	})
-	cancel()
-	if err != nil || !masked || got.text != input.text {
-		t.Fatal("本机窗口必须遮蔽并原样接收合成值", err)
-	}
-	if _, err := PromptKey(ctx, "合成账号"); !errors.Is(err, context.Canceled) {
-		t.Fatal("已取消后不应打开录入窗口")
-	}
-}
-
-// 正式窗也只向测试线程自己的控件输入合成值。重开后只能由原槽和原版本取用。
-func TestServiceKeyWindowsDialog(t *testing.T) {
+// 正式测试槽只允许专用合成值。工作台不裁剪输入，重启后用原槽和原版本验证。
+func TestServiceKeyWindowsForm(t *testing.T) {
 	input := ServiceTestKey()
-	masked := false
-	read := func(value string, service bool) (KeyInput, error) {
-		return readKeyDialog(t.Context(), "合成窗口", service, func(edit uintptr) {
-			masked = dialogMessage(edit, 0x00d2, 0, 0) != 0
-			setTestInput(edit, value)
-		})
-	}
-	key, err := read(input.text, true)
-	if err != nil || !masked || key != input {
-		t.Fatal("正式窗未遮蔽或没有接收合成测试值", err)
+	key, ok := ParseKey(input.text, true)
+	if !ok || key != input {
+		t.Fatal("未取得完整合成输入")
 	}
 	limit := input.text + strings.Repeat("v", 120-len(input.text))
-	if _, err := read(limit, true); err != nil {
-		t.Fatal("窗口拒绝合成上限输入")
+	if _, ok := ParseKey(limit, true); !ok {
+		t.Fatal("拒绝合成上限输入")
 	}
-	if _, err := read(limit+"X", true); err == nil {
-		t.Fatal("窗口把过长输入截短后接受")
+	if _, ok := ParseKey(limit+"X", true); ok {
+		t.Fatal("超限输入不能截短")
 	}
-	if _, err := read(TrialKey().text, true); err == nil {
-		t.Fatal("试用值进入正式窗")
+	if _, ok := ParseKey(TrialKey().text, true); ok {
+		t.Fatal("试用值进入正式槽")
 	}
-	if _, err := read(input.text, false); err == nil {
-		t.Fatal("试用窗口接受正式输入")
+	if _, ok := ParseKey(input.text, false); ok {
+		t.Fatal("试用槽接受正式输入")
 	}
 	root := t.TempDir()
 	d := keyData(t, root)
 	binding := digest([]byte("测试用户"))
 	k, err := d.ChangeKey("api-global", binding, "", "protect", key)
 	if err != nil || k.State != "protected" {
-		t.Fatal("未保护窗口输入", err)
+		t.Fatal("未保护表单输入", err)
 	}
 	closeKeyData(t, d)
 	noKeyBytes(t, root, key.text)
 	d = keyData(t, root)
 	defer closeKeyData(t, d)
-	ok := false
+	ok = false
 	if err := d.WithKey("api-global", binding, k.Version, func(v string) { ok = v == key.text }); err != nil || !ok {
 		t.Fatal("重启未按原引用取用合成值")
 	}

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -186,7 +187,7 @@ func finishFromGo(t *testing.T, a *app.App, v app.ChatView) {
 	checkGoChat(t, a, "continue")
 }
 
-// 测试驱动与工作台只共用已配对的 HTTP 入口。控制管道只报告计数、解除接收等待或退出。
+// 控制管道只供测试进程使用，不接受自定义请求或密钥。
 // 终端显示和正式启动器相同的临时配对信息，不把地址和配对码写入测试日志。
 func runWorkbench(t *testing.T, a *app.App, receiver *receiver, d *local.Data, sample string) {
 	t.Helper()
@@ -214,6 +215,18 @@ func runWorkbench(t *testing.T, a *app.App, receiver *receiver, d *local.Data, s
 	scanner := bufio.NewScanner(os.Stdin)
 	for scanner.Scan() {
 		switch scanner.Text() {
+		case "linux-fixture":
+			// 先在无 DPAPI 的主机核实真实保护失败且没有降级，再由 Go 独立装配回环样本。
+			// Windows 必须走工作台的保存与重启路径，不能使用这个夹具。
+			v, err := a.ModelAccess(t.Context())
+			if runtime.GOOS != "linux" || err != nil || v.Mode != "live" || v.Keys.Global.State != "missing" || v.Keys.Global.Version == "" {
+				t.Fatal("无法核对当前用户保护失败后的状态")
+			}
+			_, err = a.ChangeModelKey(t.Context(), app.KeyChange{Live: true, Revision: v.Keys.Revision, Expected: v.Keys.Global.Version, Slot: "global", Action: "memory"})
+			if err != nil {
+				t.Fatal("不能装配本机测试凭据")
+			}
+			fmt.Println("已装配合成样本")
 		case "counts":
 			fmt.Println("计数", receiver.wire.Handoffs(), receiver.arrived.Load(), receiver.valid.Load())
 		case "release":

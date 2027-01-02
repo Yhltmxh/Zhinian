@@ -301,18 +301,19 @@ export async function request(
       if (res.status === 503)
         throw new RequestError("暂时无法核实建议来源，请检查主库和本机存储。");
     }
-    if (path === "/api/settings/credentials") {
+    if (
+      path === "/api/settings/credentials" ||
+      path === "/api/settings/model-key"
+    ) {
       const detail: unknown = await res.json();
       if (record(detail) && detail.error === "key_protection")
         throw new Rejected(
-          "Windows 当前用户保护失败。请另选仅本次运行，或暂停配置。",
+          "Windows 当前用户保护失败，未保存新凭据。请检查本机保护和数据目录。",
         );
       if (record(detail) && detail.error === "key_input")
-        throw new Rejected(
-          "未完成本机录入。请在 Windows 窗口中核对凭据类型和格式。",
-        );
+        throw new Rejected("未完成录入。请核对凭据类型和格式，重新输入。");
       if (res.status === 409)
-        throw new Rejected("正在录入或设置与凭据已变化。请核对最新状态。");
+        throw new Rejected("设置或凭据已变化。请核对最新状态。");
       throw new RequestError("暂时无法核实本机凭据。");
     }
     if (path === "/api/settings/models") {

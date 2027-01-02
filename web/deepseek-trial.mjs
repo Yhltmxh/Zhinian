@@ -87,7 +87,7 @@ export async function withSample(executable, run) {
         );
         if (failed) console.error("本机测试未通过", sample, "行号", failed[1]);
         if (
-          !/^(?:知年 http:\/\/127\.0\.0\.1:\d+\/|配对码 [A-Z2-7]{8}|计数 \d+ \d+ \d+|核对完成|PASS)$/u.test(
+          !/^(?:知年 http:\/\/127\.0\.0\.1:\d+\/|配对码 [A-Z2-7]{8}|计数 \d+ \d+ \d+|核对完成|已装配合成样本|PASS)$/u.test(
             line,
           )
         )
@@ -130,6 +130,11 @@ export async function withSample(executable, run) {
           pin,
           counts,
           verify,
+          async linuxFixture() {
+            assert.equal(process.platform, "linux");
+            control("linux-fixture");
+            await next(/^(已装配合成样本)$/u);
+          },
           release: () => control("release"),
           target,
           root,

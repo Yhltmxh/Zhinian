@@ -16,7 +16,7 @@ func (p Profile) DeepSeek() bool {
 	return p.valid() && p.Provider == "DeepSeek" && p.Endpoint == deepSeekEndpoint && (p.Name == "deepseek-flash" || p.Name == "deepseek-v4-pro") && p.ContextTokens <= 1000000 && p.OutputTokens <= 384000 && !secretAlias(p.Account)
 }
 
-// 录入窗口之外只接收别名。显式拦截常见误粘，字符规则不能代替用户保密。
+// 普通设置只接收别名。显式拦截常见误粘，字符规则不能代替用户保密。
 func secretAlias(name string) bool {
 	s := strings.ToLower(name)
 	return strings.HasPrefix(s, "sk-") || strings.HasPrefix(s, "zhinian-offline-") || strings.HasPrefix(s, "bearer ")
@@ -39,7 +39,7 @@ func (p Profile) accountID() string {
 	return hashBytes([]byte("deepseek-v1\x00" + p.Endpoint + "\x00" + p.Account))
 }
 
-// KeyChange 指定一个已核对的凭据槽。不从页面接收密钥。
+// KeyChange 指定一个已核对的凭据槽。输入值单独传递，不随操作命令返回。
 type KeyChange struct {
 	// Live 必须与当前实例一致。旧页面只能操作预览或本机试用的槽。
 	Live bool `json:"live,omitzero"`

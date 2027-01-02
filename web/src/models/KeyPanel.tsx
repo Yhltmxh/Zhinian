@@ -1,8 +1,14 @@
 /** 本机录入和设置编辑分离，不访问剪贴板或保存凭据内容。 */
-import { feedback, invalid, request } from "../api.ts";
+import { useEffect, useRef, useState } from "react";
+import { feedback, invalid, Rejected, request, requestKey } from "../api.ts";
 import type { useAction } from "../action.ts";
 import { access, accessQuery, stateText, type Access } from "./credentials.ts";
-import type { Settings } from "./options.ts";
+import {
+  deepSeek,
+  modelQuery,
+  savedSettings,
+  type Settings,
+} from "./options.ts";
 
 /** 只接收同一修订的非敏感设置与槽状态。 */
 interface Props {
@@ -22,7 +28,7 @@ export function PlatformNotice({
   return (
     <p>
       {live
-        ? "保存设置、录入和预览均不发请求。逐次批准后，所选内容会发送到 DeepSeek，平台可能计费。"
+        ? "保存设置和录入 Key 不会连接平台。发送内容将交给 DeepSeek，平台可能计费。"
         : "当前仅用合成资料，尚未连接服务。真实服务由平台计费。"}
       除另有书面约定，平台可能将加密、去标识化后的输入和输出用于模型训练、评估和改进。请核对
       <a
@@ -53,63 +59,133 @@ export function PlatformNotice({
   );
 }
 
-/** 所有操作只针对一个看过的凭据版本。失败也要重读，不能推断旧值仍有效。 */
-export function Credentials({
+/** 同一槽只允许操作打开时的版本。工作台切出或版本变化时销毁旧输入。 */
+interface SlotProps extends Props {
+  /** 对话固定全局，设置页也能管理独立的词典槽。 */ slot:
+    "global" | "dictionary";
+  /** 对话页初次设置时直接进入表单。 */ inline?: boolean;
+  /** 收起对话页的面板，回到原草稿。 */ close?: () => void;
+}
+
+type Operation = "memory" | "protect" | "remove";
+
+/** 供对话和设置共用的凭据入口。用修订和版本重建表单，轮询不能把旧输入交给新账号。 */
+export function KeyControls(props: SlotProps) {
+  const { current, settings, slot } = props;
+  const keys = current.keys;
+  if (!keys || keys.revision !== settings.revision) return null;
+  return (
+    <SlotEditor
+      key={[current.mode, slot, keys.revision, keys[slot].version].join("/")}
+      {...props}
+    />
+  );
+}
+
+function SlotEditor({
   token,
   settings,
   current,
+  slot,
   action,
   finish,
-}: Props) {
-  const keys = current.keys;
-  if (!keys || keys.revision !== settings.revision) return null;
-  const hasProfile = settings.profiles?.global.provider === "DeepSeek";
-  if (
-    !hasProfile &&
-    keys.global.state === "missing" &&
-    keys.dictionary.state === "missing"
-  )
-    return null;
-  const isolated = current.mode === "isolated";
+  inline,
+  close,
+}: SlotProps) {
   const live = current.mode === "live";
-  const heading = live ? "DeepSeek 本机凭据" : "本机合成凭据";
-  function change(
-    slot: "global" | "dictionary",
-    kind: "memory" | "protect" | "remove",
-  ) {
-    if (!keys) return;
-    const old = keys[slot];
-    if (
-      old.state !== "missing" &&
-      !window.confirm(
-        kind === "remove"
-          ? "移除本机凭据后，旧预览与尚未派发的批准将失效。继续移除吗？"
-          : "替换时旧凭据将停用，保护失败也不会恢复旧值。继续吗？",
-      )
-    )
-      return;
-    const cmd = {
-      slot,
-      revision: keys.revision,
-      expected: old.version,
-      action: kind,
-      ...(live ? { live: true } : {}),
+  const isolated = current.mode === "isolated";
+  const old = current.keys?.[slot];
+  const [operation, edit] = useState<Operation | null>(
+    inline && live && old?.state === "missing" ? "protect" : null,
+  );
+  const [warning, warn] = useState("");
+  const field = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    const input = field.current;
+    if (!input) return;
+    input.focus();
+    function clear() {
+      if (input) input.value = "";
+    }
+    document.addEventListener("visibilitychange", clear);
+    window.addEventListener("pagehide", clear);
+    window.addEventListener("blur", clear);
+    return () => {
+      clear();
+      document.removeEventListener("visibilitychange", clear);
+      window.removeEventListener("pagehide", clear);
+      window.removeEventListener("blur", clear);
     };
+  }, [operation]);
+  if (!old) return null;
+  const first = inline && live && slot === "global" && settings.revision === 0;
+  const profile = first
+    ? { ...deepSeek, account: "我的 DeepSeek" }
+    : settings.profiles?.[slot];
+  const configured = old.state !== "missing";
+  const pending = action.pending;
+  function cancel() {
+    if (field.current) field.current.value = "";
+    edit(null);
+    warn("");
+    close?.();
+  }
+  function commit(kind: Operation) {
+    if (!old || pending || document.hidden) return;
+    const enter = kind !== "remove" && !isolated;
+    // 仅提交事件取一次明文，不把输入绑定到 React 状态或放进失败回执。
+    let key = field.current?.value ?? "";
+    if (field.current) field.current.value = "";
+    if (enter && (!key || key.length > 120 || key.trim() !== key)) {
+      warn("请输入完整凭据，不能包含首尾空格或超过 120 个字符。");
+      field.current?.focus();
+      return;
+    }
+    const expected = old.version;
+    warn("");
     action.submit(
       async (signal) => {
-        const updated = access(
-          await request(accessQuery.path, token, cmd, signal),
-        );
+        const timeout = AbortSignal.any([signal, AbortSignal.timeout(12000)]);
+        let revision = settings.revision;
+        if (first && profile && enter) {
+          const change = {
+            expectedRevision: 0,
+            requestKey: requestKey(),
+            profiles: { global: profile, dictionary: null },
+          };
+          const saved = savedSettings(
+            await request(modelQuery.path, token, change, timeout),
+            change,
+          );
+          revision = saved.revision;
+        }
+        if (document.hidden || timeout.aborted)
+          throw new Rejected("录入已中断，请核对本机状态。");
+        const cmd = { slot, revision, expected, action: kind };
+        const sent = enter
+          ? request(
+              "/api/settings/model-key",
+              token,
+              { ...cmd, live, key },
+              timeout,
+            )
+          : request(
+              accessQuery.path,
+              token,
+              { ...cmd, ...(live ? { live: true } : {}) },
+              timeout,
+            );
+        key = "";
+        const updated = access(await sent);
         if (
           updated.mode !== current.mode ||
-          !updated.keys ||
-          updated.keys.revision !== cmd.revision
+          updated.keys?.revision !== revision
         )
           return invalid();
         const fresh = updated.keys[slot];
         if (
           !fresh.version ||
-          fresh.version === cmd.expected ||
+          fresh.version === expected ||
           fresh.state !==
             (kind === "remove"
               ? "missing"
@@ -120,25 +196,153 @@ export function Credentials({
           return invalid();
         return fresh;
       },
-      (v) =>
+      (v) => {
+        edit(null);
         finish(
-          (kind === "remove" ? "已移除本机凭据" : "凭据" + stateText[v.state]) +
-            (live
-              ? "。本次操作未连接服务，发送前须重新预览。"
-              : "。尚未连接服务，发送前须重新预览。"),
-        ),
-      (e) => finish(feedback(e) + " 请核对当前凭据状态。"),
+          kind === "remove"
+            ? "已移除本机凭据"
+            : "凭据" + stateText[v.state] + "。未连接平台。",
+        );
+      },
+      (e) => {
+        edit(null);
+        finish(feedback(e) + " 请核对当前凭据状态。");
+      },
     );
   }
+  const ready = profile?.provider === "DeepSeek";
+  return (
+    <div className="key-controls">
+      {inline && (
+        <p className="key-summary">
+          {profile
+            ? profile.account + " · " + profile.name
+            : "请先在设置中核对模型。"}{" "}
+          · {stateText[old.state]}
+        </p>
+      )}
+      {operation === "remove" ? (
+        <>
+          <p>
+            移除后，使用这份凭据的功能将无法发送。已保存的会话仍在，平台的 Key
+            需另行撤销。
+          </p>
+          <div className="row">
+            <button disabled={pending} onClick={() => commit("remove")}>
+              移除本机 Key
+            </button>
+            <button disabled={pending} onClick={cancel}>
+              取消
+            </button>
+          </div>
+        </>
+      ) : operation && !isolated && ready ? (
+        <form
+          autoComplete="off"
+          onSubmit={(e) => {
+            e.preventDefault();
+            commit(operation);
+          }}
+        >
+          <label>
+            {live ? "API Key" : "合成凭据"}
+            <input
+              ref={field}
+              type="password"
+              required
+              autoComplete="off"
+              spellCheck={false}
+              autoCapitalize="none"
+              autoCorrect="off"
+              disabled={pending}
+              placeholder={
+                live
+                  ? "输入 DeepSeek API Key"
+                  : "仅限 ZHINIAN-OFFLINE- 开头的合成值"
+              }
+            />
+          </label>
+          <small>
+            {operation === "protect"
+              ? "由 Windows 当前用户保护，重启后在此数据目录继续使用。"
+              : "合成凭据仅供这次离线预览。"}
+          </small>
+          {configured && <p>保存会停用旧凭据，保护失败也不会恢复旧值。</p>}
+          {warning && <p role="alert">{warning}</p>}
+          <div className="row">
+            <button className="primary" disabled={pending}>
+              {pending
+                ? "正在保存…"
+                : operation === "memory"
+                  ? "使用合成凭据"
+                  : configured
+                    ? "保存更换"
+                    : "保存到本机"}
+            </button>
+            <button type="button" disabled={pending} onClick={cancel}>
+              取消
+            </button>
+          </div>
+        </form>
+      ) : (
+        <div className="row">
+          {ready &&
+            (live ? (
+              <button disabled={pending} onClick={() => edit("protect")}>
+                {configured ? "更换 Key" : "设置 API Key"}
+              </button>
+            ) : (
+              <>
+                <button
+                  disabled={pending}
+                  onClick={() => {
+                    if (isolated) commit("memory");
+                    else edit("memory");
+                  }}
+                >
+                  仅本次运行
+                </button>
+                {!isolated && (
+                  <button disabled={pending} onClick={() => edit("protect")}>
+                    在本机保存
+                  </button>
+                )}
+              </>
+            ))}
+          {configured && (
+            <button disabled={pending} onClick={() => edit("remove")}>
+              移除
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** 配置与操作分槽显示。即使设置已停用，也允许按原版本移除。 */
+export function Credentials(props: Props) {
+  const { settings, current } = props;
+  const keys = current.keys;
+  if (!keys || keys.revision !== settings.revision) return null;
+  const hasProfile = settings.profiles?.global.provider === "DeepSeek";
+  if (
+    !hasProfile &&
+    keys.global.state === "missing" &&
+    keys.dictionary.state === "missing"
+  )
+    return null;
+  const live = current.mode === "live";
+  const heading = live ? "DeepSeek 本机凭据" : "本机合成凭据";
   return (
     <section className="credential-section" aria-label={heading}>
       <h3>{heading}</h3>
       <p>
         {live
-          ? "只在 Windows 遮蔽窗口中输入专用 API 密钥，不要粘贴到此页面或会话。请核对窗口内的账号与保存方式，两分钟内完成。「仅本次运行」退出后失效，「在本机保存」由 Windows 当前用户保护。"
-          : isolated
+          ? "仅在下方的 API Key 密码框中录入。当前 Windows 用户可在本目录长期使用，已保存的密钥不能查看。"
+          : current.mode === "isolated"
             ? "点击后由隔离后台生成合成值，仅供本机 HTTPS 接收端使用。"
-            : "点击后请在两分钟内用 Windows 本机窗口录入合成值。请勿使用真实密钥。「仅本次运行」在退出后失效，「在本机保存」由 Windows 当前用户保护。"}
+            : "只输入合成值，不能使用真实密钥。"}
       </p>
       {(["global", "dictionary"] as const).map((slot) => {
         const p = hasProfile ? settings.profiles?.[slot] : null;
@@ -160,52 +364,12 @@ export function Credentials({
                 {p.outputTokens} Token
               </small>
             )}
-            <div className="row">
-              {p && (
-                <>
-                  <button
-                    disabled={action.pending}
-                    onClick={() => change(slot, "memory")}
-                  >
-                    仅本次运行
-                  </button>
-                  {!isolated && (
-                    <button
-                      disabled={action.pending}
-                      onClick={() => change(slot, "protect")}
-                    >
-                      在本机保存
-                    </button>
-                  )}
-                </>
-              )}
-              {k.state !== "missing" && (
-                <button
-                  disabled={action.pending}
-                  onClick={() => change(slot, "remove")}
-                >
-                  移除本机凭据
-                </button>
-              )}
-            </div>
+            <KeyControls {...props} slot={slot} />
           </section>
         );
       })}
-      {action.pending && (
-        <p role="status">
-          正在等待本机操作…{" "}
-          <button
-            onClick={() => {
-              action.stopWaiting();
-              finish("已停止等待，请核对当前凭据状态。");
-            }}
-          >
-            停止等待
-          </button>
-        </p>
-      )}
       <small>
-        更换或移除后须重看预览，已接管的请求只能尽力取消。移除仅在本机生效，平台密钥须到平台撤销。
+        更换或移除会使未派发的旧请求失效，已接管的请求只能尽力取消。词典沿用全局时也受全局凭据变更影响。
       </small>
     </section>
   );

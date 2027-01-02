@@ -1,4 +1,4 @@
-/** 工作台只能查询凭据状态和请求本机录入。密钥不属于任何页面数据结构。 */
+/** 查询与广播不包含凭据内容。录入值只在专用表单提交时交给本机。 */
 import { count, invalid, record } from "../api.ts";
 import { digest } from "../permissions.ts";
 

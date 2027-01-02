@@ -60,8 +60,6 @@ type App struct {
 	service *model.Official
 	// trial 只能由离线测试程序在装配时指定。
 	trial *model.Trial
-	// prompt 在不占用应用锁的窗口等待期间登记，用于拒绝并发录入和停服。
-	prompt context.CancelFunc
 	// transfer 只由隔离试用提供。离线测试可在启动前指定独立的计数替身和对应固定样本。
 	transfer model.Transfer
 	fixture  string

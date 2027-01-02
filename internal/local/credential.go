@@ -12,7 +12,7 @@ import (
 )
 
 // ErrProtection 表示本机无法按当前用户安全保存，不允许自行改成仅本次使用。
-var ErrProtection = errors.New("本机保护未完成，请选择仅本次使用或暂停")
+var ErrProtection = errors.New("本机保护未完成，请核对当前用户和数据目录")
 
 // KeyInput 只在本机持有认证值，不向页面提供可序列化的字段。零值不表示同意移除。
 // 选择仅本次运行时，数据根保留此值，直至换钥、移除或关闭。
@@ -23,6 +23,14 @@ func (KeyInput) String() string { return "[已遮蔽]" }
 
 // GoString 同样隐藏详细格式中的凭据。
 func (k KeyInput) GoString() string { return k.String() }
+
+// ParseKey 按当前实例校验未经裁剪的本机表单输入。返回值不可回显，格式合格不代表平台可用。
+func ParseKey(text string, live bool) (KeyInput, bool) {
+	if !validKey(text, live) {
+		return KeyInput{}, false
+	}
+	return KeyInput{text: text}, true
+}
 
 // TrialKey 只为本机隔离测试生成一次性合成值，不接收外部密钥。
 func TrialKey() KeyInput { return KeyInput{text: "ZHINIAN-OFFLINE-" + rand.Text()} }
@@ -97,7 +105,7 @@ func (d *Data) keyRecord(slot, binding string) (savedKey, uint64, error) {
 	return k, snap.Revision, nil
 }
 
-// KeyStatus 调用者持有本根的提交锁。状态查询不解密、不打开录入窗口。
+// KeyStatus 调用者持有本根的提交锁。状态查询不解密、不返回任何片段。
 func (d *Data) KeyStatus(slot, binding string) (KeyState, error) {
 	k, _, err := d.keyRecord(slot, binding)
 	if err != nil {

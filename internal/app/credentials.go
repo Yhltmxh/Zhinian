@@ -86,15 +86,46 @@ func (a *App) modelAccess(ctx context.Context) (ModelAccess, error) {
 	return v, ctx.Err()
 }
 
-// ErrKeyInput 不回显窗口输入或系统诊断。
-var ErrKeyInput = errors.New("未完成录入，请核对本机窗口与输入格式，或取消操作")
+// ErrKeyInput 不回显表单输入或系统诊断。
+var ErrKeyInput = errors.New("未完成录入，请核对凭据类型和格式")
 
-// ErrKeyProtection 允许页面提示另选仅本次运行或暂停，不能自动切换。
+// ErrKeyProtection 表示本机保护失败，调用者须刷新状态，不得自动降级。
 var ErrKeyProtection = local.ErrProtection
 
-// ChangeModelKey 仅在用户明确选择后更改一个槽。录入期间不阻塞其他页面的查询、撤权和停服。
-// 窗口关闭后再核对设置与随机版本，其他页面的替换和移除优先。
+// EnterModelKey 仅接受本机表单的单槽输入。正式实例始终使用当前用户保护。
+// 输入不进入配置、命令回执、日志或任务，重试前须重新核对当前版本并重新录入。
+func (a *App) EnterModelKey(ctx context.Context, c KeyChange, text string) (ModelAccess, error) {
+	if c.Action != "protect" && c.Action != "memory" {
+		return ModelAccess{}, ErrInvalid
+	}
+	if a.trial != nil || a.imeDemo || c.Live != (a.service != nil) || c.Live && c.Action != "protect" {
+		return ModelAccess{}, ErrDenied
+	}
+	input, ok := local.ParseKey(text, c.Live)
+	if !ok {
+		return ModelAccess{}, ErrKeyInput
+	}
+	return a.changeModelKey(ctx, c, input)
+}
+
+// ChangeModelKey 只处理移除和测试装配生成的合成凭据。正式程序的录入统一走 EnterModelKey。
 func (a *App) ChangeModelKey(ctx context.Context, c KeyChange) (ModelAccess, error) {
+	var input local.KeyInput
+	if c.Action != "remove" {
+		switch {
+		case a.trial != nil:
+			input = local.TrialKey()
+		case a.service != nil && testing.Testing():
+			// 仅供 Go 测试在无 Windows 保护的主机装配回环样本。工作台不能触发。
+			input = local.ServiceTestKey()
+		default:
+			return ModelAccess{}, ErrDenied
+		}
+	}
+	return a.changeModelKey(ctx, c, input)
+}
+
+func (a *App) changeModelKey(ctx context.Context, c KeyChange, input local.KeyInput) (ModelAccess, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.imeDemo || c.Live != (a.service != nil) {
@@ -117,56 +148,7 @@ func (a *App) ChangeModelKey(ctx context.Context, c KeyChange) (ModelAccess, err
 	if v.Keys.Revision != c.Revision || state.Version != c.Expected {
 		return ModelAccess{}, ErrConflict
 	}
-	var input local.KeyInput
-	if c.Action != "remove" {
-		settings, e := model.Load(a.data)
-		if e != nil {
-			return ModelAccess{}, modelError(e)
-		}
-		p := settings.Profiles
-		if p == nil || !p.Global.DeepSeek() || c.Slot == "dictionary" && (p.Dictionary == nil || !p.Dictionary.DeepSeek()) {
-			return ModelAccess{}, ErrInvalid
-		}
-		label := "全局 · " + p.Global.Account
-		if c.Slot == "dictionary" {
-			label = "词典 · " + p.Dictionary.Account
-		}
-		if a.trial != nil {
-			input = local.TrialKey()
-		} else if a.service != nil && testing.Testing() {
-			// 测试装配只生成保留前缀的合成值，正式程序不能从测试或浏览器取得认证值。
-			input = local.ServiceTestKey()
-		} else {
-			if a.prompt != nil {
-				return ModelAccess{}, ErrConflict
-			}
-			work, cancel := context.WithCancel(ctx)
-			a.prompt = cancel
-			a.mu.Unlock()
-			prompt := local.PromptKey
-			if c.Live {
-				prompt = local.PromptServiceKey
-				if c.Action == "protect" {
-					label = "本机保存 · " + label
-				} else {
-					label = "仅本次 · " + label
-				}
-			}
-			input, err = prompt(work, label)
-			cancel()
-			a.mu.Lock()
-			a.prompt = nil
-			if a.stopped {
-				return ModelAccess{}, ErrStopped
-			}
-			if a.backup != "" {
-				return ModelAccess{}, ErrBackingUp
-			}
-			if err != nil {
-				return ModelAccess{}, ErrKeyInput
-			}
-		}
-	}
+	// 设置和凭据可能在填写期间被另一页更换。最终写入仍由 model 在提交锁内复查。
 	_, err = model.SetKey(ctx, a.data, c, input)
 	// 本机保护或落盘失败时旧槽也可能已停用。仅中断涉及此槽的在途等待。
 	if f := a.inFlight; f.stopTransport != nil && f.recipient.Override == (c.Slot == "dictionary") && f.recipient.KeyVersion == c.Expected {
@@ -205,7 +187,7 @@ func (a *App) resolveModel(dictionary, legacyPreview bool) (model.Recipient, err
 	return a.simulation.ResolveChat(a.data)
 }
 
-// NewWindows 在普通 Windows 程序中启用固定出口，配置与每次派发仍须单独确认。
+// NewWindows 在普通 Windows 程序中启用固定出口，设置本身不授权派发。
 // 测试与非 Windows 进程没有该出口，仍可预览和办理本机业务。
 func NewWindows(data *local.Data) *App {
 	return NewDeepSeek(data, model.WindowsService())

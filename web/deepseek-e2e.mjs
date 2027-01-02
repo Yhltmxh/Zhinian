@@ -22,6 +22,7 @@ const goQuestion = "合成路线里，甲是轮船，乙是缆车。";
 const goReply = "已记下这两种交通方式。";
 const goNext = "乙是怎么走的？";
 const goLast = "乙乘缆车。";
+const testKey = "ZHINIAN-OFFLINE-3C.synthetic-form-only";
 const prohibited =
   /ZHINIAN-OFFLINE-|Bearer |NEVER_KEEP_TRACE|reasoning_content|Authorization|合成正文标记/iu;
 const sensitive =
@@ -67,7 +68,19 @@ async function workbench(browser, launch, sample, run, n = 1) {
         if (r.method() === "POST") {
           posts.push(u.pathname);
           const raw = r.postData() ?? "";
-          if (prohibited.test(raw)) bad = true;
+          if (u.pathname === "/api/settings/model-key") {
+            const { key, ...rest } = r.postDataJSON();
+            if (
+              !service ||
+              u.origin !== base ||
+              key !== testKey ||
+              !rest.live ||
+              rest.action !== "protect" ||
+              prohibited.test(JSON.stringify(rest))
+            )
+              bad = true;
+          } else if (prohibited.test(raw)) bad = true;
+          if (prohibited.test(u.href)) bad = true;
           if (
             service &&
             (u.pathname === "/api/chat/send" ||
@@ -112,7 +125,7 @@ async function workbench(browser, launch, sample, run, n = 1) {
         if (inspected.has(response.request())) return;
         if (
           response.ok() &&
-          !/^\/api\/(messages|settings\/credentials|chat\/jobs|ime\/model-jobs|jobs)$/u.test(
+          !/^\/api\/(messages|settings\/(?:credentials|model-key)|chat\/jobs|ime\/model-jobs|jobs)$/u.test(
             path,
           )
         )
@@ -250,8 +263,35 @@ async function verifyFiles(root) {
   }
 }
 
+async function saveForm({ page, linuxFixture, step, count }, where) {
+  step("在 React 遮蔽输入框录入合成值，不允许启用临时模式");
+  const field = label(where, "API Key");
+  assert.equal(await field.getAttribute("type"), "password");
+  assert.equal(await field.inputValue(), "");
+  assert.equal(await field.getAttribute("autocomplete"), "off");
+  await field.fill(testKey);
+  const submitted = page.waitForResponse(
+    (r) => new URL(r.url()).pathname === "/api/settings/model-key",
+  );
+  await button(where, "保存到本机").click();
+  assert.equal(
+    (await submitted).status(),
+    process.platform === "win32" ? 200 : 409,
+  );
+  if (process.platform === "linux") {
+    await page
+      .getByText(/当前用户保护失败/u)
+      .first()
+      .waitFor();
+    assert.ok((await field.count()) === 0 || !(await field.inputValue()));
+    await count(0);
+    await linuxFixture();
+  }
+  await count(0);
+}
+
 async function settings(
-  { page, step, count, service },
+  { page, step, count, service, linuxFixture },
   dictionary = false,
   existing = false,
 ) {
@@ -259,7 +299,7 @@ async function settings(
   await link(page, "设置").click();
   const s = region(page, "模型 API 设置");
   await s
-    .getByText(service ? /DeepSeek · 逐次批准外发/u : /离线验证 · 本机 HTTPS/u)
+    .getByText(service ? /DeepSeek · 本机配置/u : /离线验证 · 本机 HTTPS/u)
     .waitFor();
   if (service) {
     assert.ok((await s.innerText()).includes("平台可能计费"));
@@ -285,10 +325,25 @@ async function settings(
   }
   const keys = region(page, service ? "DeepSeek 本机凭据" : "本机合成凭据");
   const slot = region(keys, dictionary && !service ? "词典专用" : "全局默认");
-  await slot.getByText("未配置", { exact: true }).waitFor();
-  await button(slot, "仅本次运行").click();
-  await slot.locator(".tag").filter({ hasText: "仅本次运行" }).waitFor();
-  assert.equal(await button(keys, "在本机保存").count(), service ? 1 : 0);
+  if (service) {
+    assert.equal(await button(slot, "仅本次运行").count(), 0);
+    if (!existing || process.platform !== "win32") {
+      await slot.getByText("未配置", { exact: true }).waitFor();
+      await button(slot, "设置 API Key").click({ timeout: 3500 });
+      await saveForm({ page, step, count, linuxFixture }, slot);
+    }
+    await slot
+      .locator(".tag")
+      .filter({
+        hasText: process.platform === "win32" ? "已在本机保存" : "仅本次运行",
+      })
+      .waitFor();
+  } else {
+    await slot.getByText("未配置", { exact: true }).waitFor();
+    await button(slot, "仅本次运行").click();
+    await slot.locator(".tag").filter({ hasText: "仅本次运行" }).waitFor();
+  }
+  assert.equal(await button(keys, "在本机保存").count(), 0);
   assert.equal(await keys.locator("input,textarea").count(), 0);
   await count(0);
 }
