@@ -25,6 +25,9 @@ export async function preview(
   step: "chat.ask" | "dictionary.intent",
   active: () => boolean,
   stream = false,
+  tools?: {
+    /** 仅在这一次请求中绑定本机目标，无指代时为空字符串。 */ subject: string;
+  },
 ) {
   const session = v.session.id;
   const c = { ...decision(basis), session };
@@ -43,6 +46,8 @@ export async function preview(
     session,
     step,
     ...(stream ? { stream: true } : {}),
+    ...(tools ? { tools: true } : {}),
+    ...(tools?.subject ? { subject: tools.subject } : {}),
     intake: permit.id,
     revision: v.revision,
     question,
@@ -57,6 +62,7 @@ export async function preview(
     step,
     v.mode,
     stream,
+    !!tools,
   );
   return { q, value };
 }
@@ -76,7 +82,7 @@ export function directDispatch(
     throw new Rejected("上一笔发送尚待核对。本条未发送，请先查看原会话。");
   if (value.retry)
     throw new Rejected(
-      "这条消息可能重复计费。请在「词典与逐条预览」里核对上次结果。",
+      "这条消息可能重复计费。请在「逐条预览」里核对上次结果。",
     );
   if (
     value.step !== "chat.ask" ||
@@ -99,13 +105,47 @@ export function directDispatch(
   return { dispatch: true, charge: true, stage: true };
 }
 
-/** 只在首问发送事件中创建并打开空会话。读回时若已发生其他决定，不能借其修订继续。 */
+/** 词典工具只发本句。专用配置缺失或改变时不得退回其他账号。 */
+export function toolDispatch(
+  value: Prepared["value"],
+  profile: Profile,
+  revision: number,
+  keyVersion: string,
+  override: boolean,
+): Dispatch {
+  const target = value.recipient;
+  if (value.retry || value.pending)
+    throw new Rejected("这句话已有发送记录，请先核对原任务。");
+  if (
+    value.step !== "dictionary.intent" ||
+    value.template !== "dictionary-tools-v2" ||
+    value.stream ||
+    value.messages.length !== 2 ||
+    !("mode" in target) ||
+    target.mode !== "live" ||
+    target.override !== override ||
+    !keyVersion ||
+    target.keyVersion !== keyVersion ||
+    target.revision !== revision ||
+    profile.custom ||
+    !sameProfile(target.profile, profile) ||
+    value.ticket.expires * 1000 <= Date.now()
+  )
+    throw new Rejected("词典模型或许可已变化，本句未发送。");
+  return { dispatch: true, charge: true, stage: true };
+}
+
+/** 只在第一条消息发送时创建并打开空会话。读回时若已发生其他决定，不能借其修订继续。 */
 export async function startConversation(
   token: string,
   signal: AbortSignal,
   basis: Head,
 ) {
-  const cmd = { ...decision(basis), mode: "live", open: true };
+  const cmd = {
+    ...decision(basis),
+    mode: "live",
+    open: true,
+  };
   const id = await request("/api/chat/new", token, cmd, signal);
   if (!digest(id)) return invalid();
   const view = conversation(

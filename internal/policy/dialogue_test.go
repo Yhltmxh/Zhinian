@@ -100,6 +100,43 @@ func TestChatOriginalModeAndCreation(t *testing.T) {
 	}
 }
 
+// 历史文件带旧的词典标签时仍能延续读写许可，新请求不能再写这个字段或借它扩大用途。
+func TestChatLegacyLabelIsReadOnly(t *testing.T) {
+	p := accessPolicy(t, t.TempDir())
+	c := decision(Store, 0, '1')
+	c.Source, c.Collection, c.ExpectedIdentity = "chat", "offline", identity(t, p)
+	c.ChatMode, c.LegacyChatKind = "live", "dictionary"
+	if _, _, err := p.Decide(t.Context(), c); !errors.Is(err, ErrDenied) {
+		t.Fatal("新建仍可指定历史标签", err)
+	}
+	// 直接组装旧版曾落盘的决定，重启后只走当前的公开读取与新建接口。
+	store, created, err := p.decide(t.Context(), c, nil)
+	if err != nil || !created {
+		t.Fatal("不能构造旧版会话", err)
+	}
+	p = New(p.data)
+	read := chatDecision(t, p, Read, 1, '2')
+	s, err := p.Status()
+	if err != nil || !s.ChatIn(sample, "live") || s.ChatStore(sample) != store.ID {
+		t.Fatal("旧版记录丢失许可或改变了运行模式", err)
+	}
+	d := Dialogue{Session: sample, Store: store.ID, Read: read.ID, Version: variant, Step: Ask, Template: "ask-v1", Messages: []Message{{"system", "指令"}, {"user", "日常问题"}}}
+	for _, template := range []string{"ask-v1", ToolsV1, ToolsV2, IntentV3} {
+		d.Template = template
+		if template != "ask-v1" {
+			d.Step = Understand
+		}
+		plan, err := d.Bind(variant)
+		if err != nil || !plan.Completion("live", sample).Valid(s) || plan.Completion("isolated", sample).Valid(s) {
+			t.Fatalf("旧类型影响本轮用途 %s: %v", template, err)
+		}
+	}
+	d.Step, d.Template = Ask, ToolsV2
+	if _, err := d.Bind(variant); err == nil {
+		t.Fatal("工具模板不能交给问答用途")
+	}
+}
+
 func TestChatNewStoreRevocationNeverRevivesOlderGrant(t *testing.T) {
 	p := accessPolicy(t, t.TempDir())
 	first := decision(Store, 0, '1')

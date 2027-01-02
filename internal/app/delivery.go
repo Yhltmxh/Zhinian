@@ -71,6 +71,12 @@ func (a *App) ConfirmDelivery(ctx context.Context, result any) error {
 		if err != nil {
 			return err
 		}
+		if v.Proposal != nil {
+			current, err = a.attachMaintenance(ctx, current, proof)
+			if err != nil {
+				return err
+			}
+		}
 		if !reflect.DeepEqual(v, current) {
 			return ErrConflict
 		}

@@ -117,6 +117,8 @@ export function Chat({ token, expire, onDirty, live, pause, resume }: Props) {
     notify();
   }
   function choose(next: string) {
+    if (live && !manual)
+      history.replaceState({ chat: next, conversation: true }, "", "#chat");
     mark(false);
     publish(0);
     select(next);

@@ -132,6 +132,13 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 		}
 		v, err := s.App.OpenDictionaryEdit(ctx, q)
 		s.sendReading(w, r, v, err)
+	case "/api/chat/maintenance":
+		var c app.MaintenanceDecision
+		if !s.command(w, r, &c) {
+			return
+		}
+		v, err := s.App.FinishMaintenance(ctx, c)
+		businessReply(w, 200, v, err)
 	case "/api/chat/prepare":
 		var c app.EditPrepare
 		if !s.command(w, r, &c) {

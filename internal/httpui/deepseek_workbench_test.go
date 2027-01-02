@@ -36,7 +36,7 @@ func TestDeepSeekWorkbench(t *testing.T) {
 	if custom && (!service || (sample != "first" && sample != "second" && sample != "intent" && sample != "visibility")) {
 		t.Fatal("未知自定义服务样本")
 	}
-	if service && sample != "daily" && sample != "resume" && sample != "first" && sample != "second" && sample != "intent" && sample != "visibility" && sample != "decline" && sample != "cancel" && sample != "lost" {
+	if service && sample != "localbook" && sample != "maintenance" && sample != "daily" && sample != "resume" && sample != "first" && sample != "second" && sample != "intent" && sample != "visibility" && sample != "decline" && sample != "cancel" && sample != "lost" {
 		t.Fatal("不支持的正式路径合成样本")
 	}
 	root := t.TempDir()
@@ -53,7 +53,7 @@ func TestDeepSeekWorkbench(t *testing.T) {
 			output = filepath.Join(root, "output")
 		case "intent", "other", "clarify", "manual":
 			output = filepath.Join(root, "output")
-		case "daily", "resume", "first", "second", "close", "start-go", "continue", "cancel", "lost", "check-go", "finish-go":
+		case "localbook", "maintenance", "daily", "resume", "first", "second", "close", "start-go", "continue", "cancel", "lost", "check-go", "finish-go":
 		default:
 			t.Fatal("未知试用样本")
 		}
@@ -81,7 +81,7 @@ func TestDeepSeekWorkbench(t *testing.T) {
 		name = "service-" + name
 	}
 	a, receiver := newReceiver(t, d, name)
-	receiver.stream = service && !custom && (edge || sample == "daily" || sample == "resume")
+	receiver.stream = service && !custom && (edge || sample == "maintenance" || sample == "daily" || sample == "resume")
 	if sample == "daily" {
 		receiver.release = make(chan struct{}, 1)
 	}
@@ -271,6 +271,43 @@ func runWorkbench(t *testing.T, a *app.App, receiver *receiver, d *local.Data, s
 func checkWorkbench(t *testing.T, a *app.App, d *local.Data, sample string) {
 	t.Helper()
 	switch sample {
+	case "localbook":
+		h, e := a.ListIME(t.Context())
+		if e != nil || h.Revision != 2 {
+			t.Fatal("无模型试用的版本数不符")
+		}
+		opened, e := a.OpenIME(t.Context(), h.Versions[0].IMERef)
+		if e != nil || len(opened.Rows) != 1 || opened.Rows[0].Text != "知年" || opened.Rows[0].Selected || a.ConfirmDelivery(t.Context(), opened) != nil {
+			t.Fatal("接手续办或排除失败")
+		}
+	case "maintenance":
+		ctx := t.Context()
+		h, e := a.ListIME(ctx)
+		if e != nil || h.Revision != 2 {
+			t.Fatal("只应保存首版与改口后的第二版")
+		}
+		opened, e := a.OpenIME(ctx, h.Versions[0].IMERef)
+		if e != nil || len(opened.Rows) != 1 || opened.Rows[0].Code != "grt" || opened.Rows[0].Text != "goroutine" || !opened.Rows[0].Selected || a.ConfirmDelivery(ctx, opened) != nil {
+			t.Fatal("词典保存内容不符")
+		}
+		list, e := a.ListChats(ctx)
+		if e != nil || len(list.Sessions) != 1 {
+			t.Fatal("查改词典另建了会话")
+		}
+		turns, e := a.ChatTurns(ctx, list.Sessions[0].ID)
+		if e != nil || len(turns.Turns) != 7 || a.ConfirmDelivery(ctx, turns) != nil {
+			t.Fatal("连续对话缺少原始轮次")
+		}
+		for i, want := range []string{"dictionary_update", "dictionary_query", "dictionary_update", "dictionary_update", "想查哪个**词条**？"} {
+			turn := turns.Turns[i+1]
+			if !turn.Tools || turn.Hint == nil || turn.Hint.Value != want || turn.Answer != "" || len(turn.History) != 0 {
+				t.Fatal("第", i+2, "轮原生工具回执或上文不符")
+			}
+		}
+		first, last := turns.Turns[0], turns.Turns[6]
+		if first.Tools || last.Tools || len(last.History) != 1 || last.History[0] != first.Job || last.Answer == "" {
+			t.Fatal("词典轮次进入普通问答上文")
+		}
 	case "daily", "resume":
 		meta, err := a.ListChats(t.Context())
 		if err != nil || len(meta.Sessions) != 2 || meta.Sessions[0].Title != "" || meta.Sessions[1].Title != "" || a.ConfirmDelivery(t.Context(), meta) != nil {

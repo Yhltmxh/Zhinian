@@ -15,6 +15,8 @@ type ChatActivity struct {
 	Task ModelJob `json:"task"`
 	// Step 区分普通问答与词典操作意图理解。
 	Step string `json:"step"`
+	// Tools 仅在能打开原会话时标明本轮来自连续对话，旧的手动意图仍回到逐条预览。
+	Tools bool `json:"tools,omitzero"`
 	// Session 无阅读许可时隐藏，禁止从任务页打开。
 	Session string `json:"session"`
 }
@@ -88,8 +90,8 @@ func (a *App) listChatJobs(ctx context.Context) (ChatJobs, error) {
 			out.Gap = true
 		}
 		row := ChatActivity{Task: j.Job.forView(), Step: j.Step}
-		if a.chatSession(s, j.Session).Read != "" {
-			row.Session = j.Session
+		if session := a.chatSession(s, j.Session); session.Read != "" {
+			row.Session, row.Tools = j.Session, policy.DictionaryTools(j.IntentTemplate)
 		}
 		out.Jobs = append(out.Jobs, row)
 	}

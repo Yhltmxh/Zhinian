@@ -148,7 +148,11 @@ func (a *App) turnAnswerLocked(r chatRecord, active bool) (string, error) {
 			return e == nil && model.ConfirmAnswerLocked(a.data, job, prev.Job.Approval, prev.Result, digest)
 		}
 	}
-	return chat.AnswerDigest(a.data, r.Session, r.Job.ID, r.Input, r.Step, verify)
+	step := r.Step
+	if policy.DictionaryTools(r.IntentTemplate) {
+		step = r.IntentTemplate
+	}
+	return chat.AnswerDigest(a.data, r.Session, r.Job.ID, r.Input, step, verify)
 }
 
 // 由 model 在提交锁内查重。正式结果和暂存各按原任务核实，不能把等待清理的正文算作可用回答。

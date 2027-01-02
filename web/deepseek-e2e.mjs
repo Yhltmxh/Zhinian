@@ -405,7 +405,7 @@ async function settings(
 
 async function session(page, reopen = false, service = false) {
   await link(page, "对话").click();
-  if (service) await button(page, "词典与逐条预览").click();
+  if (service) await button(page, "逐条预览").click();
   if (reopen) await page.getByRole("button", { name: /^打开会话 /u }).click();
   else {
     for (const [action, name] of [
@@ -1431,6 +1431,7 @@ export async function checkDeepSeek(browser, part = "all") {
       "service",
       "daily",
       "custom",
+      "maintenance",
       "daily-edges",
       "service-preview",
       "talk",
@@ -1468,6 +1469,17 @@ export async function checkDeepSeek(browser, part = "all") {
       );
       console.log(
         "自定义服务商首问、重启追问、换址停用、独立词典改码与笔记建议通过，本机 TLS 实收四次",
+      );
+    }
+    if (["all", "service", "maintenance"].includes(part)) {
+      await withSample(exe, (launch) =>
+        workbench(browser, launch, "service-localbook", localBook, 0),
+      );
+      await withSample(exe, (launch) =>
+        workbench(browser, launch, "service-maintenance", maintenance, 7),
+      );
+      console.log(
+        "同段问答、查改、澄清及再追问通过，本机 TLS 实收七次。无服务时本机建表和续办零外发。",
       );
     }
     if (["all", "service", "daily"].includes(part)) {
@@ -1732,7 +1744,16 @@ async function customChat(c, resume) {
   assert.match(await jobs.innerText(), /sample\/chat:1/u);
   await button(jobs, "打开原会话").first().click();
   await room.getByText(resume ? ride : "收到", { exact: true }).waitFor();
-  if (!resume) return;
+  if (!resume) {
+    step("专用预设无凭据，词典请求不借用自定义全局模型");
+    await editor.fill("我的词典现在怎么样？");
+    await room.getByText("仅在本机处理", { exact: true }).waitFor();
+    await editor.press("Enter");
+    await region(room, "词典查询结果").waitFor();
+    assert.equal(posts.filter((p) => p === sendPath).length, 1);
+    await count(1);
+    return;
+  }
   step("更换地址后原凭据不得复用，仍可读取旧会话");
   await link(page, "设置").click();
   await button(s, "编辑模型设置").click();
@@ -2335,4 +2356,311 @@ async function dailyKeys(c) {
   await room.getByText(goReply, { exact: true }).waitFor();
   assert.equal(await button(room, "发送").count(), 0);
   await count(1);
+}
+
+async function maintenance(c) {
+  const { page, count, step, posts } = c;
+  await settings(c);
+  await link(page, "对话").click();
+  const room = region(page, "连续对话");
+  const editor = label(room, "消息");
+  const send = async (text) => {
+    await editor.fill(text);
+    await button(room, "发送").and(room.locator(":enabled")).waitFor();
+    await editor.press("Enter");
+  };
+  step("普通首问，不选择会话类型");
+  await editor.waitFor();
+  assert.equal(await button(room, "词典维护").count(), 0);
+  assert.equal(await button(room, "词典与逐条预览").count(), 0);
+  assert.equal(await button(room, "逐条预览").count(), 1);
+  assert.equal(await room.locator("textarea").count(), 1);
+  await send("Go 的 goroutine 是什么？");
+  await room
+    .getByText("它是 Go 的轻量级并发执行单元。", { exact: true })
+    .waitFor();
+  await count(1);
+  assert.ok(
+    !posts.some((p) => ["/api/chat/edits", "/api/chat/dictionary"].includes(p)),
+  );
+  step("同一输入框一句加词，工具只收本句");
+  await editor.fill("顺便把 goroutine 加到我的词典里");
+  await room
+    .getByText(/仅发送本句/u)
+    .first()
+    .waitFor();
+  assert.equal(await button(room, "发送本句").count(), 0);
+  step("词典请求丢失签收回执，查回后只接续一次");
+  await page.route(
+    c.base + sendPath,
+    async (route) => {
+      const res = await route.fetch({ maxRedirects: 0, timeout: 5000 });
+      assert.equal(res.status(), 202);
+      await route.abort();
+    },
+    { times: 1 },
+  );
+  await editor.press("Enter");
+  await room.getByText(/请接着输入短码/u).waitFor();
+  assert.ok(await button(room, "确认保存").isDisabled());
+  await count(2);
+  assert.equal(posts.filter((p) => p === sendPath).length, 2);
+  assert.equal(posts.filter((p) => p === "/api/chat/dictionary").length, 1);
+  await editor.fill("gor");
+  await room.getByText("仅在本机处理", { exact: true }).waitFor();
+  await editor.press("Enter");
+  await region(room, "本次修改")
+    .locator(".change-value")
+    .getByText("gor", { exact: true })
+    .waitFor();
+  await button(room, "确认保存").click();
+  await button(room, "允许读取并查看第 1 版").click();
+  await region(room, "词典查询结果")
+    .getByText("gor", { exact: true })
+    .first()
+    .waitFor();
+  await count(2);
+  step("查词后接着改码，不二次发送本机结果");
+  const lookups = () =>
+    posts.filter((p) => p === "/api/chat/dictionary").length;
+  const n = lookups();
+  const block = Promise.withResolvers();
+  const recheck = c.base + "/api/chat/recheck";
+  const checking = page.waitForRequest(
+    (r) => r.url() === recheck && lookups() > n,
+  );
+  const done = Promise.withResolvers();
+  const hold = async (route) => {
+    if (lookups() <= n) return route.continue();
+    await block.promise;
+    await route.continue();
+    done.resolve();
+  };
+  await page.route(recheck, hold);
+  await send("查短码 gor");
+  // 乐观显示的提问和读回的上一版都可能先于工具任务出现。先等该问题的模型回执。
+  await room
+    .locator(".chat-exchange")
+    .filter({ hasText: "查短码 gor" })
+    .locator(".tool-result")
+    .filter({ hasText: "查询词典" })
+    .waitFor();
+  step("查词结果尚未核实，下一句保留在草稿，不能按日常问答误发");
+  await checking;
+  const changeCode = "太长了，以后敲 gr 就出这句吧";
+  try {
+    await editor.fill(changeCode);
+    assert.ok(await button(room, "发送").isDisabled());
+    await room.getByText("正在本机核对词条…").waitFor();
+    await editor.press("Enter");
+    assert.equal(posts.filter((p) => p === sendPath).length, 3);
+  } finally {
+    block.resolve();
+    await done.promise;
+    await page.unroute(recheck, hold);
+  }
+  await region(room, "词典查询结果")
+    .getByText("gor", { exact: true })
+    .first()
+    .waitFor();
+  await count(3);
+  assert.equal(await editor.inputValue(), changeCode);
+  await room
+    .getByText(/仅发送本句/u)
+    .first()
+    .waitFor();
+  await editor.press("Enter");
+  const changeTurn = room
+    .locator(".chat-exchange")
+    .filter({ hasText: changeCode });
+  await region(changeTurn, "本次修改")
+    .locator(".change-value")
+    .getByText("gr", { exact: true })
+    .waitFor();
+  await count(4);
+  const history = await room.locator(".chat-log").innerText();
+  assert.ok(
+    history.indexOf("已保存第 1 版") < history.indexOf("太长了"),
+    "回执与后来的提问顺序不对",
+  );
+  assert.ok(!history.includes("现在呢？"), "查看新版被记成用户输入");
+  assert.deepEqual(await room.locator(".question-text").allTextContents(), [
+    "Go 的 goroutine 是什么？",
+    "顺便把 goroutine 加到我的词典里",
+    "gor",
+    "查短码 gor",
+    "太长了，以后敲 gr 就出这句吧",
+  ]);
+  step("改口后只保存修订结果");
+  await send("短码 grx");
+  await region(room, "本次修改")
+    .locator(".change-value")
+    .getByText("grx", { exact: true })
+    .waitFor();
+  await send("还是用 grt 吧");
+  await region(room, "本次修改")
+    .locator(".change-value")
+    .getByText("grt", { exact: true })
+    .waitFor();
+  step("新版回执先到，原会话权限追上前不能读取");
+  const delayTurns = async (check, withList = false) => {
+    const path =
+      c.base + (withList ? "/api/chat/{turns,edits}" : "/api/chat/turns");
+    const held = [];
+    const release = Promise.withResolvers();
+    const hold = (route) => {
+      const done = release.promise.then(() => route.continue());
+      held.push(done);
+      return done;
+    };
+    await page.route(path, hold);
+    try {
+      await check();
+    } finally {
+      release.resolve();
+      await Promise.all(held);
+      await page.unroute(path, hold);
+    }
+  };
+  const openSaved = button(room, "允许读取并查看第 2 版");
+  await delayTurns(async () => {
+    await button(room, "确认保存").click();
+    await openSaved.waitFor();
+    assert.ok(await openSaved.isDisabled());
+  });
+  await openSaved.and(room.locator(":enabled")).waitFor();
+  step("新版读取授权先到，原会话权限追上前不能发送追问");
+  await delayTurns(async () => {
+    await openSaved.click();
+    await region(room, "词典查询结果")
+      .getByText("grt", { exact: true })
+      .first()
+      .waitFor();
+    await editor.fill("排除它");
+    assert.ok(await button(room, "发送").isDisabled());
+    await editor.press("Enter");
+    assert.equal(posts.filter((p) => p === sendPath).length, 4);
+  }, true);
+  await button(room, "发送").and(room.locator(":enabled")).waitFor();
+  assert.equal(await editor.inputValue(), "排除它");
+  await count(4);
+  step("取消不增加版本，模型选择澄清时不执行工具");
+  await editor.press("Enter");
+  await button(room, "取消").click();
+  await room.getByText("已取消，本次没有修改词典。").waitFor();
+  await count(5);
+  const before = lookups();
+  await send("帮我整理一下个人词典");
+  const clarify = room
+    .locator(".chat-exchange")
+    .filter({ hasText: "帮我整理一下个人词典" });
+  await clarify.getByText("词条", { exact: true }).waitFor();
+  assert.equal(await button(clarify, "复制回答").count(), 1);
+  assert.equal(lookups(), before);
+  await count(6);
+  step("回到日常话题，只带前面的普通问答");
+  await button(room, "带上文 1 轮").waitFor();
+  await send("接着讲讲 Go 的 channel。");
+  await room.getByText("channel 用于传递数据。", { exact: true }).waitFor();
+  await count(7);
+  assert.equal(posts.filter((p) => p === "/api/chat/new").length, 1);
+  await editor.fill("原会话草稿");
+  await button(room, "新对话").click();
+  assert.equal(await editor.inputValue(), "");
+  await room.locator(".daily-history nav button").first().click();
+  assert.equal(await editor.inputValue(), "原会话草稿");
+  await editor.fill("");
+  await page.setViewportSize({ width: 360, height: 740 });
+  await room.getByText("channel 用于传递数据。", { exact: true }).waitFor();
+  assert.ok(await room.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+  step("任务页打开工具所在的原对话，无重放");
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await link(page, "任务").click();
+  const tasks = region(page, "模型调用与对话任务");
+  await button(tasks, "打开原会话").nth(1).click();
+  await editor.waitFor({ timeout: 4000 });
+  await room
+    .getByText("太长了，以后敲 gr 就出这句吧", { exact: true })
+    .waitFor();
+  await room.getByText("channel 用于传递数据。", { exact: true }).waitFor();
+  assert.equal(lookups(), before);
+  await count(7);
+  step("已有模型也能只查本机，不产生新请求");
+  await editor.fill("查短码 grt");
+  await button(room, "只在本机处理").click();
+  await region(room, "词典查询结果")
+    .getByText("grt", { exact: true })
+    .first()
+    .waitFor();
+  assert.equal(lookups(), before + 1);
+  assert.equal(posts.filter((p) => p === "/api/chat/send").length, 7);
+  await count(7);
+}
+async function localBook({ page, step, count, posts }) {
+  step("无配置，从词表进入对话，尚未发送不创建会话");
+  await link(page, "词表").click();
+  await button(page, "在对话里维护").click();
+  const room = region(page, "连续对话");
+  const editor = label(room, "消息");
+  await editor.waitFor();
+  assert.equal(posts.filter((p) => p === "/api/chat/new").length, 0);
+  const send = async (text) => {
+    await editor.fill(text);
+    await button(room, "发送").and(room.locator(":enabled")).waitFor();
+    await editor.press("Enter");
+  };
+  assert.equal(await editor.inputValue(), "我的词典现在怎么样？");
+  await send("短码是什么意思？");
+  await room.getByText(/短码是快捷短语的输入码/u).waitFor();
+  await room.getByText(/查改词典无需配置/u).waitFor();
+  await send("把知年加到词典");
+  step("只补拼音，不另建记录");
+  await room.getByText(/请接着输入拼音/u).waitFor();
+  assert.ok(await button(room, "确认保存").isDisabled());
+  await send("zhi nian");
+  await region(room, "本次修改")
+    .locator(".change-value")
+    .getByText("zhi nian", { exact: true })
+    .waitFor();
+  await send("好");
+  await room.getByText(/请核对这条修改/u).waitFor();
+  assert.ok(!posts.includes("/api/chat/maintenance"));
+  await button(room, "稍后继续").click();
+  await room.getByText("已保留待办，可以稍后继续。").waitFor();
+  step("从历史接手待办");
+  await button(room, "新对话").click();
+  await room.locator(".daily-history nav button").first().click();
+  await room.getByRole("button", { name: /继续待办/u }).click();
+  await button(room, "确认保存").click();
+  await button(room, "允许读取并查看第 1 版").click();
+  await room.getByText("知年", { exact: true }).first().waitFor();
+  step("排除后丢回执，只查原待办");
+  await send("排除它");
+  await page.route(
+    "**/api/chat/maintenance",
+    async (route) => {
+      const res = await route.fetch({ maxRedirects: 0, timeout: 5000 });
+      assert.equal(res.status(), 200);
+      await route.abort();
+    },
+    { times: 1 },
+  );
+  await button(room, "确认保存").click();
+  await button(room, "允许读取并查看第 2 版").click();
+  await room.getByText(/已排除，仍在本版/u).waitFor();
+  assert.equal(posts.filter((x) => x === "/api/chat/maintenance").length, 2);
+  step("词面里的否定词按原文预览，取消不落库");
+  await send("给我的词库加一条「不用客气」，短码 byk");
+  const quoted = region(room, "本次修改");
+  await quoted
+    .getByRole("heading", { name: "不用客气", exact: true })
+    .waitFor();
+  await quoted
+    .locator(".change-value")
+    .getByText("byk", { exact: true })
+    .waitFor();
+  await button(quoted, "取消").click();
+  await room.getByText("已取消，本次没有修改词典。").waitFor();
+  assert.ok(!posts.includes("/api/chat/send"));
+  await count(0);
 }

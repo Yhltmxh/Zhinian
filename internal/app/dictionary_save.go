@@ -14,11 +14,15 @@ func editRowID(id string) string { return checksum([]byte("dictionary-row-v1\x00
 // PrepareDictionaryEdit 只在明确要求时接管临时预览。若已有其他预览，须先明确放弃原许可。
 // 已保存的状态从版本清单查回，不会由此入口再次保存。
 func (a *App) PrepareDictionaryEdit(ctx context.Context, c EditPrepare) (EditPermit, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.prepareDictionaryEdit(ctx, c)
+}
+
+func (a *App) prepareDictionaryEdit(ctx context.Context, c EditPrepare) (EditPermit, error) {
 	if !c.EditRef.valid() || !digestID.MatchString(c.Check) {
 		return EditPermit{}, ErrInvalid
 	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
 	b, log, err := a.editBook(ctx, c.Session, true)
 	if err != nil {
 		return EditPermit{}, err

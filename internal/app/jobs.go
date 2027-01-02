@@ -45,6 +45,8 @@ type App struct {
 	previews map[string]*selection
 	// imeDraft 仅持有当前授权修订上的单次接收。任一新的接收决定会令旧版本失效。
 	imeDraft *imeSelection
+	// maintenance 只保存当前会话最近一条限时拟改项，不占用整表预览。
+	maintenance map[string]maintenanceDraft
 	// imeProgress 在任务锁内标记审阅或导出记录的变动，防止读取笔记期间漏掉取消。
 	imeProgress uint64
 	// imeRowKey 专用于本次进程给可加入草稿的候选绑定出处。重启后旧凭据不可重放。

@@ -201,6 +201,16 @@ test("三种用途按同一时点核账，不能漏项、重复或混入任务�
     overall: total,
   };
   assert.equal(chatJobs(valued).overall.total.known, "40");
+  const book = { ...row, tools: true };
+  assert.equal(chatJobs({ ...valued, jobs: [book] }).jobs[0].tools, true);
+  for (const patch of [
+    { tools: false },
+    { tools: "true" },
+    { kind: "dictionary" },
+    { session: "" },
+    { step: "chat.ask" },
+  ])
+    assert.throws(() => chatJobs({ ...valued, jobs: [{ ...book, ...patch }] }));
   const serviceGroup = (model) => ({
     ...panel,
     live: true,
@@ -552,4 +562,138 @@ test("临时正文只能交给当前任务，结束、换会话或夹带未知�
     { text: [] },
   ])
     assert.throws(() => read(bad));
+});
+
+test("用途由本轮决定，工具预览不能与问答或旧意图互换", async () => {
+  const list = (s) =>
+    sessions({ mode: "live", simulation: false, sessions: [s], head }, true)
+      .sessions[0];
+  assert.throws(() => list({ ...session, kind: "document" }));
+  assert.throws(() => list({ ...session, kind: "dictionary" }));
+  assert.equal("kind" in list(session), false);
+  const { deepSeek } = await import("../src/models/options.ts");
+  const { toolDispatch } = await import("../src/chat/send.ts");
+  const target = {
+    profile: { ...deepSeek, account: "测试" },
+    mode: "live",
+    override: false,
+    revision: 2,
+    keyVersion: id,
+  };
+  const v = {
+    head,
+    step: "dictionary.intent",
+    template: "dictionary-tools-v2",
+    scope: id,
+    pending: false,
+    ticket: { seal: id, expires: Math.floor(Date.now() / 1000) + 120 },
+    messages: [messages[0], messages[3]],
+    recipient: target,
+  };
+  const check = (x) =>
+    verifyPreview(
+      x,
+      head,
+      "追问",
+      [],
+      "dictionary.intent",
+      "live",
+      false,
+      true,
+    );
+  const ok = check(v);
+  assert.throws(() => check({ ...v, template: "dictionary-tools-v1" }));
+  assert.throws(() =>
+    verifyPreview(v, head, "追问", [], "dictionary.intent", "live"),
+  );
+  assert.throws(() => check({ ...v, template: "intent-v3" }));
+  assert.throws(() => check({ ...v, messages }));
+  const send = (changes) =>
+    toolDispatch({ ...ok, ...changes }, target.profile, 2, id, false);
+  assert.deepEqual(send({}), { dispatch: true, stage: true, charge: true });
+  for (const bad of [
+    { pending: true },
+    { retry: id },
+    { step: "chat.ask" },
+    { template: "intent-v3" },
+    { recipient: { ...target, override: true } },
+    { recipient: { ...target, keyVersion: "" } },
+  ])
+    assert.throws(() => send(bad));
+});
+
+test("同一输入框只在相关消息上提供词典工具，补充、选择和决定不外发", async () => {
+  const { messageScope } = await import("../src/chat/maintenance-actions.ts");
+  for (const q of [
+    "查短码 zncs",
+    "顺便把 goroutine 加到我的词典里",
+    "把知年加到词典，拼音 zhi nian",
+    "我的词典里有多少个词？",
+    "有没有「重庆银行」这个词？",
+    "查一下“收到，稍后回复。”",
+    "新增快捷短语 收到，稍后回复。 短码 sdhf",
+    "帮忙查查个人词库里的重码",
+    "比较第 1 版和第 3 版词表",
+    "从词典里排除 zncs",
+    "以前加过「知年」吗？",
+    "帮忙看看有没有「知年」这条记录",
+    "帮我查一下‘收到，稍后回复。’",
+    "我平时打字经常用到「知年」，帮忙收进个人词库，读作 zhi nian",
+    "能帮我把「知年」加进词库吗？",
+    "把「代码」加进词典",
+    "帮我在词典里添加一个新词「云原生」",
+    "新增词条“别名”，拼音 bie ming",
+    "给我的词库加一条「不用客气」，短码 byk",
+    "查一下「函数」",
+  ])
+    assert.equal(messageScope(q, false, false, 0), "tools", q);
+  for (const q of [
+    "Go 的 goroutine 是什么？",
+    "接着讲讲 Go 的 channel。",
+    "介绍一下 Python 的字典",
+    "什么是词典？",
+    "帮我写个查询词典的函数",
+    "查一下天气",
+    "怎么用 Python 查词典？",
+    "比较一下英语词典和汉语词典的区别",
+    "代码里的「词条」什么意思？",
+    "查一下 go 的语法",
+    "比较一下两个语言",
+    "把它改成 Python",
+    "我不想把它加到词典",
+    "不要把「代码」加进词典",
+    "他说“把代码加进词典”，是什么意思？",
+    "她说「查词典」",
+    "示例是把「函数」添加到词典",
+    "下面是示例\n查短码 abc",
+    "有哪些票？",
+    "好",
+    "第2条",
+  ])
+    assert.equal(messageScope(q, false, false, 0), "answer", q);
+  for (const q of [
+    "太长了，以后敲 gr 就出这句吧",
+    "把它改成 sh",
+    "排除它",
+    "恢复那条",
+    "它的出处",
+  ])
+    assert.equal(messageScope(q, true, false, 1), "tools", q);
+  for (const q of [
+    "好",
+    "确认保存",
+    "取消",
+    "还是用 grt 吧",
+    "拼音 zhi nian",
+    "短码 gr",
+  ])
+    assert.equal(messageScope(q, false, true, 0), "local", q);
+  assert.equal(messageScope("第二条", false, false, 2), "local");
+  assert.equal(messageScope("gor", false, true, 0, "phrase"), "local");
+  assert.equal(messageScope("zhi nian", false, true, 0, "word"), "local");
+  assert.equal(messageScope("gor", false, true, 0), "answer");
+  assert.equal(messageScope("what is go?", false, true, 0, "word"), "answer");
+  assert.equal(messageScope("go routine", false, true, 0, "phrase"), "answer");
+  assert.equal(messageScope("刚才的代码呢？", true, false, 1), "answer");
+  assert.equal(messageScope("把它改成 sh", false, false, 0), "answer");
 });

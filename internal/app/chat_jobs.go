@@ -15,15 +15,19 @@ import (
 	"github.com/Yhltmxh/Zhinian/internal/policy"
 )
 
-// ChatQuery 只接受会话身份、修订和用户原句，角色与历史正文均从本机重建。
+// ChatQuery 由本机重建角色与历史，词典工具另可绑定仅在本机核对的目标引用。
 type ChatQuery struct {
+	// Tools 只为当前消息请求两个固定工具。缺省使用原问答或手动意图模板。
+	Tools bool `json:"tools,omitzero"`
+	// Subject 是当前会话的限时本机引用。仅参与批准与接续，不进模型正文。
+	Subject string `json:"subject,omitzero"`
 	// Intake 是只给本会话一次本机预览的临时接收号。
 	Intake string `json:"intake"`
 	// Session 在当前实例的读取和保存许可均须有效。
 	Session string `json:"session"`
 	// Revision 等于已签收的轮数，拒绝旧页另起分支。
 	Revision uint64 `json:"revision"`
-	// Step 默认普通问答。只有用户显式选择理解本句时才使用词典设置。
+	// Step 默认普通问答。工具与手动意图使用本句范围和词典设置。
 	Step string `json:"step,omitzero"`
 	// Stream 仅由连续对话为正式 DeepSeek 普通问答选择。
 	Stream bool `json:"stream,omitzero"`
@@ -78,6 +82,8 @@ type ChatSubmission struct {
 
 // 只保存任务与冻结引用。原问题和回答由 chat 持有，送达和用量只查 model。
 type chatRecord struct {
+	// Subject 绑定用户发送时的本机指代，失效后不能借用另一个对象。
+	Subject string `json:"subject,omitzero"`
 	// Schema 只允许当前签收格式。
 	Schema int `json:"schema"`
 	// Job 是签收与进度的唯一记录。
@@ -119,10 +125,13 @@ func (r chatRecord) valid() bool {
 	if !r.Recipient.Valid() || r.Recipient.Mode == "local" {
 		return false
 	}
+	if r.Subject != "" && (!policy.DictionaryTools(r.IntentTemplate) || !digestID.MatchString(r.Subject)) {
+		return false
+	}
 	if r.Stream && (r.Step != policy.Ask || r.Recipient.Mode != "live" || !r.Recipient.Profile.DeepSeek()) {
 		return false
 	}
-	if r.IntentTemplate != "" && (r.Step != policy.Understand || !r.Recipient.Stages() || r.IntentTemplate != policy.IntentV3) {
+	if r.IntentTemplate != "" && (r.Step != policy.Understand || !r.Recipient.Stages() || r.IntentTemplate != policy.IntentV3 && (!policy.DictionaryTools(r.IntentTemplate) || !r.Recipient.Profile.DeepSeek())) {
 		return false
 	}
 	if r.Schema != 1 || r.Recipient.Revision == 0 || !digestID.MatchString(r.Evidence) || j.Created.IsZero() || j.Revision == 0 || j.Model == "" || j.Model != r.Recipient.Profile.Name || j.Custom != r.Recipient.Profile.Custom || j.Cancelled != (r.Cancel != nil) || r.Seq == 0 || (r.Step != policy.Ask && r.Step != policy.Understand) || r.Step == policy.Ask && r.Recipient.Override {
@@ -219,6 +228,21 @@ func (a *App) chatRequest(ctx context.Context, q ChatQuery, s ChatSession, prior
 		return model.Request{}, ErrConflict
 	}
 	if q.Step != policy.Ask && q.Step != "" && q.Step != policy.Understand {
+		return model.Request{}, ErrInvalid
+	}
+	// 工具仅按这一次预览启用。旧版工具记录没有 Tools 位，只能在恢复已签收任务时重建。
+	if q.Tools {
+		if intentTemplate != "" && intentTemplate != policy.ToolsV2 {
+			return model.Request{}, ErrInvalid
+		}
+		intentTemplate = policy.ToolsV2
+	}
+	if policy.DictionaryTools(intentTemplate) {
+		if q.Step != policy.Understand || q.Stream || !r.Stages() || !r.Profile.DeepSeek() {
+			return model.Request{}, ErrDenied
+		}
+	}
+	if q.Subject != "" && (!policy.DictionaryTools(intentTemplate) || !digestID.MatchString(q.Subject)) {
 		return model.Request{}, ErrInvalid
 	}
 	if q.Step == policy.Understand && len(q.History) != 0 {
@@ -441,7 +465,7 @@ func (a *App) SubmitChat(ctx context.Context, c ChatSubmission) (ModelJob, error
 	}
 	rec := chatRecord{
 		Job:     ModelJob{ID: id, Approval: grant.ID, Model: v.Recipient.Profile.Name, Custom: v.Recipient.Profile.Custom, Created: time.Now().UTC()},
-		Session: c.Session, Read: req.Dialogue.Read, Store: req.Dialogue.Store, Recipient: v.Recipient, Step: plan.Step(), Stream: req.Stream, Seq: c.Revision + 1,
+		Session: c.Session, Subject: c.Subject, Read: req.Dialogue.Read, Store: req.Dialogue.Store, Recipient: v.Recipient, Step: plan.Step(), Stream: req.Stream, Seq: c.Revision + 1,
 		Schema: 1, Intake: c.Intake, Evidence: plan.Evidence()[0], Command: cmd, Input: c.Input.Digest(), Scope: v.Scope, Result: result}
 	if rec.Step == policy.Understand && rec.Recipient.Stages() {
 		rec.IntentTemplate = v.Template

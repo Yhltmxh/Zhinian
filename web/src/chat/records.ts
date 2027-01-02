@@ -146,8 +146,24 @@ function matches(task: ReturnType<typeof chatTask>, state: string | undefined) {
   }
 }
 
-function hint(v: unknown, text: string) {
+function hint(v: unknown, text: string, tools: boolean) {
   if (!record(v)) return invalid();
+  if (tools) {
+    if (
+      Object.keys(v).length === 2 &&
+      v.action === "message" &&
+      nonempty(v.value)
+    ) {
+      return { action: v.action, value: v.value };
+    }
+    if (
+      Object.keys(v).length !== 2 ||
+      v.action !== "tool" ||
+      (v.value !== "dictionary_query" && v.value !== "dictionary_update")
+    )
+      return invalid();
+    return { action: v.action, value: v.value };
+  }
   if (
     Object.keys(v).length === 1 &&
     (v.action === "clarify" || v.action === "summary")
@@ -170,10 +186,14 @@ function turn(v: unknown, completed: string[], mode: Mode) {
     !Array.isArray(v.history) ||
     (v.step !== "chat.ask" && v.step !== "dictionary.intent") ||
     Object.keys(v).length !==
-      ("answer" in v || "hint" in v ? 7 : 6) + Number("streaming" in v)
+      ("answer" in v || "hint" in v ? 7 : 6) +
+        Number("streaming" in v) +
+        Number("tools" in v)
   )
     return invalid();
   const intent = v.step === "dictionary.intent";
+  const tools = "tools" in v;
+  if (tools && v.tools !== true) return invalid();
   const target = recipient(v.recipient, intent, mode);
   const task = chatTask(
     v.task,
@@ -196,7 +216,9 @@ function turn(v: unknown, completed: string[], mode: Mode) {
     "hint" in v !== (done && intent)
   )
     return invalid();
-  const proposal = intent && done ? hint(v.hint, v.question) : null;
+  if (tools && (!intent || mode !== "live" || target.profile.custom))
+    return invalid();
+  const proposal = intent && done ? hint(v.hint, v.question, tools) : null;
   let last = -1;
   const history = v.history.map((id: unknown) => {
     if (!digest(id)) return invalid();
@@ -207,6 +229,7 @@ function turn(v: unknown, completed: string[], mode: Mode) {
   });
   if (nonempty(answer)) completed.push(v.job);
   return {
+    tools,
     hint: proposal,
     job: v.job,
     question: v.question,
@@ -245,6 +268,7 @@ export function conversation(v: unknown, id: string, mode: Mode = "") {
   if (
     !record(v) ||
     !count(v.revision) ||
+    ("edits" in v && v.edits !== true) ||
     !Array.isArray(v.turns) ||
     v.revision !== v.turns.length
   )
@@ -264,6 +288,7 @@ export function conversation(v: unknown, id: string, mode: Mode = "") {
   );
   return {
     session: current,
+    edits: v.edits === true,
     mode,
     head: head(v.head),
     revision: v.revision,
@@ -294,9 +319,17 @@ export function verifyPreview(
   step: "chat.ask" | "dictionary.intent" = "chat.ask",
   mode: Mode = "",
   stream = false,
+  tools = false,
 ) {
-  const template =
-    step === "chat.ask" ? "ask-v1" : mode ? "intent-v3" : "intent-v1";
+  if (tools && (step !== "dictionary.intent" || mode !== "live" || stream))
+    return invalid();
+  const template = tools
+    ? "dictionary-tools-v2"
+    : step === "chat.ask"
+      ? "ask-v1"
+      : mode
+        ? "intent-v3"
+        : "intent-v1";
   if (
     !record(v) ||
     v.step !== step ||
@@ -337,7 +370,7 @@ export function verifyPreview(
     return { role, content: m.content };
   });
   const target = recipient(v.recipient, step === "dictionary.intent", mode);
-  if (stream && target.profile.custom) return invalid();
+  if ((stream || tools) && target.profile.custom) return invalid();
   return {
     step,
     stream,
@@ -355,7 +388,11 @@ export function verifyPreview(
 function activity(v: unknown) {
   if (
     !record(v) ||
-    Object.keys(v).length !== 3 ||
+    Object.keys(v).length !== 3 + Number("tools" in v) ||
+    ("tools" in v &&
+      (v.tools !== true ||
+        !digest(v.session) ||
+        v.step !== "dictionary.intent")) ||
     !record(v.task) ||
     !modelName(v.task.model) ||
     (!digest(v.session) && v.session !== "") ||
@@ -364,6 +401,7 @@ function activity(v: unknown) {
     return invalid();
   return {
     task: chatTask(v.task, v.task.model),
+    tools: v.tools === true,
     session: v.session,
     step: v.step,
   };

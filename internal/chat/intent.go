@@ -10,9 +10,9 @@ import (
 
 // Intent 只包含本句可核实的操作建议和原值。没有对象标识、许可或执行结果。
 type Intent struct {
-	// Action 为概况、查找、改短码或需要澄清。
+	// Action 为概况、查找、改短码、澄清、文本说明或已核对的词典工具请求。
 	Action string `json:"action"`
-	// Value 必须是用户明确指定的整个查询词或短码。
+	// Value 为原句明确指定的查询词或短码，工具请求只展示函数名，未调用时可展示文本说明。
 	Value string `json:"value,omitzero"`
 }
 
@@ -45,12 +45,16 @@ func intentDialogue(base policy.Dialogue, in Input, available int, template, ins
 	return base, nil
 }
 
-// UnderstandObject 为协议预览构建单句请求。新预览留空 Template，恢复时只用原签收版本。
+// UnderstandObject 为协议预览构建单句请求。连续对话按本轮提供工具，恢复时只用原签收版本。
 func UnderstandObject(base policy.Dialogue, in Input, available int) (policy.Dialogue, error) {
 	if len(in.Question) > dictionaryInputBytes {
 		return policy.Dialogue{}, ErrLength
 	}
 	switch base.Template {
+	case policy.ToolsV2:
+		return intentDialogue(base, in, available, policy.ToolsV2, inlineInstruction)
+	case policy.ToolsV1:
+		return intentDialogue(base, in, available, policy.ToolsV1, toolInstruction)
 	case "", policy.IntentV3:
 		return intentDialogue(base, in, available, policy.IntentV3, objectInstructionV3)
 	case policy.IntentV2:

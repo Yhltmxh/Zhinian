@@ -16,8 +16,10 @@ type responseOption struct {
 	Type string `json:"type"`
 }
 
-// 只编码审批允许的选项和顺序。禁止透传附加参数、工具或账户信息。
+// 只编码获准选项和固定工具清单，不透传用户指定的函数、额外参数或账户信息。
 type completion struct {
+	// Tools 只随本轮批准的词典模板装入，禁止由页面或调用参数提供任意定义。
+	Tools []toolDefinition `json:"tools,omitzero"`
 	// Model 是固定接收方的模型名。
 	Model string `json:"model"`
 	// Messages 已由本用途模板与获准的材料按顺序组装。
@@ -28,7 +30,7 @@ type completion struct {
 	Stream bool `json:"stream"`
 	// Thinking 在 DeepSeek 必须显式关闭。自定义和旧模拟协议不含此键。
 	Thinking *responseOption `json:"thinking,omitzero"`
-	// Format 只有意图和词条建议收 JSON 对象，问答接收纯文本。
+	// Format 只为逐条预览中的意图和笔记建议申请 JSON 对象。
 	Format *responseOption `json:"response_format,omitzero"`
 }
 
@@ -43,11 +45,17 @@ func (q Request) completionBody(step string, m []policy.Message) (string, error)
 		if p.DeepSeek() {
 			packet.Thinking = &responseOption{"disabled"}
 		}
-		if step != policy.Ask {
+		if q.Dialogue != nil && policy.DictionaryTools(q.Dialogue.Template) {
+			packet.Tools = dictionaryTools(q.Dialogue.Template == policy.ToolsV2)
+			schema, err := json.Marshal(packet.Tools)
+			if err != nil || !policy.MessagesFit(m, p.ContextTokens-p.OutputTokens-len(schema)-16) {
+				return "", ErrLength
+			}
+		} else if step != policy.Ask {
 			packet.Format = &responseOption{"json_object"}
 		}
 	}
-	raw, err := json.Marshal(packet)
+	raw, err := json.Marshal(packet, json.Deterministic(true))
 	if err != nil {
 		return "", ErrInvalid
 	}

@@ -7,7 +7,7 @@ import {
   useState,
   type RefObject,
 } from "react";
-import { feedback, Rejected } from "../api.ts";
+import { feedback, record, Rejected } from "../api.ts";
 import { useAction } from "../action.ts";
 import { useVisibleQuery } from "../useVisibleQuery.ts";
 import { accessQuery, currentKey } from "../models/credentials.ts";
@@ -24,13 +24,15 @@ import {
   preview,
   startConversation,
   submitChat,
+  toolDispatch,
   type Turn,
   type View,
 } from "./send.ts";
+import { useMaintenance } from "./Maintenance.tsx";
 import { Transcript } from "./Transcript.tsx";
 import { History, ContextRange } from "./ConversationControls.tsx";
 
-/** 两种对话入口按同一会话号和读权重查。 */
+/** 问答与词典操作按同一会话号、原轮次和当前读权重查。 */
 interface Props extends Detour {
   /** 当前工作台配对。 */ token: string;
   /** 过期时立即卸载工作台。 */ expire: () => void;
@@ -45,7 +47,7 @@ interface Props extends Detour {
   /** 签收成功后立即查询进度，保留同一会话已核实的上文。 */ accepted: () => void;
   /** 只选择已有会话或空白输入，不写入授权。 */ choose: (id: string) => void;
   /** 导航前保护尚未提交的草稿。 */ mark: (dirty: boolean) => void;
-  /** 转到独立的词典操作和手动核对。 */ advanced: () => void;
+  /** 转到原逐条预览和手动操作。 */ advanced: () => void;
 }
 
 /** 签收回执只对原会话和这一个任务生效。 */
@@ -77,7 +79,7 @@ export interface Detour {
   >;
 }
 
-/** 日常发送不解释本句的操作意图，不允许借用其他任务或外部资料。 */
+/** 同一输入框按本句展示接收方和工具范围。只在用户发送时签收，结果或指代不进入问答历史。 */
 export function Daily({
   token,
   expire,
@@ -111,7 +113,13 @@ export function Daily({
   const [drawer, showDrawer] = useState(false);
   const [range, showRange] = useState(false);
   const [limit, select] = useState(resume?.current.limit ?? 32);
-  const [draft, type] = useState(resume?.current.text ?? "");
+  const [draft, type] = useState(() => {
+    if (resume) return resume.current.text;
+    const origin: unknown = history.state;
+    return !id && record(origin) && origin.fromWordList === true
+      ? "我的词典现在怎么样？"
+      : "";
+  });
   const [sending, stage] = useState("");
   const [waiting, wait] = useState<Receipt | null>(
     resume?.current.waiting ?? null,
@@ -122,6 +130,34 @@ export function Daily({
   const composing = useRef(false);
   const generation = useRef(0);
   const active = list?.sessions.find((s) => s.id === id);
+  const book = useMaintenance({
+    token,
+    expire,
+    id,
+    current: view,
+    basis: list?.head,
+    choose,
+    draft,
+    type,
+    action,
+    notify: accepted,
+    note,
+    focus,
+  });
+  const temporary = book.temporary;
+  const override = !!settings?.profiles?.dictionary;
+  const dictionary = settings?.profiles?.dictionary ?? profile;
+  const toolKey =
+    keys && dictionary && !dictionary.custom && isService(dictionary)
+      ? currentKey(access, override, keys.revision)
+      : "";
+  // 配置缺失或专用服务不支持时，只提供本机操作。不能悄悄改用其他账号发送。
+  const tools = book.scope === "tools" && !!toolKey;
+  const local =
+    book.scope === "local" ||
+    (book.scope === "tools" && !toolKey) ||
+    (book.help && !version);
+  const destination = tools ? dictionary : profile;
   const turns = view?.turns ?? [];
   const busy = turns.find(
     (t) => t.task.state === "queued" || t.task.state === "running",
@@ -158,7 +194,7 @@ export function Daily({
     }
     wait(null);
   }, [waiting, visible]);
-  const selected = recentAnswers(turns, limit);
+  const selected = tools || local ? [] : recentAnswers(turns, limit);
   // 同一会话可以换平台，用户要在发送前看到哪些上文会随本轮交给新的接收方。
   const differentService =
     profile &&
@@ -178,7 +214,7 @@ export function Daily({
     if (resume) editor.current?.focus({ preventScroll: true });
   }, [resume]);
   useLayoutEffect(() => {
-    if (pending) return;
+    if (pending || temporary) return;
     pause.current = () => ({
       id,
       current: { text: draft, limit, waiting },
@@ -188,8 +224,15 @@ export function Daily({
     return () => {
       pause.current = null;
     };
-  }, [pause, id, draft, limit, waiting, pending]);
-  const blocked = drawer || pending || !!busy || !!waiting || !ready || !keys;
+  }, [pause, id, draft, limit, waiting, pending, temporary]);
+  const blocked =
+    drawer ||
+    pending ||
+    !!busy ||
+    !!waiting ||
+    book.pending ||
+    !ready ||
+    (!keys && !local);
   const hint = error || models.error || credentials.error;
   const context =
     !view && id
@@ -220,13 +263,23 @@ export function Daily({
     };
   }, []);
   useEffect(() => {
-    mark(!!draft || [...drafts.current.values()].some((d) => !!d.text));
-  }, [draft, mark, id]);
+    mark(
+      temporary ||
+        !!draft ||
+        [...drafts.current.values()].some((d) => !!d.text),
+    );
+  }, [draft, mark, id, temporary]);
   function focus() {
     requestAnimationFrame(() => editor.current?.focus({ preventScroll: true }));
   }
   function switchTo(next: string) {
     if (pending) return;
+    if (
+      next !== id &&
+      temporary &&
+      !window.confirm("当前修改尚未保留。可以先点「稍后继续」。仍要切换吗？")
+    )
+      return;
     // 回到同一草稿不得悄悄扩大范围，尤其是已明确选择的「仅本条」。
     if (next !== id) {
       stage("");
@@ -238,6 +291,7 @@ export function Daily({
       select(restored?.limit ?? 32);
       wait(restored?.waiting ?? null);
       drafts.current.delete(next);
+      book.reset();
       choose(next);
       generation.current++;
       note("");
@@ -245,18 +299,22 @@ export function Daily({
     showRange(false);
     focus();
   }
-  function send() {
+  function send(onlyLocal = false) {
     if (
       document.hidden ||
       composing.current ||
       blocked ||
       !list ||
-      !keys ||
-      !version ||
-      !profile ||
       !draft.trim()
     )
       return;
+    showRange(false);
+    if (local || (tools && onlyLocal)) {
+      book.sendLocal();
+      return;
+    }
+    if (!keys || !destination || !(tools ? toolKey : version)) return;
+    const subject = tools ? book.focused : undefined;
     const epoch = generation.current;
     const unchanged = () => epoch === generation.current && !document.hidden;
     const question = draft;
@@ -264,7 +322,6 @@ export function Daily({
     let expected = "";
     stage(question);
     note("");
-    showRange(false);
     action.submit(
       async (signal) => {
         const timeout = AbortSignal.any([signal, AbortSignal.timeout(30000)]);
@@ -283,16 +340,20 @@ export function Daily({
           here.head,
           question,
           selected,
-          "chat.ask",
+          tools ? "dictionary.intent" : "chat.ask",
           unchanged,
-          !profile.custom,
+          !tools && !destination.custom,
+          subject !== undefined ? { subject } : undefined,
         );
-        const decision = directDispatch(
-          checked.value,
-          profile,
-          keys.revision,
-          version,
-        );
+        const decision = tools
+          ? toolDispatch(
+              checked.value,
+              destination,
+              keys.revision,
+              toolKey,
+              override,
+            )
+          : directDispatch(checked.value, destination, keys.revision, version);
         return submitChat(
           token,
           timeout,
@@ -307,6 +368,7 @@ export function Daily({
       (task) => {
         type("");
         select(32);
+        book.submitted(task.id, subject);
         wait({ job: task.id, lost: false });
         choose(session);
         accepted();
@@ -317,6 +379,7 @@ export function Daily({
         if (session && session !== id) choose(session);
         if (expected && !(reason instanceof Rejected)) {
           // 只查询原号。未取得回执也不能把本次点击变成第二次发送。
+          book.submitted(expected, subject);
           wait({ job: expected, lost: true });
         } else {
           note(feedback(reason));
@@ -354,20 +417,23 @@ export function Daily({
       <div className="daily-main" inert={drawer}>
         <div className="daily-top">
           <strong>
-            {profile?.name ??
-              (!settings
-                ? "正在核对模型…"
-                : settings.revision === 0
-                  ? deepSeek.name
-                  : "请核对模型设置")}
+            {local
+              ? "本机词典"
+              : (destination?.name ??
+                (!settings
+                  ? "正在核对模型…"
+                  : settings.revision === 0
+                    ? deepSeek.name
+                    : "请核对模型设置"))}
           </strong>
-          {profile?.custom && (
+          {!local && !tools && profile?.custom && (
             <small>
               <bdi>{profile.provider}</bdi> · <bdi>{serviceHost(profile)}</bdi>
             </small>
           )}
         </div>
         <Transcript
+          book={book}
           id={id}
           view={view}
           partial={partial}
@@ -399,8 +465,10 @@ export function Daily({
             </p>
           )}
           {notice && <p role="status">{notice}</p>}
-          {keys && !version && !busy && (
-            <p role="status">请先到设置中完成模型配置，回来后可以继续编辑。</p>
+          {keys && !version && !busy && !tools && !local && (
+            <p role="status">
+              查改词典无需配置。日常问答请先设置模型，回来可继续编辑。
+            </p>
           )}
           {waiting?.lost && (
             <p role="status">
@@ -416,7 +484,7 @@ export function Daily({
           {active?.read && !active.store && (
             <p role="alert">本机会话已停止保存，无法追加消息。</p>
           )}
-          {range && ready && keys && profile && (
+          {range && !tools && !local && ready && keys && profile && (
             <ContextRange
               rows={turns}
               limit={limit}
@@ -436,10 +504,18 @@ export function Daily({
               dir="auto"
               autoComplete="off"
               spellCheck={false}
-              readOnly={(!!sending && !waiting) || !!waiting?.lost}
+              readOnly={
+                (!!sending && !waiting) ||
+                !!waiting?.lost ||
+                (pending && !busy) ||
+                (!!id && !view && !busy)
+              }
               placeholder={busy ? "等待回答时可以先写下一条…" : "给知年发消息…"}
               value={sending && !waiting ? "" : draft}
-              onChange={(e) => type(e.target.value)}
+              onChange={(e) => {
+                type(e.target.value);
+                note("");
+              }}
               onCompositionStart={() => {
                 composing.current = true;
               }}
@@ -463,22 +539,35 @@ export function Daily({
               }}
             />
             <div className="daily-tools">
-              <button
-                className="quiet scope-button"
-                disabled={pending || !!waiting || !ready || !keys || !profile}
-                aria-expanded={range}
-                onClick={() => showRange(!range)}
-              >
-                <svg viewBox="0 0 24 24" aria-hidden="true">
-                  <path d="m2 7 10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5" />
-                </svg>
-                <span>{context}</span>
-                {profile && (
+              {local ? (
+                <small className="dictionary-scope">仅在本机处理</small>
+              ) : tools ? (
+                <button
+                  type="button"
+                  className="quiet scope-button"
+                  onClick={() => send(true)}
+                  disabled={blocked}
+                >
+                  只在本机处理
+                </button>
+              ) : (
+                <button
+                  className="quiet scope-button"
+                  disabled={pending || !!waiting || !ready || !keys || !profile}
+                  aria-expanded={range}
+                  onClick={() => showRange(!range)}
+                >
                   <svg viewBox="0 0 24 24" aria-hidden="true">
-                    <path d="m6 9 6 6 6-6" />
+                    <path d="m2 7 10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5" />
                   </svg>
-                )}
-              </button>
+                  <span>{context}</span>
+                  {profile && (
+                    <svg viewBox="0 0 24 24" aria-hidden="true">
+                      <path d="m6 9 6 6 6-6" />
+                    </svg>
+                  )}
+                </button>
+              )}
               {busy ? (
                 <button
                   disabled={pending || busy.task.cancelled}
@@ -486,7 +575,7 @@ export function Daily({
                 >
                   停止
                 </button>
-              ) : !version && keys ? (
+              ) : !version && keys && !local && !tools ? (
                 <button
                   className="primary"
                   disabled={pending}
@@ -500,8 +589,10 @@ export function Daily({
               ) : (
                 <button
                   className="primary send-question"
-                  disabled={blocked || !version || !draft.trim()}
-                  onClick={send}
+                  disabled={
+                    blocked || (!version && !tools && !local) || !draft.trim()
+                  }
+                  onClick={() => send()}
                 >
                   发送
                   <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -520,11 +611,21 @@ export function Daily({
                 <br />
               </>
             )}
-            {profile?.custom
-              ? "问答保存在本机，发送至上方服务商可能计费"
-              : profile || settings?.revision === 0
-                ? "问答保存在本机，发送至 DeepSeek 可能计费"
-                : "问答保存在本机，发送至所选服务商可能计费"}
+            {local ? (
+              "本次不调用模型，修改需确认后保存"
+            ) : tools && dictionary ? (
+              <>
+                词典工具 · 仅发送本句和工具说明至 DeepSeek{" "}
+                <bdi>{dictionary.name}</bdi>（<bdi>{dictionary.account}</bdi>
+                ），可能计费。回复在本机暂存核对。
+              </>
+            ) : profile?.custom ? (
+              "问答保存在本机，发送至上方服务商可能计费"
+            ) : profile || settings?.revision === 0 ? (
+              "问答保存在本机，发送至 DeepSeek 可能计费"
+            ) : (
+              "问答保存在本机，发送至所选服务商可能计费"
+            )}
           </small>
         </div>
       </div>

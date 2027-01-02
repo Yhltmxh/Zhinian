@@ -1,6 +1,7 @@
 /** 本机查词按当前版本重新取数。当前页暂存核对号和待恢复的本句与改值，不写入会话历史或浏览器存储。 */
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { invalid, request } from "../api.ts";
+import { editDetail } from "./work.ts";
+import { invalid, record, request } from "../api.ts";
 import { digest, type Head } from "../permissions.ts";
 import { useVisibleQuery } from "../useVisibleQuery.ts";
 import { conflictName } from "../ime/candidates.ts";
@@ -15,7 +16,7 @@ import {
 } from "./dictionary.ts";
 
 type Answer = ReturnType<typeof dictionary>;
-type LookupMode = "" | "query" | "original";
+type LookupMode = "" | "query" | "original" | "maintenance";
 type Lookup = {
   /** 要求澄清时保留本页输入。 */ status: string;
   /** 仅供当前页在明确恢复待审时按同一要求再次核对。 */ repeat: {
@@ -42,6 +43,8 @@ export async function lookup(
   mode: LookupMode,
   current: () => boolean,
   after = "",
+  selected = "",
+  previous = "",
 ): Promise<Lookup> {
   const intake = await request(
     "/api/chat/local",
@@ -56,12 +59,16 @@ export async function lookup(
       : "";
   // 确认改码建议时后台已核实指代。澄清后仍按直接输入判断，不能把焦点附到点名查找。
   const withFocus =
-    (!!hint && mode !== "original") || follows(question, mode === "query");
+    mode === "maintenance" ||
+    (!!hint && mode !== "original") ||
+    follows(question, mode === "query");
   const q = {
     ...(hint ? { hint } : { text: question }),
     ...(mode ? { mode } : {}),
     ...(recall ? { after: recall } : {}),
     ...(withFocus && focus ? { focus } : {}),
+    ...(selected ? { selected } : {}),
+    ...(previous ? { previous } : {}),
   };
   const value = dictionary(
     await request(
@@ -122,7 +129,24 @@ export function useLookup(
           v.change?.kind !== query.change?.kind
         )
           return invalid();
-        return { ...v, change: query.change };
+        let proposal = null;
+        if (record(raw) && "proposal" in raw) {
+          const p = raw.proposal;
+          if (!record(p) || !digest(p.id) || !query.change) return invalid();
+          proposal = editDetail(p, { session, id: p.id, revision: 1 });
+          if (
+            !proposal.change ||
+            !sameHead(proposal.head, query.head) ||
+            proposal.base !== v.version ||
+            proposal.change.action !== query.change.action ||
+            (query.change.code &&
+              proposal.change.after.code !== query.change.code) ||
+            (query.change.text &&
+              proposal.change.after.text !== query.change.text)
+          )
+            return invalid();
+        }
+        return { ...v, change: query.change, proposal };
       },
       channel: "zhinian-permissions",
       interval: 3000,
@@ -223,6 +247,8 @@ export function useLookup(
       !focus &&
       data.entries.length + data.candidates.length > 1 &&
       follows(text, literal),
+    // 在结果重查完成前，上一条的指向与待补值均不能用于判断下一条的外发范围。
+    checking: active && !data && !error,
     query: data ? query : null,
     focus,
     choose,
@@ -277,10 +303,12 @@ function status(v: Answer) {
 /** 只展示当前可核实的词表、建议和导出事实。单独标记历史对照与人工决定。 */
 export function LookupResult({
   answer: v,
+  compact = false,
   focus,
   choose,
   children,
 }: {
+  /** 连续对话已说明本轮来源，多条或结果不全时须选定。 */ compact?: boolean;
   /** 只对本次已核对的条目提供审阅操作。 */ children?: ReactNode;
   /** 逐次重读的结果。 */ answer: Answer;
   /** 已核实的唯一目标或用户指定的目标。 */ focus: string;
@@ -288,7 +316,9 @@ export function LookupResult({
 }) {
   const c = v.counts;
   const multiple = v.entries.length + v.candidates.length > 1;
+  const savedRow = compact && v.action === "summary" && v.entries.length === 1;
   function pick(ref: string) {
+    if (compact && !multiple && !v.partial) return null;
     return (
       <button aria-pressed={focus === ref} onClick={() => choose(ref)}>
         {focus === ref ? "已指向此条" : "选定此条"}
@@ -299,13 +329,13 @@ export function LookupResult({
     <section className="panel chat-lookup" aria-label="词典查询结果">
       <div className="row spread">
         <h2>本机词典{v.version > 0 ? " · 第 " + v.version + " 版" : ""}</h2>
-        <span className="tag">本机核对 · 未调用模型</span>
+        {!compact && <span className="tag">本机核对 · 未调用模型</span>}
       </div>
       {status(v) && <p role="status">{status(v)}</p>}
       {v.partial && (
         <p>仅显示可核实部分。无法读取的批次、出处或对照版未计入相应结果。</p>
       )}
-      {v.action === "summary" && c && (
+      {!savedRow && v.action === "summary" && c && (
         <>
           <p>
             个人词 {c.words} 条，快捷短语 {c.phrases} 条。已排除个人词{" "}
@@ -317,7 +347,7 @@ export function LookupResult({
           </p>
         </>
       )}
-      {v.exportStatus && (
+      {!savedRow && v.exportStatus && (
         <p>
           {v.lastExport
             ? "当前独立目标最近成功导出第 " + v.lastExport + " 版"

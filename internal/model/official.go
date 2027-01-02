@@ -152,7 +152,7 @@ func (r httpsRoute) wait(v delivery) func(context.Context) Reply {
 		if readErr != nil || closeErr != nil || len(raw) > maxCompletion || work.Err() == context.DeadlineExceeded {
 			return unknownReply
 		}
-		reply := v.recipient.Profile.readReply(res.StatusCode, res.Header.Get("Content-Type"), raw)
+		reply := v.recipient.Profile.readCompletion(res.StatusCode, res.Header.Get("Content-Type"), raw, v.tools)
 		reply.requestID, reply.requestNumber = unknownReply.requestID, unknownReply.requestNumber
 		return reply
 	}

@@ -23,6 +23,7 @@ import {
 
 /** 只在配对期间挂载。外壳管理导航时的离页提示。 */
 interface Props {
+  /** 正式工作台提供连续对话入口。 */ live: boolean;
   /** 本次短会话，不落浏览器存储。 */ token: string;
   /** 失去配对时卸载全部私有视图。 */ expire: () => void;
   /** 告知外壳本页是否有尚未保存的内容。 */ onDirty: (dirty: boolean) => void;
@@ -36,7 +37,7 @@ interface Editing {
 }
 
 /** 阅读失效时卸载对应草稿。查看旧版只隐藏编辑器，返回时保留手填改动。 */
-export function Workbench({ token, expire, onDirty }: Props) {
+export function Workbench({ token, expire, onDirty, live }: Props) {
   const permissions = usePermissions(token, expire);
   const { status, changed, watch } = permissions;
   const { list, error } = useHistory(token, status, expire);
@@ -311,6 +312,22 @@ export function Workbench({ token, expire, onDirty }: Props) {
             输入法词表
           </h1>
           {dirty && <span className="tag">未保存 · 仅本页</span>}
+          {live && status && (
+            <button
+              disabled={action.pending || editingBusy || dirty || unsent}
+              title="打开对话，直接输入要查询或修改的词条"
+              onClick={() => {
+                history.pushState(
+                  { conversation: true, fromWordList: true },
+                  "",
+                  "#chat",
+                );
+                window.dispatchEvent(new HashChangeEvent("hashchange"));
+              }}
+            >
+              在对话里维护
+            </button>
+          )}
         </div>
         <p>
           管理个人词和快捷短语，核对雾凇全拼。知年不读取输入记录和输入法目录。

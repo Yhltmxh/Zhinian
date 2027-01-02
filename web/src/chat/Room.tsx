@@ -454,7 +454,24 @@ export function Room({
                 role={t.step === "chat.ask" ? "问题" : "意图理解原句"}
                 body={t.question}
               />
-              {t.hint && (
+              {t.tools &&
+                t.hint &&
+                (t.hint.action === "message" ? (
+                  <Message
+                    answer
+                    role="模型说明 · 未调用工具"
+                    body={t.hint.value}
+                  />
+                ) : (
+                  <p>
+                    本轮在连续对话中提出了
+                    {t.hint.value === "dictionary_query"
+                      ? "词典查询"
+                      : "词典修改"}
+                    。变更以本机保存记录为准。
+                  </p>
+                ))}
+              {!t.tools && t.hint && (
                 <div className="chat-message">
                   <strong>
                     {v.mode === "live"

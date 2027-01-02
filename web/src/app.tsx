@@ -296,7 +296,12 @@ function Workspace({ token, expire, stop, live }: WorkspaceProps) {
               resume={resume}
             />
           ) : page === "ime" ? (
-            <Workbench token={token} expire={expire} onDirty={markDirty} />
+            <Workbench
+              live={live}
+              token={token}
+              expire={expire}
+              onDirty={markDirty}
+            />
           ) : page === "settings" ? (
             <Settings
               token={token}

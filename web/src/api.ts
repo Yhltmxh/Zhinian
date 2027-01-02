@@ -259,7 +259,10 @@ export async function request(
       throw new RequestError("刚刚申请过配对码，请等 5 秒再试。");
     if (res.status === 503 && path === "/api/ticket")
       throw new RequestError("无法显示新配对码，请检查知年启动窗口。");
-    if (path === "/api/chat/prepare" && res.status === 409) {
+    if (
+      (path === "/api/chat/prepare" || path === "/api/chat/maintenance") &&
+      res.status === 409
+    ) {
       const reason: unknown = await res.json();
       if (record(reason) && reason.error === "upload_busy")
         throw new Rejected(
@@ -275,6 +278,7 @@ export async function request(
         "/api/chat/review",
         "/api/chat/edit",
         "/api/chat/prepare",
+        "/api/chat/maintenance",
         "/api/chat/change",
         "/api/chat/edit-input",
       ].includes(path) &&

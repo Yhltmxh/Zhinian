@@ -62,7 +62,10 @@ func (q Request) freeze() (policy.ModelPlan, string, error) {
 			return policy.ModelPlan{}, "", ErrInvalid
 		}
 		x := *q.Dialogue
-		if q.Recipient.Mode != "" && (x.Step == policy.Ask && x.Template != "ask-v1" || x.Step == policy.Understand && x.Template != policy.IntentV2 && x.Template != policy.IntentV3) {
+		if policy.DictionaryTools(x.Template) && (!q.Recipient.Stages() || !q.Recipient.Profile.DeepSeek() || x.Step != policy.Understand) {
+			return policy.ModelPlan{}, "", ErrInvalid
+		}
+		if q.Recipient.Mode != "" && (x.Step == policy.Ask && x.Template != "ask-v1" || x.Step == policy.Understand && x.Template != policy.IntentV2 && x.Template != policy.IntentV3 && !policy.DictionaryTools(x.Template)) {
 			return policy.ModelPlan{}, "", ErrInvalid
 		}
 		if x.Step == policy.Ask && q.Recipient.Override {
@@ -163,6 +166,7 @@ type delivery struct {
 	recipient  Recipient
 	body       string
 	stream     bool
+	tools      bool
 	progress   func(string)
 	late       func(string) error
 }
@@ -320,7 +324,7 @@ func (q Request) handoff(ctx context.Context, d *local.Data, p *policy.Policy, p
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	msg := delivery{recipient: r, body: body, stream: q.Stream, progress: q.Progress, late: func(raw string) error { return supplementReceipt(ctx, d, p, plan, c, []byte(raw)) }}
+	msg := delivery{recipient: r, body: body, stream: q.Stream, tools: q.Dialogue != nil && policy.DictionaryTools(q.Dialogue.Template), progress: q.Progress, late: func(raw string) error { return supplementReceipt(ctx, d, p, plan, c, []byte(raw)) }}
 	if r.Stages() {
 		// 登记后到接管前，旧结果可能失联或已恢复。按同一批准重核风险，不能沿用预览结论。
 		_, previous, e := q.scan(ctx, d, c)

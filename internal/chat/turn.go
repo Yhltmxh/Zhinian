@@ -33,7 +33,11 @@ func (r Record) Save(ctx context.Context, d *local.Data, p *policy.Policy, store
 
 // SaveStaged 在同会话首代输入后保存已校验的原回答。原尝试、回答字节与本地权利须在提交时仍相符。
 func (r Record) SaveStaged(ctx context.Context, d *local.Data, p *policy.Policy, store string, stage policy.Staged) error {
-	if !r.validAnswer(stage.Step()) {
+	step := stage.Step()
+	if template := stage.ToolTemplate(); template != "" {
+		step = template
+	}
+	if !r.validAnswer(step) {
 		return ErrInput
 	}
 	return r.save(ctx, d, p, store, stage)
@@ -47,6 +51,14 @@ func (r Record) validAnswer(step string) bool {
 	switch step {
 	case policy.Ask:
 		return true
+	case policy.ToolsV1, policy.ToolsV2:
+		if step == policy.ToolsV2 {
+			if _, ok := ToolExplanation(r.Answer); ok {
+				return len(r.History) == 0
+			}
+		}
+		_, err := VerifyTool(r.Question, r.Answer)
+		return len(r.History) == 0 && err == nil
 	case policy.Understand:
 		_, err := VerifyObjectIntent(r.Question, r.Answer)
 		return len(r.History) == 0 && err == nil

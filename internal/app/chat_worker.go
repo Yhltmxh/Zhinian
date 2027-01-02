@@ -163,7 +163,7 @@ func (a *App) restoreChat(ctx context.Context, r chatRecord) (model.Request, cha
 	if err != nil {
 		return model.Request{}, chat.Turn{}, err
 	}
-	q := ChatQuery{Step: r.Step, Stream: r.Stream, Intake: r.Intake, Session: s.ID, Revision: r.Seq - 1, Input: t.Input}
+	q := ChatQuery{Step: r.Step, Tools: r.IntentTemplate == policy.ToolsV2, Subject: r.Subject, Stream: r.Stream, Intake: r.Intake, Session: s.ID, Revision: r.Seq - 1, Input: t.Input}
 	// 缺版本的旧协议任务只按原指令重建，不能用当前预览重算后覆盖原批准。
 	template := r.IntentTemplate
 	if r.Step == policy.Understand && r.Recipient.Stages() && template == "" {

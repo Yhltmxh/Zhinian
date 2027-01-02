@@ -122,11 +122,15 @@ func (a *App) savedIME(b imeBook, cmd IMESave) (IMESaved, error) {
 
 // SaveIME 只在原修订上另存本次选项。重交同一命令仅返回原回执，不能借重交获得正文。
 func (a *App) SaveIME(ctx context.Context, cmd IMESave) (IMESaved, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.saveIME(ctx, cmd)
+}
+
+func (a *App) saveIME(ctx context.Context, cmd IMESave) (IMESaved, error) {
 	if !cmd.valid() {
 		return IMESaved{}, ErrInvalid
 	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
 	if cmd.Edit.ID != "" {
 		if err := a.canChat(); err != nil {
 			return IMESaved{}, err
