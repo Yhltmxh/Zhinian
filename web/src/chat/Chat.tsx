@@ -1,5 +1,5 @@
 /** 对话的保存、读取和本轮发送分别决定。页面只按会话编号定位，绝不从最近一条猜测。 */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { request, invalid, feedback, record } from "../api.ts";
 import { decision, digest, receipt } from "../permissions.ts";
 import { useVisibleQuery } from "../useVisibleQuery.ts";
@@ -7,10 +7,10 @@ import { useAction } from "../action.ts";
 import { sessions, conversation } from "./records.ts";
 import { ChatExport } from "./ChatExport.tsx";
 import { Room } from "./Room.tsx";
-import { Daily } from "./Daily.tsx";
+import { Daily, type Detour } from "./Daily.tsx";
 
 /** 切页只处理本页未提交的输入，已签收轮次留给后台。 */
-interface Props {
+interface Props extends Detour {
   /** 仅控制默认入口，正式发送前须另核对模式。 */ live: boolean;
   /** 当次配对。 */ token: string;
   /** 会话结束后清空页面。 */ expire: () => void;
@@ -40,14 +40,16 @@ function title(s: { id: string; created: string }) {
 }
 
 /** 仅展示对应模式的会话。无读权会话始终与可打开的历史分列。 */
-export function Chat({ token, expire, onDirty, live }: Props) {
+export function Chat({ token, expire, onDirty, live, pause, resume }: Props) {
   const [id, select] = useState(() => {
+    if (resume) return resume.id;
     const origin: unknown = history.state;
     return record(origin) && digest(origin.chat) ? origin.chat : "";
   });
   const [exporting, publish] = useState(0);
   // 从词表待办按原编号接手时直达操作页。普通会话保持同一组件，切窗重查期间不丢草稿。
   const [manual, setManual] = useState(() => {
+    if (resume) return false;
     const origin: unknown = history.state;
     return !!id && !(record(origin) && origin.conversation === true);
   });
@@ -74,16 +76,6 @@ export function Chat({ token, expire, onDirty, live }: Props) {
     },
     [onDirty],
   );
-  useEffect(() => {
-    function closing(e: BeforeUnloadEvent) {
-      if (dirty.current) {
-        e.preventDefault();
-        e.returnValue = true;
-      }
-    }
-    window.addEventListener("beforeunload", closing);
-    return () => window.removeEventListener("beforeunload", closing);
-  }, []);
   const rows = (data?.sessions ?? []).toSorted(
     (a, b) => Date.parse(b.created) - Date.parse(a.created),
   );
@@ -181,6 +173,8 @@ export function Chat({ token, expire, onDirty, live }: Props) {
   if (live && !manual)
     return (
       <Daily
+        pause={pause}
+        resume={resume}
         token={token}
         expire={expire}
         mark={mark}

@@ -194,8 +194,7 @@
   min-width: 0;
   background: var(--paper);
 }
-.key-controls small,
-.key-summary {
+.key-controls small {
   color: var(--muted);
   overflow-wrap: anywhere;
 }

@@ -1,11 +1,16 @@
 /** 正式模式的单页对话。只在用户发送时准备这一条，切窗与轮询只重查，不会重试。 */
-import { useEffect, useRef, useState } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type RefObject,
+} from "react";
 import { feedback, Rejected } from "../api.ts";
 import { useAction } from "../action.ts";
 import { useVisibleQuery } from "../useVisibleQuery.ts";
-import { accessQuery, currentKey, stateText } from "../models/credentials.ts";
+import { accessQuery, currentKey } from "../models/credentials.ts";
 import { deepSeek, modelQuery } from "../models/options.ts";
-import { KeyControls, PlatformNotice } from "../models/KeyPanel.tsx";
 import { recentAnswers, type sessions } from "./records.ts";
 import {
   cancelTurn,
@@ -20,7 +25,7 @@ import { Transcript } from "./Transcript.tsx";
 import { History, ContextRange } from "./ConversationControls.tsx";
 
 /** 两种对话入口按同一会话号和读权重查。 */
-interface Props {
+interface Props extends Detour {
   /** 当前工作台配对。 */ token: string;
   /** 过期时立即卸载工作台。 */ expire: () => void;
   /** 当前选择，新对话为空。 */ id: string;
@@ -48,6 +53,22 @@ interface Draft {
   /** 未取得本机状态前不得再次发送。 */ waiting: Receipt | null;
 }
 
+/** 只在同次配对内往返设置时保留，返回后重新读取上文、模型与权限。 */
+export interface ChatReturn {
+  /** 当前打开的会话，空串表示新话题。 */ id: string;
+  /** 只含未提交的输入、用户选的轮数和待查回编号。 */ current: Draft;
+  /** 其他会话仍各用自己的草稿。 */ others: Map<string, Draft>;
+  /** 只有从缺配置的快捷入口进入，保存成功才直接回到对话。 */ setup: boolean;
+}
+
+/** 由工作台在离开对话去设置时取一次快照。设置页不能读取内容。 */
+export interface Detour {
+  /** 刚从设置返回的草稿，不写入导航记录。 */ resume: ChatReturn | null;
+  /** 有命令处于签收过程中时不提供可恢复的副本。 */ pause: RefObject<
+    (() => ChatReturn) | null
+  >;
+}
+
 /** 日常发送不解释本句的操作意图，不允许借用其他任务或外部资料。 */
 export function Daily({
   token,
@@ -60,6 +81,8 @@ export function Daily({
   choose,
   mark,
   advanced,
+  resume,
+  pause,
 }: Props) {
   const models = useVisibleQuery(token, expire, modelQuery);
   const credentials = useVisibleQuery(token, expire, accessQuery);
@@ -74,19 +97,18 @@ export function Daily({
   const version =
     keys && profile ? currentKey(access, false, keys.revision) : "";
   const action = useAction(expire);
-  const manage = useAction(expire);
   const [notice, note] = useState("");
   const [drawer, showDrawer] = useState(false);
-  const [panel, showPanel] = useState<boolean | null>(null);
-  const panelOpen =
-    !!keys && (panel ?? (!version && keys.global.state === "missing"));
   const [range, showRange] = useState(false);
-  const [limit, select] = useState(32);
-  const [draft, type] = useState("");
+  const [limit, select] = useState(resume?.current.limit ?? 32);
+  const [draft, type] = useState(resume?.current.text ?? "");
   const [sending, stage] = useState("");
-  const [waiting, wait] = useState<Receipt | null>(null);
+  const [waiting, wait] = useState<Receipt | null>(
+    resume?.current.waiting ?? null,
+  );
   const editor = useRef<HTMLTextAreaElement>(null);
-  const drafts = useRef(new Map<string, Draft>());
+  const drafts = useRef(resume?.others ?? new Map<string, Draft>());
+  const setup = useRef(false);
   const composing = useRef(false);
   const generation = useRef(0);
   const active = list?.sessions.find((s) => s.id === id);
@@ -110,7 +132,22 @@ export function Daily({
     (t) => t.step === "chat.ask" && !!t.answer,
   ).length;
   const ready = !!list && (!id || !!view?.session.store);
-  const pending = action.pending || manage.pending;
+  const pending = action.pending;
+  useLayoutEffect(() => {
+    if (resume) editor.current?.focus({ preventScroll: true });
+  }, [resume]);
+  useLayoutEffect(() => {
+    if (pending) return;
+    pause.current = () => ({
+      id,
+      current: { text: draft, limit, waiting },
+      others: new Map(drafts.current),
+      setup: setup.current,
+    });
+    return () => {
+      pause.current = null;
+    };
+  }, [pause, id, draft, limit, waiting, pending]);
   const blocked = drawer || pending || !!busy || !!waiting || !ready || !keys;
   const hint = error || models.error || credentials.error;
   const context =
@@ -164,19 +201,6 @@ export function Daily({
       note("");
     }
     showRange(false);
-    showPanel(false);
-    focus();
-  }
-  function updated(message: string) {
-    note(message);
-    showPanel(false);
-    models.refresh();
-    credentials.refresh();
-    if (typeof BroadcastChannel !== "undefined") {
-      const channel = new BroadcastChannel(modelQuery.channel);
-      channel.postMessage("refresh");
-      channel.close();
-    }
     focus();
   }
   function send() {
@@ -188,8 +212,7 @@ export function Daily({
       !keys ||
       !version ||
       !profile ||
-      !draft.trim() ||
-      panelOpen
+      !draft.trim()
     )
       return;
     const epoch = generation.current;
@@ -275,11 +298,6 @@ export function Daily({
       },
     );
   }
-  const showKeys = () => {
-    if (panelOpen) focus();
-    showPanel(!panelOpen);
-    showRange(false);
-  };
   return (
     <section className="daily" aria-label="连续对话">
       <History
@@ -301,61 +319,7 @@ export function Daily({
                   ? deepSeek.name
                   : "请核对模型设置")}
           </strong>
-          <button
-            className="daily-key"
-            disabled={!keys || pending}
-            aria-label="管理 API Key"
-            aria-expanded={panelOpen}
-            onClick={showKeys}
-          >
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M14 14a6 6 0 1 0-4-4L3 17v4h4v-3h3Z" />
-              <circle cx="16" cy="8" r="1" />
-            </svg>
-            API Key{" "}
-            <span>
-              {!keys
-                ? "核对中"
-                : keys.global.state === "protected"
-                  ? "已保存"
-                  : stateText[keys.global.state]}
-            </span>
-          </button>
         </div>
-        {panelOpen && settings && access && (
-          <section className="key-drawer" aria-label="管理全局 API Key">
-            <div className="row spread">
-              <h2>全局 API Key</h2>
-              <button
-                className="quiet"
-                disabled={manage.pending}
-                onClick={showKeys}
-              >
-                关闭
-              </button>
-            </div>
-            {!profile && settings.revision > 0 && (
-              <p>
-                原配置无法直接使用，请到<a href="#settings">设置</a>核对。
-              </p>
-            )}
-            <KeyControls
-              token={token}
-              slot="global"
-              current={access}
-              settings={settings}
-              inline
-              action={manage}
-              finish={updated}
-              close={() => {
-                showPanel(false);
-                focus();
-              }}
-            />
-            <p>词典沿用全局设置时也使用此 Key。</p>
-            <PlatformNotice live />
-          </section>
-        )}
         <Transcript id={id} view={view} pending={sending} advanced={advanced} />
         <div className="chat-column daily-bottom">
           {hint && (
@@ -374,6 +338,9 @@ export function Daily({
             </p>
           )}
           {notice && <p role="status">{notice}</p>}
+          {keys && !version && !busy && (
+            <p role="status">请先到设置中完成模型配置，回来后可以继续编辑。</p>
+          )}
           {waiting?.lost && (
             <p role="status">
               未收到签收回执。正在核对原任务，不会自动重发。原句可复制，离开前请先保留。
@@ -437,14 +404,7 @@ export function Daily({
             <div className="daily-tools">
               <button
                 className="quiet scope-button"
-                disabled={
-                  pending ||
-                  !!waiting ||
-                  !ready ||
-                  !keys ||
-                  !profile ||
-                  panelOpen
-                }
+                disabled={pending || !!waiting || !ready || !keys || !profile}
                 aria-expanded={range}
                 onClick={() => showRange(!range)}
               >
@@ -465,18 +425,21 @@ export function Daily({
                 >
                   停止
                 </button>
-              ) : !version && keys && !panelOpen ? (
+              ) : !version && keys ? (
                 <button
                   className="primary"
                   disabled={pending}
-                  onClick={showKeys}
+                  onClick={() => {
+                    setup.current = true;
+                    window.location.hash = "settings";
+                  }}
                 >
-                  设置 API Key
+                  前往设置
                 </button>
               ) : (
                 <button
                   className="primary send-question"
-                  disabled={blocked || !version || !draft.trim() || panelOpen}
+                  disabled={blocked || !version || !draft.trim()}
                   onClick={send}
                 >
                   发送

@@ -14,6 +14,7 @@ import { useMessages } from "./messages/useMessages.ts";
 import { reminderBadge } from "./messages/references.ts";
 import { useReminders } from "./settings/useReminders.ts";
 import { Chat } from "./chat/Chat.tsx";
+import type { ChatReturn } from "./chat/Daily.tsx";
 import { Workbench } from "./ime/Workbench.tsx";
 import { Settings } from "./settings/Settings.tsx";
 import { useStop } from "./settings/Stop.tsx";
@@ -178,6 +179,8 @@ function Workspace({ token, expire, stop, live }: WorkspaceProps) {
   const [page, setPage] = useState(() => currentPage(live));
   const imeDirty = useRef(false);
   const chatDirty = useRef(false);
+  const pause = useRef<(() => ChatReturn) | null>(null);
+  const [resume, keep] = useState<ChatReturn | null>(null);
   const markChat = useCallback((dirty: boolean) => {
     chatDirty.current = dirty;
   }, []);
@@ -185,15 +188,30 @@ function Workspace({ token, expire, stop, live }: WorkspaceProps) {
     imeDirty.current = dirty;
   }, []);
   useEffect(() => {
+    // 对话去设置时依然可能有未发送的内容，刷新和关闭仍须提醒。
+    function closing(e: BeforeUnloadEvent) {
+      if (chatDirty.current) {
+        e.preventDefault();
+        e.returnValue = true;
+      }
+    }
+    window.addEventListener("beforeunload", closing);
+    return () => window.removeEventListener("beforeunload", closing);
+  }, []);
+  useEffect(() => {
+    // 对话只在重新挂载时接收草稿，不能让以后离开其他模块时再恢复旧副本。
+    if (page === "chat") keep(null);
     const show = () => {
       const next = currentPage(live);
-      if (next !== "chat" && chatDirty.current) {
+      if (page === next) return;
+      const saved = next === "settings" ? pause.current?.() : null;
+      if (!saved && next !== "chat" && chatDirty.current) {
         if (
           !window.confirm(
             "还有未提交的对话内容。离开将丢失本页草稿，仍要离开吗？",
           )
         ) {
-          history.replaceState(null, "", "#chat");
+          history.replaceState(null, "", "#" + page);
           return;
         }
         chatDirty.current = false;
@@ -210,11 +228,12 @@ function Workspace({ token, expire, stop, live }: WorkspaceProps) {
         }
         imeDirty.current = false;
       }
+      if (next !== "chat") keep(saved ?? null);
       setPage(next);
     };
     window.addEventListener("hashchange", show);
     return () => window.removeEventListener("hashchange", show);
-  }, [live]);
+  }, [live, page]);
   // 本次配对内保留待核对的签收决定。切页丢弃临时标题和原文，不自动重放。
   const [backup, setBackup] = useState<BackupCommand | null>(null);
   const [saving, setSaving] = useState<SaveCommand | null>(null);
@@ -273,6 +292,8 @@ function Workspace({ token, expire, stop, live }: WorkspaceProps) {
               live={live}
               expire={expire}
               onDirty={markChat}
+              pause={pause}
+              resume={resume}
             />
           ) : page === "ime" ? (
             <Workbench token={token} expire={expire} onDirty={markDirty} />
@@ -282,6 +303,7 @@ function Workspace({ token, expire, stop, live }: WorkspaceProps) {
               expire={expire}
               stop={stop}
               reminders={reminders}
+              returnToChat={!!resume?.setup}
             />
           ) : page === "messages" ? (
             <Messages

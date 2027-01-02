@@ -352,7 +352,7 @@ async function settings(
     assert.equal(await button(slot, "仅本次运行").count(), 0);
     if (!existing || process.platform !== "win32") {
       await slot.getByText("未配置", { exact: true }).waitFor();
-      await button(slot, "设置 API Key").click({ timeout: 3500 });
+      await label(slot, "API Key").waitFor({ timeout: 3500 });
       await saveForm({ page, step, count, linuxFixture }, slot);
     }
     await slot
@@ -1423,14 +1423,25 @@ async function daily(c, resume) {
   const room = region(page, "连续对话");
   await room.waitFor({ timeout: 4000 });
   const editor = label(room, "消息");
-  const key = region(page, "管理全局 API Key");
+  const key = region(region(page, "模型 API 设置"), "全局默认");
   const enter = button(room, "发送");
   assert.equal(await room.locator("input[type=checkbox]").count(), 0);
   assert.equal(await preview(page).count(), 0);
+  step("对话页只引导前往设置，不展示密码框、凭据状态或管理按钮");
+  await room.getByText("deepseek-flash", { exact: true }).waitFor();
+  await noKeyInChat(page);
   if (!resume || process.platform !== "win32") {
     await editor.fill("测试草稿");
+    await editor.press("Enter");
+    assert.ok(!posts.includes("/api/chat/new"));
+    await button(room, "前往设置").click();
     await key.waitFor();
+    assert.equal(new URL(page.url()).hash, "#settings");
+    assert.ok((await key.innerText()).includes("我的 DeepSeek"));
+    assert.equal(await room.count(), 0);
+    assert.equal(await page.getByText("测试草稿").count(), 0);
     const field = label(key, "API Key");
+    await field.waitFor();
     if (!resume) {
       step("切出和取消均销毁旧输入");
       await field.fill(testKey);
@@ -1439,21 +1450,22 @@ async function daily(c, resume) {
       await field.fill(testKey);
       await button(key, "取消").click();
       assert.equal(await field.count(), 0);
-      await button(room, "设置 API Key").click();
+      await button(key, "设置 API Key").click();
       assert.equal(await field.inputValue(), "");
       assert.ok(!posts.includes("/api/settings/model-key"));
     }
     await saveForm(c, key);
-    await room
-      .getByText(process.platform === "win32" ? "已保存" : "仅本次运行", {
-        exact: true,
-      })
-      .first()
-      .waitFor();
+    // Linux 只能用测试进程注入替身。保护失败不能离开设置或伪报成功。
+    if (process.platform !== "win32") {
+      await key.getByText("仅本次运行", { exact: true }).waitFor();
+      await link(page, "对话").click();
+    }
+    await room.waitFor();
+    await noKeyInChat(page);
+    assert.ok(await editor.evaluate((el) => document.activeElement === el));
     assert.equal(await editor.inputValue(), "测试草稿");
     await editor.fill("");
   } else {
-    await room.getByText("已保存", { exact: true }).first().waitFor();
     assert.ok(!posts.includes("/api/settings/model-key"));
   }
   await count(0);
@@ -1555,6 +1567,38 @@ async function daily(c, resume) {
   await button(room, walk).click();
   assert.ok((await editor.inputValue()) === goQuestion);
   await button(room, "仅本条").waitFor();
+  step("去设置再回来，保留原会话、草稿和仅本条，不将原文带到设置或导航记录");
+  await link(page, "设置").click();
+  await key.waitFor();
+  assert.equal(await room.count(), 0);
+  assert.equal(await page.getByText(ride, { exact: true }).count(), 0);
+  assert.ok(
+    await page.evaluate(
+      (draft) =>
+        !JSON.stringify(history.state).includes(draft) &&
+        !decodeURI(location.href).includes(draft),
+      goQuestion,
+    ),
+  );
+  step("设置里取消离开或停服，保留草稿且不提交");
+  await button(page, "停止本机后台").click();
+  const stopping = role(page, "group", "确认停服范围");
+  assert.match(await stopping.innerText(), /未发送的对话草稿/u);
+  await button(stopping, "继续运行").click();
+  const leaving = page.waitForEvent("dialog");
+  const nav = link(page, "任务").click();
+  const confirm = await leaving;
+  await confirm.dismiss();
+  await nav;
+  await page.waitForURL("**/#settings");
+  await key.waitFor();
+  assert.equal(await room.count(), 0);
+  assert.ok(!posts.includes("/api/runtime/stop"));
+  await link(page, "对话").click();
+  await button(room, "仅本条").waitFor();
+  assert.equal(await editor.inputValue(), goQuestion);
+  await noKeyInChat(page);
+  await count(2);
   await send(goQuestion, goReply, 3);
   await room.getByText("带上文 3 轮", { exact: true }).waitFor();
   step("另开会话不带旧上文");
@@ -1593,28 +1637,69 @@ async function daily(c, resume) {
   await count(4);
 }
 
+async function noKeyInChat(page) {
+  await region(page, "连续对话").waitFor();
+  assert.equal(await page.locator("input[type=password]").count(), 0);
+  assert.equal(await button(page, "管理 API Key").count(), 0);
+  assert.doesNotMatch(
+    await region(page, "连续对话").innerText(),
+    /API Key|本机凭据|仅本次运行|更换 Key|移除本机 Key/u,
+  );
+}
+
 // 保留一个真实的已准备命令，在另一页更换凭据后才交给后台。检验旧表单和旧命令分别失效。
 async function dailyKeys(c) {
   const { page, pair, count, step, posts } = c;
   const room = region(page, "连续对话");
-  const panel = region(room, "管理全局 API Key");
+  const panel = region(region(page, "DeepSeek 本机凭据"), "全局默认");
   const editor = label(room, "消息");
-  const ready = room
-    .locator(".daily-key")
-    .getByText(process.platform === "win32" ? "已保存" : "仅本次运行", {
-      exact: true,
-    });
-  step("离开对话页销毁未提交的输入");
-  await label(panel, "API Key").fill(testKey);
+  const ready = (slot) =>
+    slot.getByText(
+      process.platform === "win32" ? "已在本机保存" : "仅本次运行",
+      { exact: true },
+    );
+  step("离开设置页销毁未提交的输入，普通导航保存后留在设置");
   await link(page, "设置").click();
-  await region(page, "模型 API 设置").waitFor();
+  await label(panel, "API Key").fill(testKey);
   await link(page, "对话").click();
+  await noKeyInChat(page);
   assert.ok(!posts.includes("/api/settings/model-key"));
+  await link(page, "设置").click();
+  step("首次保存遇到权限刷新，只保留默认选项，不继续提交原输入");
+  const url = c.base + "/api/settings/models";
+  const heldProfile = Promise.withResolvers();
+  const hold = async (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    heldProfile.resolve(route);
+  };
+  await label(panel, "API Key").waitFor();
+  await page.route(url, hold);
+  await label(panel, "API Key").fill(testKey);
+  const load = page.waitForRequest(
+    (r) => r.method() === "POST" && r.url() === url,
+  );
+  await button(panel, "保存到本机").click();
+  await load;
+  const pendingProfile = await heldProfile.promise;
+  const response = await pendingProfile.fetch({ maxRedirects: 0 });
+  assert.equal(response.status(), 200);
+  const checked = page.waitForResponse(c.base + "/api/permissions");
+  await button(page, "刷新设置").click();
+  await checked;
+  await panel.getByText(/我的 DeepSeek/u).waitFor();
+  await pendingProfile.fulfill({ response });
+  await page.unroute(url, hold);
+  await page.getByText(/录入已中断/u).waitFor({ timeout: 4000 });
+  assert.ok(!posts.includes("/api/settings/model-key"));
+  assert.equal(posts.filter((p) => p === "/api/settings/models").length, 1);
+  await count(0);
   await saveForm(c, panel);
-  await ready.waitFor();
+  await ready(panel).waitFor();
+  await link(page, "对话").click();
+  await noKeyInChat(page);
   const other = await pair(true);
-  const key = region(other, "管理全局 API Key");
-  await button(other, "管理 API Key").click();
+  const key = region(region(other, "DeepSeek 本机凭据"), "全局默认");
+  await link(other, "设置").click();
   await button(key, "更换 Key").click();
   await label(key, "API Key").fill(rotatedKey);
   step("双击发送仍只生成一条，旧命令暂不送达");
@@ -1639,12 +1724,7 @@ async function dailyKeys(c) {
     step("另一页更换全局凭据");
     await label(key, "API Key").fill("");
     await saveForm({ ...c, page: other }, key, true);
-    await other
-      .locator(".daily-key")
-      .getByText(process.platform === "win32" ? "已保存" : "仅本次运行", {
-        exact: true,
-      })
-      .waitFor();
+    await ready(key).waitFor();
     await count(0);
   } catch (err) {
     await pending.abort();
@@ -1660,18 +1740,13 @@ async function dailyKeys(c) {
   assert.equal(posts.filter((p) => p === sendPath).length, 1);
   await count(0);
   step("另一页移除后旧密码框作废");
-  await button(room, "管理 API Key").click();
+  await link(page, "设置").click();
   await button(panel, "更换 Key").click();
   const field = label(panel, "API Key");
   await field.fill(rotatedKey);
-  await link(other, "设置").click();
-  const global = region(region(other, "DeepSeek 本机凭据"), "全局默认");
-  await button(global, "移除").click();
-  await button(global, "移除本机 Key").click();
-  await room
-    .locator(".daily-key")
-    .getByText("未配置", { exact: true })
-    .waitFor();
+  await button(key, "移除").click();
+  await button(key, "移除本机 Key").click();
+  await panel.getByText("未配置", { exact: true }).waitFor();
   await button(panel, "保存到本机").waitFor();
   assert.equal(await field.inputValue(), "");
   assert.equal(await button(panel, "保存更换").count(), 0);
@@ -1680,7 +1755,9 @@ async function dailyKeys(c) {
   await other.close();
   step("用户重新配置，再次主动发送原问题才产生一次实收");
   await saveForm(c, panel);
-  await ready.waitFor();
+  await ready(panel).waitFor();
+  await link(page, "对话").click();
+  await noKeyInChat(page);
   assert.ok((await editor.inputValue()) === goQuestion);
   await button(room, "发送").click();
   await room.getByText(goReply, { exact: true }).waitFor();
@@ -1704,10 +1781,15 @@ async function dailyKeys(c) {
   assert.equal(posts.filter((p) => p === sendPath).length, 3);
   await count(1);
   step("移除本机凭据后仍能翻历史，不能再次发送");
-  await button(room, "管理 API Key").click();
+  await link(page, "设置").click();
   await button(panel, "移除").click();
   await button(panel, "移除本机 Key").click();
-  await button(room, "设置 API Key").waitFor();
+  await panel.getByText("未配置", { exact: true }).waitFor();
+  await link(page, "对话").click();
+  await button(room, "前往设置").waitFor();
+  await room.getByText(/未收到签收回执/u).waitFor();
+  assert.ok((await editor.inputValue()) === "未到达后台的合成消息");
+  await noKeyInChat(page);
   await button(room, "新对话").click();
   await button(room, goQuestion).click();
   await room.getByText(goReply, { exact: true }).waitFor();

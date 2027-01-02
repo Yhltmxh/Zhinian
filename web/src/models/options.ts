@@ -73,6 +73,9 @@ export const deepSeek: Profile = {
   outputTokens: 2048,
 };
 
+/** 正式模式首次配置的可见默认项。只有用户提交后才保存。 */
+export const firstProfile: Profile = { ...deepSeek, account: "我的 DeepSeek" };
+
 // 旧离线配置允许任意合法的服务商名称。名称本身不能改变旧会话的模式。
 function storedProfile(v: unknown): v is Profile {
   return (

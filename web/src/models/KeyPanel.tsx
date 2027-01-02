@@ -4,7 +4,7 @@ import { feedback, invalid, Rejected, request, requestKey } from "../api.ts";
 import type { useAction } from "../action.ts";
 import { access, accessQuery, stateText, type Access } from "./credentials.ts";
 import {
-  deepSeek,
+  firstProfile,
   modelQuery,
   savedSettings,
   type Settings,
@@ -17,6 +17,8 @@ interface Props {
   /** 两个凭据各自的随机版本。 */ current: Access;
   /** 停止等待不改变后台已完成的决定。 */ action: ReturnType<typeof useAction>;
   /** 仅发刷新信号，两页都重查实际状态。 */ finish: (text: string) => void;
+  /** 从对话快捷入口进入时允许保存后回原会话。 */ returnToChat: boolean;
+  /** 追踪从点击保存开始的权限失效事件。 */ watchStatus: () => () => boolean;
 }
 
 /** 首次保存之前就说明平台数据用途。链接只能由用户主动打开。 */
@@ -61,16 +63,13 @@ export function PlatformNotice({
 
 /** 同一槽只允许操作打开时的版本。工作台切出或版本变化时销毁旧输入。 */
 interface SlotProps extends Props {
-  /** 对话固定全局，设置页也能管理独立的词典槽。 */ slot:
-    "global" | "dictionary";
-  /** 对话页初次设置时直接进入表单。 */ inline?: boolean;
-  /** 收起对话页的面板，回到原草稿。 */ close?: () => void;
+  /** 全局与词典专用凭据不能混用。 */ slot: "global" | "dictionary";
 }
 
 type Operation = "memory" | "protect" | "remove";
 
-/** 供对话和设置共用的凭据入口。用修订和版本重建表单，轮询不能把旧输入交给新账号。 */
-export function KeyControls(props: SlotProps) {
+// 设置页按修订和版本重建表单，轮询不能把旧输入交给新账号。
+function KeyControls(props: SlotProps) {
   const { current, settings, slot } = props;
   const keys = current.keys;
   if (!keys || keys.revision !== settings.revision) return null;
@@ -89,21 +88,23 @@ function SlotEditor({
   slot,
   action,
   finish,
-  inline,
-  close,
+  returnToChat,
+  watchStatus,
 }: SlotProps) {
   const live = current.mode === "live";
   const isolated = current.mode === "isolated";
   const old = current.keys?.[slot];
   const [operation, edit] = useState<Operation | null>(
-    inline && live && old?.state === "missing" ? "protect" : null,
+    live && slot === "global" && old?.state === "missing" ? "protect" : null,
   );
   const [warning, warn] = useState("");
   const field = useRef<HTMLInputElement>(null);
+  // 直接打开设置时保留页标题焦点，避免打断用户管理后台或其他许可。
+  const focusEntry = useRef(returnToChat || !live);
   useEffect(() => {
     const input = field.current;
     if (!input) return;
-    input.focus();
+    if (focusEntry.current) input.focus();
     function clear() {
       if (input) input.value = "";
     }
@@ -118,17 +119,14 @@ function SlotEditor({
     };
   }, [operation]);
   if (!old) return null;
-  const first = inline && live && slot === "global" && settings.revision === 0;
-  const profile = first
-    ? { ...deepSeek, account: "我的 DeepSeek" }
-    : settings.profiles?.[slot];
+  const first = live && slot === "global" && settings.revision === 0;
+  const profile = first ? firstProfile : settings.profiles?.[slot];
   const configured = old.state !== "missing";
   const pending = action.pending;
   function cancel() {
     if (field.current) field.current.value = "";
     edit(null);
     warn("");
-    close?.();
   }
   function commit(kind: Operation) {
     if (!old || pending || document.hidden) return;
@@ -142,6 +140,7 @@ function SlotEditor({
       return;
     }
     const expected = old.version;
+    const currentStatus = watchStatus();
     warn("");
     action.submit(
       async (signal) => {
@@ -159,8 +158,10 @@ function SlotEditor({
           );
           revision = saved.revision;
         }
-        if (document.hidden || timeout.aborted)
-          throw new Rejected("录入已中断，请核对本机状态。");
+        if (document.hidden || timeout.aborted || !currentStatus()) {
+          key = "";
+          throw new Rejected("录入已中断，请核对已保存的配置后重新操作。");
+        }
         const cmd = { slot, revision, expected, action: kind };
         const sent = enter
           ? request(
@@ -203,6 +204,14 @@ function SlotEditor({
             ? "已移除本机凭据"
             : "凭据" + stateText[v.state] + "。未连接平台。",
         );
+        if (
+          returnToChat &&
+          live &&
+          slot === "global" &&
+          kind === "protect" &&
+          window.location.hash === "#settings"
+        )
+          window.location.hash = "chat";
       },
       (e) => {
         edit(null);
@@ -213,14 +222,6 @@ function SlotEditor({
   const ready = profile?.provider === "DeepSeek";
   return (
     <div className="key-controls">
-      {inline && (
-        <p className="key-summary">
-          {profile
-            ? profile.account + " · " + profile.name
-            : "请先在设置中核对模型。"}
-          {configured && " · " + stateText[old.state]}
-        </p>
-      )}
       {operation === "remove" ? (
         <>
           <p>
@@ -267,6 +268,9 @@ function SlotEditor({
               ? "由 Windows 当前用户保护，重启后在此数据目录继续使用。"
               : "合成凭据仅供这次离线预览。"}
           </small>
+          {live && returnToChat && slot === "global" && (
+            <small>保存成功后回到原对话，消息由你发送。</small>
+          )}
           {configured && <p>保存会停用旧凭据，保护失败也不会恢复旧值。</p>}
           {warning && <p role="alert">{warning}</p>}
           <div className="row">
@@ -288,7 +292,13 @@ function SlotEditor({
         <div className="row">
           {ready &&
             (live ? (
-              <button disabled={pending} onClick={() => edit("protect")}>
+              <button
+                disabled={pending}
+                onClick={() => {
+                  focusEntry.current = true;
+                  edit("protect");
+                }}
+              >
                 {configured ? "更换 Key" : "设置 API Key"}
               </button>
             ) : (
@@ -325,7 +335,9 @@ export function Credentials(props: Props) {
   const { settings, current } = props;
   const keys = current.keys;
   if (!keys || keys.revision !== settings.revision) return null;
-  const hasProfile = settings.profiles?.global.provider === "DeepSeek";
+  const defaults = current.mode === "live" && settings.revision === 0;
+  const hasProfile =
+    defaults || settings.profiles?.global.provider === "DeepSeek";
   if (
     !hasProfile &&
     keys.global.state === "missing" &&
@@ -345,7 +357,12 @@ export function Credentials(props: Props) {
             : "只输入合成值，不能使用真实密钥。"}
       </p>
       {(["global", "dictionary"] as const).map((slot) => {
-        const p = hasProfile ? settings.profiles?.[slot] : null;
+        const p =
+          defaults && slot === "global"
+            ? firstProfile
+            : hasProfile
+              ? settings.profiles?.[slot]
+              : null;
         const k = keys[slot];
         const title = slot === "global" ? "全局默认" : "词典专用";
         if (!p && k.state === "missing") return null;

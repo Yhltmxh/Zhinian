@@ -7,6 +7,7 @@ import { accessQuery, type Mode } from "./credentials.ts";
 import { useVisibleQuery } from "../useVisibleQuery.ts";
 import {
   deepSeek,
+  firstProfile,
   modelQuery,
   profile,
   savedSettings,
@@ -149,7 +150,8 @@ function Editor({ mode, initial, pending, stale, save, close }: EditorProps) {
       ? !!mode
       : mode !== "isolated" && mode !== "live");
   const [global, setGlobal] = useState(
-    (compatible && initial.profiles?.global) || (mode ? deepSeek : blank),
+    (compatible && initial.profiles?.global) ||
+      (mode === "live" ? firstProfile : mode ? deepSeek : blank),
   );
   const [special, setSpecial] = useState<Profile | null>(
     (compatible && initial.profiles?.dictionary) || null,
@@ -245,12 +247,20 @@ function Editor({ mode, initial, pending, stale, save, close }: EditorProps) {
 /** 与本机配对和页面生命周期一致。 */
 interface Props {
   /** 权限刷新期间隐藏输入，不能保存。 */ verified: boolean;
+  /** 复核两次本机提交之间是否发生过刷新。 */ watchStatus: () => () => boolean;
+  /** 快捷入口只在全局凭据保存成功后返回原对话。 */ returnToChat: boolean;
   /** 当前短会话。 */ token: string;
   /** 配对过期时清除设置。 */ expire: () => void;
 }
 
 /** 工作台保存后主动重查并通知其他页，不广播选项。未收到回执时不自动重交。 */
-export function ModelSettings({ token, expire, verified }: Props) {
+export function ModelSettings({
+  token,
+  expire,
+  verified,
+  watchStatus,
+  returnToChat,
+}: Props) {
   const view = useVisibleQuery(token, expire, modelQuery, verified);
   const access = useVisibleQuery(token, expire, accessQuery, verified);
   const action = useAction(expire);
@@ -385,7 +395,7 @@ export function ModelSettings({ token, expire, verified }: Props) {
             ) : view.data.revision ? (
               "已有旧版离线设置。请编辑并重新选择本轮支持的配置。"
             ) : valid.mode === "live" ? (
-              "尚未设置。选择模型并填写账号别名，保存后可在下方管理 API Key，也可以直接在对话页设置。"
+              "首次保存 API Key 时一并保存下方的全局默认配置。要换模型或账号别名，请先编辑模型设置。"
             ) : valid.mode ? (
               "尚未设置。选择 DeepSeek 并填写账号别名，保存后可录入合成凭据。"
             ) : (
@@ -416,6 +426,8 @@ export function ModelSettings({ token, expire, verified }: Props) {
             token={token}
             settings={view.data}
             current={valid}
+            watchStatus={watchStatus}
+            returnToChat={returnToChat}
             action={action}
             finish={finish}
           />

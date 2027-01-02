@@ -18,11 +18,21 @@ interface SettingsProps {
   stop: () => void;
   /** 只控制工作台内待办计数，不影响授权清单。 */
   reminders: Reminders;
+  /** 从未配置的对话入口进入时，成功保存全局凭据才返回。 */ returnToChat: boolean;
 }
 
 /** 仅在权限查询成功时显示运行状态。断线、刷新或改权时一并撤下清单和待确认的撤权操作。 */
-export function Settings({ token, expire, stop, reminders }: SettingsProps) {
-  const { status, error, refresh, changed } = usePermissions(token, expire);
+export function Settings({
+  token,
+  expire,
+  stop,
+  reminders,
+  returnToChat,
+}: SettingsProps) {
+  const { status, error, refresh, changed, watchStatus } = usePermissions(
+    token,
+    expire,
+  );
   const revocation = useAction(expire);
   const [notice, setNotice] = useState("");
   const title = useRef<HTMLHeadingElement>(null);
@@ -79,7 +89,13 @@ export function Settings({ token, expire, stop, reminders }: SettingsProps) {
           </section>
           <ReminderControl state={reminders} />
         </div>
-        <ModelSettings token={token} expire={expire} verified={!!status} />
+        <ModelSettings
+          token={token}
+          expire={expire}
+          verified={!!status}
+          watchStatus={watchStatus}
+          returnToChat={returnToChat}
+        />
         {status && (
           <Grants
             key={status.head.identity + "-" + status.head.revision}

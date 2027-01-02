@@ -9,6 +9,11 @@ export function usePermissions(token: string, expire: () => void) {
   const [error, setError] = useState("");
   const last = useRef<Permissions | null>(null);
   const invalidations = useRef(0);
+  // 设置首次保存要等默认选项回执。即使刷新后再次读到相同权限，原密码输入也已失效。
+  const watchStatus = useCallback(() => {
+    const start = invalidations.current;
+    return () => start === invalidations.current && last.current !== null;
+  }, []);
   // 在交给浏览器发送正文之前同步核对。跨页撤销、失联或离页一旦发生，
   // 就不能再用刷新前开始的旧请求。正常轮询也可能先发现更新的修订。
   const watch = useCallback(() => {
@@ -106,5 +111,5 @@ export function usePermissions(token: string, expire: () => void) {
     channel.current?.postMessage("refresh");
     refresh();
   }, [refresh]);
-  return { status, error, refresh, changed, watch };
+  return { status, error, refresh, changed, watch, watchStatus };
 }
