@@ -1,4 +1,4 @@
-// 命令 zhinian 在本机启动知年工作台，控制台负责显示临时配对码。
+// 命令 zhinian 默认启动本机工作台，另可显式选择独立的开发试调目录。
 package main
 
 import (
@@ -150,7 +150,9 @@ func start() error {
 
 func main() {
 	if err := start(); err != nil {
-		if errors.Is(err, local.ErrLibrary) {
+		if len(os.Args) > 1 && os.Args[1] == "-api-test" {
+			fmt.Fprintln(os.Stderr, "API 测试未通过。请在 Windows 用 -api-test setup 核对设置与原任务，退出测试工作台后再用 -api-test check 检查。结果不明时勿重发。")
+		} else if errors.Is(err, local.ErrLibrary) {
 			fmt.Fprintln(os.Stderr, local.LibraryFailure(err))
 		} else {
 			fmt.Fprintln(os.Stderr, "知年未能正常启停，请检查原窗口、数据目录权限、本机回环网络和启动参数。")
