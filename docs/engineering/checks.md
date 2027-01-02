@@ -36,7 +36,7 @@
 
 ### 第三阶段的离线检查
 
-按[第三阶段](../roadmap.md#第三阶段怎样接入-deepseek)分步核对。`ci` 覆盖 3A 的本机设置、会话隔离、三种协议与用量，3B 的交接、强停和清理，以及 3C 的首问读写、单次决定、正式传输约束和跨模式核账。`full` 另验普通空白实例与[本机 HTTPS 工作台](../../web/deepseek-e2e.mjs)的 Chromium 操作。[普通设置检查](../../web/ime-note-e2e.mjs)还在 360 像素宽的窗口核对全局和词典专用两组端点只读且完整可见。Windows 原生凭据测试另按[离线试用](../deepseek-trial.md#核对离线协议)运行，交叉构建不能替代。3A、3B 与 3C 自动验证只用合成数据和临时目录，禁读真实密钥。测试装配只把请求交给指定的本机 HTTPS 接收端，不能通过普通设置打开测试传输。分别计数传输接管、服务实收、业务结果和文件发布，另核对没有外部连接。
+按[第三阶段](../roadmap.md#第三阶段怎样接入-deepseek)分步核对。`ci` 覆盖 3A 的本机设置、会话隔离、三种协议与用量，3B 的交接、强停和清理，以及 3C 的首问读写、单次决定、正式传输约束和跨模式核账。`full` 另验普通空白实例与[本机 HTTPS 工作台](../../web/deepseek-e2e.mjs)的 Chromium 操作。[普通设置检查](../../web/ime-note-e2e.mjs)还在 360 像素宽的窗口核对预设下的全局和词典专用两组端点只读且完整可见。Windows 原生凭据测试另按[离线试用](../deepseek-trial.md#核对离线协议)运行，交叉构建不能替代。3A、3B 与 3C 自动验证只用合成数据和临时目录，禁读真实密钥。测试装配只把请求交给指定的本机 HTTPS 接收端，不能通过普通设置打开测试传输。分别计数传输接管、服务实收、业务结果和文件发布，另核对没有外部连接。
 
 | 验证范围 | 操作与拒绝样本 | 通过依据 |
 |---|---|---|
@@ -50,6 +50,7 @@
 | 3B · 中断与清理 | 三种用途分别在登记发送意图后、暂存写入中、同步后未发布、完整回答落盘后、正式结果落盘后和清理中途强停。另测取消、撤销暂存、拒绝保存、到期、重放和双页接手 | 按[原尝试](../architecture.md#真实回答怎样交给业务模块)只续验、补回执或清理。不能证实送达时拦截重发。成功只存一次，清理中断后重启不能从旧副本恢复正文，清理完成后两代均无正文。合成标记不进日志、错误、消息、广播、浏览器持久存储和既有备份 |
 | 3C · 正式模式的本机替身 | [测试程序](../../internal/model/official_trial.go)替换拨号目标与信任根。交换凭据槽、模式、用途或许可，缺少外发、计费或暂存决定，换证书、重定向、协议升级、中断同步或换账号重开 | 不合格批准零接管。证书不符零实收，已接管失败不隐式重发。截止、取消或撤权后不发布新暂存。原尝试即使切换模式再切回也能核账，送达不明继续拦截 |
 | 3C · 单页对话 | 只在设置页用 React 密码框配置，查快捷返回、权限刷新、切窗、取消、卸载、双页更换、移除和重启。回车首问、切窗追问、仅本条、新对话、重启续聊 | 五次依次实收 2、4、2、2、8 条消息。旧密钥版本、超限和输入法选词零派发。对话页无密钥表单或管理按钮。往返设置保留草稿、仅本条和待查回状态，保存不发送。长对话只取最近 32 轮完整问答。任务跳回能直接续聊 |
+| 3C · 自定义服务商 | 在设置页切换预设与自定义、全局与词典，改地址、同名换账号、误粘密钥、旧设置不带标记，复核重启、长域名窄窗和多行草稿下的上文选择。用回环 TLS 对照预设和自定义的主机、端口、路径、实际正文、错误证书和重定向 | 首问和重启追问各实收一次。自定义请求无预设专用参数，词典用途仍要求 JSON 对象。设置和换址不外发，未匹配的旧凭据不能取用，未通过输入校验不打断原回答。历史及用量仍认原接收方 |
 | 3C · 逐条核对 | 用合成配置另验手动预览问答、意图理解和笔记建议，再测权限查询失败、返回编辑、丢签收回执、接管后停止和拒存 | 逐项同意后才可发送。模式失联不展示旧内容。重开不重发，意图不能直接改词，保存和阅读分开。空词表可依原任务查回建议，无新增导出 |
 
 复验 3B 与 3C 的本机交接时，先按[试用说明](../deepseek-trial.md#在工作台完成四次请求)构建前端。在仓库根执行下列命令。`TestIsolatedHardStop` 为三种用途各启六个强停子进程，分别在原目录重开两次。检查两代和未发布临时件，保留同前缀异物。另测临时件被替换、编辑或增加硬链接。`TestIsolatedSealedDamage` 在强停后编辑、扩写超限或增加硬链接，核实继续按送达不明结算、提示清理受阻、文件不变。同名替换的超长文件也不得删除或当作受损原件报错。恢复原件后复查清理。`TestIsolatedUsageAndPrivacyAcrossPurposes` 在混合数据根核对六次实收与两种旧备份范围。
@@ -89,16 +90,17 @@ node web/deepseek-e2e.mjs
 **单独复验 3C。** 先按上文构建前端。以下测试只用临时数据。正式模式在 Windows x64 本机 NTFS 验证工作台表单、当前用户保护和重启沿用。测试进程的正式凭据槽只接受专用合成标记，普通程序拒绝该标记。Linux 先验证当前用户保护不可用时拒绝保存，再由测试进程装配仅限回环的合成凭据。
 
 ```sh
-go test -count=1 ./internal/local ./internal/model ./internal/policy ./internal/chat ./internal/app ./internal/httpui ./cmd/zhinian -run '^Test(ServiceKey|ServiceToken|Credential|Official|Live|DeepSeek|Launch|StagedResponse|FailureReceipt|PairedKeyForm|PreviewKeyForm|OrdinaryWindowsKeyForm|Conversation|PrepareRecentHistoryBoundary)'
+go test -count=1 ./internal/local ./internal/model ./internal/policy ./internal/chat ./internal/app ./internal/httpui ./cmd/zhinian -run '^Test(Custom|ServiceKey|ServiceToken|Credential|Official|Live|DeepSeek|Launch|StagedResponse|FailureReceipt|PairedKeyForm|PreviewKeyForm|OrdinaryWindowsKeyForm|Conversation|PrepareRecentHistoryBoundary)'
 node web/deepseek-e2e.mjs service
 ```
 
-[浏览器样本](../../web/deepseek-e2e.mjs)使用全局 `deepseek-flash`，上下文 65536，输出上限 2048。`service` 包含以下两组，也可分别运行。
+[浏览器样本](../../web/deepseek-e2e.mjs)的预设用全局 `deepseek-flash`，自定义用合成模型 `sample/chat:1`，上下文 65536，输出上限 2048。`service` 包含以下三组，也可分别运行。
 
+- `node web/deepseek-e2e.mjs custom` 验证合成服务商和完整 HTTPS 端点。超长地址、模型标识和凭据不截短、不提交。长凭据只在 Windows 原生保护后跨进程复用。两次问答依次实收 2、4 条消息。换址后原凭据不能发送，跨接收方上文有提示，原会话和两份用量不变。另用两份独立副本验证自定义词典理解与建议，各实收一次，全局预设不配置凭据。合成地址不做 DNS 查询。
 - `node web/deepseek-e2e.mjs daily` 验证单页五次正常请求。断连、停止、双页轮换凭据三组另计，各实收一次。在发送前断开的请求保留原句，已签收后丢失回执只查原任务。核对日志、响应、浏览器存储和目录文件无合成凭据明文。
 - `node web/deepseek-e2e.mjs service-preview` 验证手动入口。合成首问、重启追问、理解改码、空词表的笔记建议各实收一次，用量分别为 112、142、166、220 Token。三个目录合计输入 540、输出 100、总数 640。另测丢回执、停止和拒存，各只接管一次。全部传输只到本机，合成回执不能作为实连证据。
 
-[3C 实连步骤与空表](../deepseek-windows.md#人工操作)仅供另行获准的 Windows 人工验收。自动检查不读真实密钥、不连接 DeepSeek。离线结果、Windows 原生实测和平台证据分别记录。
+[3C 实连步骤与空表](../deepseek-windows.md#人工操作)仅供另行获准的 Windows 人工验收。自动检查不读真实密钥，不连接 DeepSeek 或任何实际服务商。离线结果、Windows 原生实测和平台证据分别记录。
 
 ## 提交与 PR 消息检查
 
