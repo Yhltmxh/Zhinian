@@ -78,7 +78,7 @@ func imeSiteWith(path string, identify func(*os.File) (fileKey, error)) (IMESite
 	for i := len(chain) - 1; i >= 0; i-- {
 		name := chain[i]
 		info, err := os.Lstat(name)
-		if err != nil || !info.IsDir() || i != len(chain)-1 && imeRedirect(info) {
+		if err != nil || !info.IsDir() || i != len(chain)-1 && directoryRedirected(info) {
 			return IMESite{}, errUnsafe
 		}
 		f, err := os.Open(name)

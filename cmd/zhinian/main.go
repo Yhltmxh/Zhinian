@@ -151,7 +151,7 @@ func start() error {
 func main() {
 	if err := start(); err != nil {
 		if errors.Is(err, local.ErrLibrary) {
-			fmt.Fprintln(os.Stderr, local.ErrLibrary)
+			fmt.Fprintln(os.Stderr, local.LibraryFailure(err))
 		} else {
 			fmt.Fprintln(os.Stderr, "知年未能正常启停，请检查原窗口、数据目录权限、本机回环网络和启动参数。")
 		}
