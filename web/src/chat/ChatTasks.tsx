@@ -57,8 +57,8 @@ export function ChatTasks({
       refresh,
     );
   }
-  function open(session: string) {
-    history.pushState({ chat: session }, "", "#chat");
+  function open(session: string, conversation: boolean) {
+    history.pushState({ chat: session, conversation }, "", "#chat");
     window.dispatchEvent(new HashChangeEvent("hashchange"));
   }
   const title = data.live ? "DeepSeek 调用与对话任务" : "离线调用与对话任务";
@@ -135,7 +135,13 @@ export function ChatTasks({
             </div>
             {j.session ? (
               <div className="row">
-                <button onClick={() => open(j.session)}>打开原会话</button>
+                <button
+                  onClick={() =>
+                    open(j.session, data.live && j.step === "chat.ask")
+                  }
+                >
+                  打开原会话
+                </button>
                 {active(t) && (
                   <button
                     disabled={action.pending || t.cancelled}

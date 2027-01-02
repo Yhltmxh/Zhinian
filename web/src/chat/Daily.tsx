@@ -1,0 +1,497 @@
+/** 正式模式的单页对话。只在用户发送时准备这一条，切窗与轮询只重查，不会重试。 */
+import { useEffect, useRef, useState } from "react";
+import { feedback, Rejected } from "../api.ts";
+import { useAction } from "../action.ts";
+import { useVisibleQuery } from "../useVisibleQuery.ts";
+import { accessQuery, currentKey, stateText } from "../models/credentials.ts";
+import { deepSeek, modelQuery } from "../models/options.ts";
+import { KeyControls, PlatformNotice } from "../models/KeyPanel.tsx";
+import { recentAnswers, type sessions } from "./records.ts";
+import {
+  cancelTurn,
+  directDispatch,
+  preview,
+  startConversation,
+  submitChat,
+  type Turn,
+  type View,
+} from "./send.ts";
+import { Transcript } from "./Transcript.tsx";
+import { History, ContextRange } from "./ConversationControls.tsx";
+
+/** 两种对话入口按同一会话号和读权重查。 */
+interface Props {
+  /** 当前工作台配对。 */ token: string;
+  /** 过期时立即卸载工作台。 */ expire: () => void;
+  /** 当前选择，新对话为空。 */ id: string;
+  /** 已核对的本机正式会话和策略修订。 */ list: ReturnType<
+    typeof sessions
+  > | null;
+  /** 仅在会话读写状态与列表相符时展示。 */ view: View | null;
+  /** 无法重查时给出处理入口。 */ error: string;
+  /** 变更后重读会话并通知同源页面。 */ refresh: () => void;
+  /** 只选择已有会话或空白输入，不写入授权。 */ choose: (id: string) => void;
+  /** 导航前保护尚未提交的草稿。 */ mark: (dirty: boolean) => void;
+  /** 转到独立的词典操作和手动核对。 */ advanced: () => void;
+}
+
+/** 签收回执只对原会话和这一个任务生效。 */
+interface Receipt {
+  /** 在请求前计算的原任务编号。 */ job: string;
+  /** 网络断开时先保留原句，只读查回。 */ lost: boolean;
+}
+
+/** 未提交的原句及其范围只在当前配对的页面内保留。 */
+interface Draft {
+  /** 从未提交的原文或待查回的原句。 */ text: string;
+  /** 本句允许的最大历史轮数。 */ limit: number;
+  /** 未取得本机状态前不得再次发送。 */ waiting: Receipt | null;
+}
+
+/** 日常发送不解释本句的操作意图，不允许借用其他任务或外部资料。 */
+export function Daily({
+  token,
+  expire,
+  id,
+  list,
+  view,
+  error,
+  refresh,
+  choose,
+  mark,
+  advanced,
+}: Props) {
+  const models = useVisibleQuery(token, expire, modelQuery);
+  const credentials = useVisibleQuery(token, expire, accessQuery);
+  const settings = models.data;
+  const access = credentials.data;
+  const keys =
+    access?.mode === "live" && access.keys?.revision === settings?.revision
+      ? access.keys
+      : null;
+  const account = settings?.profiles?.global;
+  const profile = account?.provider === "DeepSeek" ? account : null;
+  const version =
+    keys && profile ? currentKey(access, false, keys.revision) : "";
+  const action = useAction(expire);
+  const manage = useAction(expire);
+  const [notice, note] = useState("");
+  const [drawer, showDrawer] = useState(false);
+  const [panel, showPanel] = useState<boolean | null>(null);
+  const panelOpen =
+    !!keys && (panel ?? (!version && keys.global.state === "missing"));
+  const [range, showRange] = useState(false);
+  const [limit, select] = useState(32);
+  const [draft, type] = useState("");
+  const [sending, stage] = useState("");
+  const [waiting, wait] = useState<Receipt | null>(null);
+  const editor = useRef<HTMLTextAreaElement>(null);
+  const drafts = useRef(new Map<string, Draft>());
+  const composing = useRef(false);
+  const generation = useRef(0);
+  const active = list?.sessions.find((s) => s.id === id);
+  const turns = view?.turns ?? [];
+  const busy = turns.find(
+    (t) => t.task.state === "queued" || t.task.state === "running",
+  );
+  const visible = turns.some((t) => t.job === waiting?.job);
+  // 只在读回同号任务后释放未决输入。未到达后台的请求也不由页面猜测或重放。
+  useEffect(() => {
+    if (!visible || !waiting) return;
+    if (waiting.lost) {
+      type("");
+      select(32);
+      note("已查回本轮签收，未再次发送。");
+    }
+    wait(null);
+  }, [waiting, visible]);
+  const selected = recentAnswers(turns, limit);
+  const available = turns.filter(
+    (t) => t.step === "chat.ask" && !!t.answer,
+  ).length;
+  const ready = !!list && (!id || !!view?.session.store);
+  const pending = action.pending || manage.pending;
+  const blocked = drawer || pending || !!busy || !!waiting || !ready || !keys;
+  const hint = error || models.error || credentials.error;
+  const context =
+    !view && id
+      ? active?.read || !list
+        ? "核对上文中…"
+        : "上文不可用"
+      : selected.length
+        ? (selected.length < available ? "仅带最近 " : "带上文 ") +
+          selected.length +
+          " 轮"
+        : available
+          ? "仅本条"
+          : "不含上文";
+  useEffect(() => {
+    const bus =
+      typeof BroadcastChannel === "undefined"
+        ? null
+        : new BroadcastChannel(modelQuery.channel);
+    // 即使切出后很快恢复，旧的未交接发送也必须停下。已签收的工作留在后台。
+    function invalidate() {
+      generation.current++;
+    }
+    document.addEventListener("visibilitychange", invalidate);
+    bus?.addEventListener("message", invalidate);
+    return () => {
+      document.removeEventListener("visibilitychange", invalidate);
+      bus?.close();
+    };
+  }, []);
+  useEffect(() => {
+    mark(!!draft || [...drafts.current.values()].some((d) => !!d.text));
+  }, [draft, mark, id]);
+  function focus() {
+    requestAnimationFrame(() => editor.current?.focus({ preventScroll: true }));
+  }
+  function switchTo(next: string) {
+    if (pending) return;
+    // 回到同一草稿不得悄悄扩大范围，尤其是已明确选择的「仅本条」。
+    if (next !== id) {
+      if (draft || limit !== 32 || waiting)
+        drafts.current.set(id, { text: draft, limit, waiting });
+      else drafts.current.delete(id);
+      const restored = drafts.current.get(next);
+      type(restored?.text ?? "");
+      select(restored?.limit ?? 32);
+      wait(restored?.waiting ?? null);
+      drafts.current.delete(next);
+      choose(next);
+      generation.current++;
+      note("");
+    }
+    showRange(false);
+    showPanel(false);
+    focus();
+  }
+  function updated(message: string) {
+    note(message);
+    showPanel(false);
+    models.refresh();
+    credentials.refresh();
+    if (typeof BroadcastChannel !== "undefined") {
+      const channel = new BroadcastChannel(modelQuery.channel);
+      channel.postMessage("refresh");
+      channel.close();
+    }
+    focus();
+  }
+  function send() {
+    if (
+      document.hidden ||
+      composing.current ||
+      blocked ||
+      !list ||
+      !keys ||
+      !version ||
+      !profile ||
+      !draft.trim() ||
+      panelOpen
+    )
+      return;
+    const epoch = generation.current;
+    const unchanged = () => epoch === generation.current && !document.hidden;
+    const question = draft;
+    let session = id;
+    let expected = "";
+    stage(question);
+    note("");
+    showRange(false);
+    action.submit(
+      async (signal) => {
+        const timeout = AbortSignal.any([signal, AbortSignal.timeout(30000)]);
+        // 空白会话只在首问创建。现有会话读权失效时禁止改建或补授。
+        const here = id
+          ? view
+          : await startConversation(token, timeout, list.head);
+        if (!here || !here.session.store || here.mode !== "live")
+          throw new Rejected("无法核实会话，请刷新。");
+        session = here.session.id;
+        if (!unchanged()) throw new Rejected("已切换窗口。本条未发送。");
+        const checked = await preview(
+          token,
+          timeout,
+          here,
+          here.head,
+          question,
+          selected,
+          "chat.ask",
+          unchanged,
+        );
+        const decision = directDispatch(
+          checked.value,
+          profile,
+          keys.revision,
+          version,
+        );
+        return submitChat(
+          token,
+          timeout,
+          checked,
+          decision,
+          unchanged,
+          (job) => {
+            expected = job;
+          },
+        );
+      },
+      (task) => {
+        stage("");
+        type("");
+        select(32);
+        wait({ job: task.id, lost: false });
+        choose(session);
+        refresh();
+        focus();
+      },
+      (reason) => {
+        stage("");
+        if (session && session !== id) choose(session);
+        if (expected && !(reason instanceof Rejected)) {
+          // 只查询原号。未取得回执也不能把本次点击变成第二次发送。
+          wait({ job: expected, lost: true });
+        } else {
+          note(feedback(reason));
+        }
+        refresh();
+        models.refresh();
+        credentials.refresh();
+      },
+    );
+  }
+  function stop(turn: Turn) {
+    action.submit(
+      (signal) => cancelTurn(token, signal, turn),
+      () => {
+        note("已请求停止。已发出的消息无法保证撤回。");
+        refresh();
+      },
+      (err) => {
+        note(feedback(err));
+        refresh();
+      },
+    );
+  }
+  const showKeys = () => {
+    if (panelOpen) focus();
+    showPanel(!panelOpen);
+    showRange(false);
+  };
+  return (
+    <section className="daily" aria-label="连续对话">
+      <History
+        list={list}
+        id={id}
+        pending={pending}
+        drawer={drawer}
+        showDrawer={showDrawer}
+        switchTo={switchTo}
+        advanced={advanced}
+      />
+      <div className="daily-main" inert={drawer}>
+        <div className="daily-top">
+          <strong>
+            {profile?.name ??
+              (!settings
+                ? "正在核对模型…"
+                : settings.revision === 0
+                  ? deepSeek.name
+                  : "请核对模型设置")}
+          </strong>
+          <button
+            className="daily-key"
+            disabled={!keys || pending}
+            aria-label="管理 API Key"
+            aria-expanded={panelOpen}
+            onClick={showKeys}
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M14 14a6 6 0 1 0-4-4L3 17v4h4v-3h3Z" />
+              <circle cx="16" cy="8" r="1" />
+            </svg>
+            API Key{" "}
+            <span>
+              {!keys
+                ? "核对中"
+                : keys.global.state === "protected"
+                  ? "已保存"
+                  : stateText[keys.global.state]}
+            </span>
+          </button>
+        </div>
+        {panelOpen && settings && access && (
+          <section className="key-drawer" aria-label="管理全局 API Key">
+            <div className="row spread">
+              <h2>全局 API Key</h2>
+              <button
+                className="quiet"
+                disabled={manage.pending}
+                onClick={showKeys}
+              >
+                关闭
+              </button>
+            </div>
+            {!profile && settings.revision > 0 && (
+              <p>
+                原配置无法直接使用，请到<a href="#settings">设置</a>核对。
+              </p>
+            )}
+            <KeyControls
+              token={token}
+              slot="global"
+              current={access}
+              settings={settings}
+              inline
+              action={manage}
+              finish={updated}
+              close={() => {
+                showPanel(false);
+                focus();
+              }}
+            />
+            <p>词典沿用全局设置时也使用此 Key。</p>
+            <PlatformNotice live />
+          </section>
+        )}
+        <Transcript id={id} view={view} pending={sending} advanced={advanced} />
+        <div className="chat-column daily-bottom">
+          {hint && (
+            <p role="alert">
+              {hint}{" "}
+              <button
+                className="quiet"
+                onClick={() => {
+                  refresh();
+                  models.refresh();
+                  credentials.refresh();
+                }}
+              >
+                刷新
+              </button>
+            </p>
+          )}
+          {notice && <p role="status">{notice}</p>}
+          {waiting?.lost && (
+            <p role="status">
+              未收到签收回执。正在核对原任务，不会自动重发。原句可复制，离开前请先保留。
+              <a href="#tasks">查看任务</a>
+            </p>
+          )}
+          {id && list && !active?.read && (
+            <p role="alert">
+              当前会话不可读。可以新建对话或从逐条预览核对权限。
+            </p>
+          )}
+          {active?.read && !active.store && (
+            <p role="alert">本机会话已停止保存，无法追加消息。</p>
+          )}
+          {range && ready && keys && profile && (
+            <ContextRange
+              rows={turns}
+              limit={limit}
+              profile={profile}
+              select={(n) => {
+                select(n);
+                showRange(false);
+                focus();
+              }}
+            />
+          )}
+          <div className="daily-compose">
+            <textarea
+              ref={editor}
+              rows={2}
+              aria-label="消息"
+              dir="auto"
+              autoComplete="off"
+              spellCheck={false}
+              readOnly={!!sending || !!waiting?.lost}
+              placeholder={busy ? "等待回答时可以先写下一条…" : "给知年发消息…"}
+              value={sending ? "" : draft}
+              onChange={(e) => type(e.target.value)}
+              onCompositionStart={() => {
+                composing.current = true;
+              }}
+              onCompositionEnd={() => {
+                composing.current = false;
+              }}
+              onKeyDown={(e) => {
+                if (
+                  e.key !== "Enter" ||
+                  e.shiftKey ||
+                  e.altKey ||
+                  e.ctrlKey ||
+                  e.metaKey ||
+                  e.nativeEvent.isComposing ||
+                  e.nativeEvent.keyCode === 229 ||
+                  composing.current
+                )
+                  return;
+                e.preventDefault();
+                if (!e.repeat) send();
+              }}
+            />
+            <div className="daily-tools">
+              <button
+                className="quiet scope-button"
+                disabled={
+                  pending ||
+                  !!waiting ||
+                  !ready ||
+                  !keys ||
+                  !profile ||
+                  panelOpen
+                }
+                aria-expanded={range}
+                onClick={() => showRange(!range)}
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="m2 7 10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5" />
+                </svg>
+                <span>{context}</span>
+                {profile && (
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="m6 9 6 6 6-6" />
+                  </svg>
+                )}
+              </button>
+              {busy ? (
+                <button
+                  disabled={pending || busy.task.cancelled}
+                  onClick={() => stop(busy)}
+                >
+                  停止
+                </button>
+              ) : !version && keys && !panelOpen ? (
+                <button
+                  className="primary"
+                  disabled={pending}
+                  onClick={showKeys}
+                >
+                  设置 API Key
+                </button>
+              ) : (
+                <button
+                  className="primary send-question"
+                  disabled={blocked || !version || !draft.trim() || panelOpen}
+                  onClick={send}
+                >
+                  发送
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M12 20V4M5 11l7-7 7 7" />
+                  </svg>
+                </button>
+              )}
+            </div>
+          </div>
+          <small className="chat-disclosure">
+            问答保存在本机，发送至 DeepSeek 可能计费
+          </small>
+        </div>
+      </div>
+    </section>
+  );
+}

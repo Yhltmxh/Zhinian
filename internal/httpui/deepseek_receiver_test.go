@@ -67,7 +67,17 @@ func sampleResponse(name string) localAnswer {
 	return localAnswer{}
 }
 
+// 同一工作台先连续追问，再只发本句、另开新会话。重启后按第一段会话核对全部上文。
+func dailyAnswers() []localAnswer {
+	return []localAnswer{sampleResponse("first"), sampleResponse("second"), sampleResponse("http"),
+		{9, 65, 10, askSystem, []string{"新话题，问候一下"}, "你好。"},
+		{10, 132, 24, askSystem, []string{walk, receivedWalk, askB, ride, goQuestion, goReply, goNext}, goLast},
+	}
+}
+
 type receiver struct {
+	// sequence 仅给同一进程的多轮样本，按实收顺序逐条比对。
+	sequence []localAnswer
 	localAnswer
 	arrived, valid atomic.Int64
 	wire           interface{ Handoffs() int64 }
@@ -78,8 +88,15 @@ type receiver struct {
 // 先计实收，再逐字比较完整请求。既不向日志输出请求、认证头，也不把它们带进回答。
 func (f *receiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	n := f.arrived.Add(1)
+	expected := f.localAnswer
+	if n <= int64(len(f.sequence)) {
+		expected = f.sequence[n-1]
+	} else if n != 1 {
+		w.WriteHeader(400)
+		return
+	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, 256<<10+1))
-	if err != nil || n != 1 || f.number == 0 || r.Method != "POST" || r.TLS == nil || r.RequestURI != "/chat/completions" || r.Header.Get("Content-Type") != "application/json" || len(r.Header.Values("Authorization")) != 1 || !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ZHINIAN-OFFLINE-") {
+	if err != nil || expected.number == 0 || r.Method != "POST" || r.TLS == nil || r.RequestURI != "/chat/completions" || r.Header.Get("Content-Type") != "application/json" || len(r.Header.Values("Authorization")) != 1 || !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ZHINIAN-OFFLINE-") {
 		w.WriteHeader(400)
 		return
 	}
@@ -87,7 +104,7 @@ func (f *receiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(400)
 		return
 	}
-	name, ok := f.match(body)
+	name, ok := expected.match(body, f.service)
 	if !ok {
 		w.WriteHeader(400)
 		return
@@ -103,13 +120,13 @@ func (f *receiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	content, _ := json.Marshal(f.answer)
+	content, _ := json.Marshal(expected.answer)
 	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("X-Request-ID", fmt.Sprintf("trial-request-%d", f.number))
-	_, _ = fmt.Fprintf(w, "\n\n"+`{"id":"trial-%d","object":"chat.completion","model":"%s","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":%s,"reasoning_content":"NEVER_KEEP_TRACE"}}],"usage":{"prompt_tokens":%d,"completion_tokens":%d,"total_tokens":%d}}`, f.number, name, content, f.input, f.output, f.input+f.output)
+	w.Header().Set("X-Request-ID", fmt.Sprintf("trial-request-%d", expected.number))
+	_, _ = fmt.Fprintf(w, "\n\n"+`{"id":"trial-%d","object":"chat.completion","model":"%s","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":%s,"reasoning_content":"NEVER_KEEP_TRACE"}}],"usage":{"prompt_tokens":%d,"completion_tokens":%d,"total_tokens":%d}}`, expected.number, name, content, expected.input, expected.output, expected.input+expected.output)
 }
 
-func (f *receiver) match(raw []byte) (string, bool) {
+func (f localAnswer) match(raw []byte, service bool) (string, bool) {
 	var body struct {
 		Messages []struct {
 			Content string `json:"content"`
@@ -123,7 +140,7 @@ func (f *receiver) match(raw []byte) (string, bool) {
 		return "", false
 	}
 	name := "deepseek-flash"
-	if f.system != askSystem && !f.service {
+	if f.system != askSystem && !service {
 		name = "deepseek-v4-pro"
 	}
 	quote := func(s string) string { b, _ := json.Marshal(s); return string(b) }
@@ -146,6 +163,12 @@ func newReceiver(t *testing.T, d *local.Data, sample string) (*app.App, *receive
 	t.Helper()
 	sample, service := strings.CutPrefix(sample, "service-")
 	f := &receiver{localAnswer: sampleResponse(sample), service: service}
+	if sample == "daily" {
+		f.sequence = dailyAnswers()[:4]
+	}
+	if sample == "resume" {
+		f.sequence = dailyAnswers()[4:]
+	}
 	if sample == "close" || sample == "cancel" {
 		f.release = make(chan struct{}, 1)
 	}

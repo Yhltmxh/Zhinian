@@ -59,7 +59,7 @@ func (p *Policy) ApproveIsolated(ctx context.Context, c LocalCommand, plan Model
 	return p.approvePlan(ctx, c, plan, scope, ticket)
 }
 
-// ApproveLive 须分别确认正式外发、平台计费和临时保存，重交原命令不续期。
+// ApproveLive 分别核对本次正式外发、平台计费和临时保存的决定，重交原命令不续期。
 func (p *Policy) ApproveLive(ctx context.Context, c LocalCommand, plan ModelPlan, scope string, ticket PreviewSeal, stage, charge bool) (Receipt, bool, error) {
 	if !stage || !charge || plan.mode != "live" || c.Action != Outbound || plan.dialogue == nil && plan.step != wordStep {
 		return Receipt{}, false, ErrDenied

@@ -270,20 +270,24 @@ export async function request(
         "暂时无法核对，请检查词典范围、会话和读权后重新查询。",
       );
     if (path.startsWith("/api/chat/")) {
-      if (res.status === 413)
-        throw new Rejected(
-          "超出本轮容量。请缩短问题、减少勾选的上文或降低单次输出上限。",
-        );
+      if (res.status === 413) {
+        const reason: unknown = await res.json();
+        if (record(reason) && reason.error === "chat_length")
+          throw new Rejected(
+            "超出本轮容量。请缩短问题、缩小上文范围或降低单次输出上限。",
+          );
+        throw new Rejected("请求过大。请缩短本条消息后再试。");
+      }
       if (res.status === 400)
         throw new Rejected(
           "请核对本轮输入和模型设置。使用 DeepSeek 时须为对应账号录入本机凭据。",
         );
       if (res.status === 409 || res.status === 410)
         throw new Rejected(
-          "会话、预览或设置已变化。请核对已有轮次后重新预览。",
+          "会话或设置已变化。请核对已有轮次和发送范围后再试。",
         );
       if (res.status === 403)
-        throw new Rejected("许可已失效。请重新核对本机会话和本轮批准。");
+        throw new Rejected("许可已失效。请核对本机会话和本轮权限。");
     }
     if (path === "/api/ime/candidates" && res.status === 400)
       throw new InvalidCandidate(
@@ -491,15 +495,16 @@ export async function request(
 }
 
 /** 配对只交换短码，令牌不写入 URL、浏览器存储或日志。 */
-export async function pair(code: string, signal: AbortSignal): Promise<string> {
+export async function pair(code: string, signal: AbortSignal) {
   const data = await request("/api/pair", "", { code }, signal);
   if (
     !record(data) ||
+    ("home" in data && data.home !== "chat") ||
     typeof data.token !== "string" ||
     !/^[A-Z2-7]{26,}$/.test(data.token)
   )
     return invalid();
-  return data.token;
+  return { token: data.token, live: data.home === "chat" };
 }
 
 /** 新码只在启动窗口展示，页面仅得到显示回执。 */

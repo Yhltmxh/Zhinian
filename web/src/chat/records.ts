@@ -1,4 +1,4 @@
-/** 对话页只展示同一会话的原始纯文本。勾选历史用轮次标识，正文由后台重读。 */
+/** 对话页只展示同一会话的原始纯文本。历史用轮次标识，正文由后台重读。 */
 import { count, grantID, instant, invalid, nonempty, record } from "../api.ts";
 import { digest, type Head } from "../permissions.ts";
 import {
@@ -21,10 +21,15 @@ function head(v: unknown) {
   if (!record(v) || !digest(v.identity) || !count(v.revision)) return invalid();
   return { identity: v.identity, revision: v.revision };
 }
-function session(v: unknown) {
+function session(v: unknown, titles = false) {
   if (
     !record(v) ||
-    Object.keys(v).length !== 4 ||
+    Object.keys(v).length !== ("title" in v ? 5 : 4) ||
+    ("title" in v &&
+      (!titles ||
+        !v.read ||
+        !nonempty(v.title) ||
+        Array.from(v.title).length > 32)) ||
     !instant(v.created) ||
     !digest(v.id) ||
     (!grantID(v.store) && v.store !== "") ||
@@ -33,21 +38,28 @@ function session(v: unknown) {
     v.store === v.read
   )
     return invalid();
-  return { id: v.id, created: v.created, read: v.read, store: v.store };
+  return {
+    id: v.id,
+    created: v.created,
+    read: v.read,
+    store: v.store,
+    title: nonempty(v.title) ? v.title : "",
+  };
 }
 
-/** 未启用隔离演示时不能出现模拟会话。 */
-export function sessions(v: unknown) {
+/** 仅连续对话申请首问标题，其余会话选择入口不接收任何问题内容。 */
+export function sessions(v: unknown, titles = false) {
   if (
     !record(v) ||
     typeof v.simulation !== "boolean" ||
     !Array.isArray(v.sessions) ||
+    (titles && v.mode !== "live") ||
     (v.simulation
       ? "mode" in v
       : v.mode !== "local" && v.mode !== "isolated" && v.mode !== "live")
   )
     return invalid();
-  const list = v.sessions.map(session);
+  const list = v.sessions.map((s: unknown) => session(s, titles));
   if (new Set(list.map((s) => s.id)).size !== list.length) return invalid();
   return {
     head: head(v.head),
@@ -215,6 +227,19 @@ export function conversation(v: unknown, id: string, mode: Mode = "") {
     turns,
     usage,
   };
+}
+
+/** 在已核实的会话内取最近的完整普通问答，保持原顺序。零轮须显式返回空集。 */
+export function recentAnswers(turns: ReturnType<typeof turn>[], limit: number) {
+  if (!Number.isSafeInteger(limit) || limit < 0) return invalid();
+  return limit === 0
+    ? []
+    : turns
+        .filter(
+          (t) =>
+            t.step === "chat.ask" && t.task.state === "completed" && !!t.answer,
+        )
+        .slice(-Math.min(32, limit));
 }
 
 /** 将固定指令以外的每一条消息与当前选择逐字核对。更改后必须重新预览。 */

@@ -256,7 +256,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// token 只交付本次页面，30 分钟内有效，不写 Cookie。
-		reply(w, 200, map[string]string{"token": token})
+		session := map[string]string{"token": token}
+		if s.App != nil && s.App.ChatHome() {
+			session["home"] = "chat"
+		}
+		reply(w, 200, session)
 		return
 	}
 	if r.Method == "POST" && r.URL.Path == "/api/ticket" {

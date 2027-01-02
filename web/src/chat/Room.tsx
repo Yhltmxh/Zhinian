@@ -1,7 +1,7 @@
 /** 一次只处理一轮。预览只在可见且选择未变时有效，刷新历史不会重交命令。 */
 import { useEffect, useRef, useState } from "react";
-import { feedback, invalid, Rejected, request, requestKey } from "../api.ts";
-import { decision, receipt, type Head } from "../permissions.ts";
+import { feedback, Rejected } from "../api.ts";
+import type { Head } from "../permissions.ts";
 import { currentKey, accessQuery } from "../models/credentials.ts";
 import { useVisibleQuery } from "../useVisibleQuery.ts";
 import { useAction } from "../action.ts";
@@ -9,13 +9,9 @@ import { ReceiptIDs } from "../models/Usage.tsx";
 import { refusalText, tokenCount } from "../models/jobs.ts";
 import { RequestConsent } from "../models/RequestConsent.tsx";
 import type { Choices } from "../models/options.ts";
-import {
-  chatTask,
-  conversation,
-  verifyPreview,
-  chatDispatch,
-} from "./records.ts";
+import { conversation, verifyPreview, chatDispatch } from "./records.ts";
 
+import { preview, submitChat, cancelTurn } from "./send.ts";
 import { lookup, useLookup } from "./Lookup.tsx";
 import { Work, type Correction } from "./DictionaryWork.tsx";
 import { localQuestion } from "./dictionary.ts";
@@ -121,48 +117,6 @@ function Review({ value: v }: { value: Preview }) {
   );
 }
 
-async function preview(
-  token: string,
-  signal: AbortSignal,
-  v: View,
-  basis: Head,
-  question: string,
-  selected: Turn[],
-  step: "chat.ask" | "dictionary.intent",
-  active: () => boolean,
-) {
-  const session = v.session.id;
-  const c = { ...decision(basis), session };
-  const permit = await receipt(
-    await request("/api/chat/input", token, c, signal),
-    c,
-  );
-  if (
-    !active() ||
-    signal.aborted ||
-    permit.revoked ||
-    permit.revision !== permit.current
-  )
-    return invalid();
-  const q = {
-    session,
-    step,
-    intake: permit.id,
-    revision: v.revision,
-    question,
-    history: selected.map((t) => t.job),
-  };
-  const result = await request("/api/chat/preview", token, q, signal);
-  const value = verifyPreview(
-    result,
-    { identity: basis.identity, revision: permit.current },
-    question,
-    selected,
-    step,
-    v.mode,
-  );
-  return { q, value };
-}
 type Checked = Awaited<ReturnType<typeof preview>> & {
   /** 只供当前页重新核对目标，不进入预览、命令、广播或持久存储。 */ attach:
     ((job: string) => void) | null;
@@ -409,40 +363,22 @@ export function Room({
   function send({ value, q, attach }: Checked, choice?: Choices) {
     const delivery = chatDispatch(value, choice);
     if (!delivery || document.hidden || busy || action.pending) return;
-    const { scope, ticket, retry, recipient } = value;
-    const command = {
-      ...q,
-      ...decision(value.head),
-      scope,
-      ticket,
-      retry,
-      ...delivery,
-    };
     invalidate();
     note("");
     let expected = "";
     action.submit(
-      async (signal) => {
-        const bytes = await crypto.subtle.digest(
-          "SHA-256",
-          new TextEncoder().encode(
-            "dictionary-offline-v1\0" +
-              command.expectedIdentity +
-              "\0" +
-              command.requestKey,
-          ),
-        );
-        expected = Array.from(new Uint8Array(bytes), (n) =>
-          n.toString(16).padStart(2, "0"),
-        ).join("");
-        if (signal.aborted || document.hidden) return invalid();
-        attach?.(expected);
-        return chatTask(
-          await request("/api/chat/send", token, command, signal),
-          recipient.profile.name,
-          expected,
-        );
-      },
+      (signal) =>
+        submitChat(
+          token,
+          signal,
+          { q, value },
+          delivery,
+          () => !document.hidden,
+          (job) => {
+            expected = job;
+            attach?.(job);
+          },
+        ),
       () => {
         reset();
         note("已签收，请在本会话核对进度。");
@@ -458,19 +394,8 @@ export function Room({
     );
   }
   function stop(t: Turn) {
-    const cmd = {
-      job: t.job,
-      expectedRevision: t.task.revision,
-      requestKey: requestKey(),
-      all: true,
-    };
     action.submit(
-      async (signal) =>
-        chatTask(
-          await request("/api/chat/cancel", token, cmd, signal),
-          t.task.model,
-          t.job,
-        ),
+      (signal) => cancelTurn(token, signal, t),
       () => {
         note("已请求停止。已接管的请求仍将核对送达与用量。");
         refresh();

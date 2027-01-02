@@ -1,0 +1,484 @@
+/* 在现有工作台中只滚动历史和正文，让消息框始终留在视口内。 */
+#root:has(.daily) {
+  height: 100dvh;
+  min-height: 420px;
+  display: flex;
+  flex-direction: column;
+}
+#root:has(.daily) .topbar > div,
+.workspace:has(> .daily) {
+  width: min(1380px, 100%);
+  padding-inline: clamp(16px, 2.6vw, 36px);
+}
+.workspace:has(> .daily) {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+  padding-block: clamp(12px, 2.6vh, 24px);
+}
+.daily {
+  width: 100%;
+  display: grid;
+  grid-template-columns: clamp(208px, 20vw, 252px) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  overflow: hidden;
+  position: relative;
+  --pad: clamp(18px, 3vw, 42px);
+  --aside: #f4f8f6;
+}
+.daily svg:not(.answer-logo) {
+  width: 17px;
+  height: 17px;
+  flex: none;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.daily button:has(svg),
+.daily-top,
+.daily-tools,
+.answer-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.daily-dismiss,
+.daily-mobile {
+  display: none;
+}
+.daily-history {
+  display: flex;
+  flex-direction: column;
+  background: var(--aside);
+  border-right: 1px solid var(--line);
+  padding: 18px 12px 10px;
+  min-height: 0;
+}
+.daily-history .new-thread {
+  color: var(--accent);
+  font-weight: 650;
+  border-radius: 10px;
+  border-color: var(--line);
+  box-shadow: 0 2px 3px #18383207;
+  padding: 10px 14px;
+}
+.daily-history h2 {
+  margin: 24px 12px 8px;
+  font-size: 0.86rem;
+  color: var(--muted);
+  font-weight: 500;
+}
+.daily-history nav {
+  flex: 1;
+  overflow: auto;
+  padding: 4px;
+  margin: 0 -4px;
+}
+.daily-history nav button {
+  font-size: 0.93rem;
+  font-weight: 400;
+  width: 100%;
+  margin-bottom: 4px;
+  text-align: left;
+  padding: 9px 10px;
+  background: none;
+  border: none;
+  color: #324f49;
+}
+.daily-history nav button:hover:not(:disabled) {
+  background: #e9f1ec;
+}
+.daily-history nav button[aria-current] {
+  background: #e0efe9;
+  font-weight: 600;
+  color: var(--dark);
+}
+.daily-history nav button span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.daily-history nav small,
+.daily-history .chat-advanced {
+  color: var(--muted);
+  font-size: 0.86rem;
+  padding: 6px 12px;
+  text-align: left;
+}
+.daily-history .chat-advanced {
+  border-radius: 0;
+  border-top: 1px solid var(--line);
+}
+.daily-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  position: relative;
+}
+.daily-top {
+  flex: none;
+  justify-content: space-between;
+  border-bottom: 1px solid var(--line);
+  padding: 12px 24px;
+}
+.daily-top strong {
+  font-size: 1.08rem;
+}
+.daily-key {
+  border-color: var(--line);
+  font-size: 0.86rem;
+  min-height: 34px;
+  padding: 5px 10px;
+  font-weight: 500;
+}
+.daily-key span {
+  color: var(--accent);
+  font-size: 0.82rem;
+}
+.daily-key span::before {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin: 0 6px 2px 2px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.key-drawer {
+  width: min(610px, 100% - 2 * var(--pad));
+  max-height: calc(100% - 100px);
+  padding: 16px 22px 22px;
+  background: var(--aside);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  align-self: center;
+  margin-top: clamp(12px, 3vh, 30px);
+  overflow: auto;
+  flex: none;
+  font-size: 0.94rem;
+}
+.key-drawer .key-summary {
+  margin-bottom: 8px;
+}
+.key-drawer > p {
+  font-size: 0.87rem;
+  margin-top: 10px;
+}
+.key-drawer a {
+  color: var(--accent);
+}
+.key-drawer .key-controls input {
+  height: 44px;
+  letter-spacing: 0.08em;
+}
+.key-drawer + .chat-log .chat-greeting {
+  display: none;
+}
+.chat-log {
+  min-height: 0;
+  flex: 1;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.chat-column {
+  margin-inline: auto;
+  width: min(780px, 100% - 2 * var(--pad));
+}
+.chat-log .chat-column {
+  min-height: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 26px;
+  padding: 26px 0;
+}
+.chat-greeting {
+  align-self: center;
+  text-align: center;
+  margin: auto;
+}
+.chat-greeting h1 {
+  font-size: clamp(1.35rem, 2.4vw, 1.85rem);
+}
+.chat-greeting p {
+  margin-top: 8px;
+  font-size: 0.95rem;
+}
+.chat-exchange {
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  line-height: 1.8;
+  font-size: 1.04rem;
+}
+.question-text,
+.answer-text,
+.context-range div p {
+  white-space: pre-wrap;
+  unicode-bidi: plaintext;
+  color: var(--ink);
+}
+.question-text {
+  align-self: flex-end;
+  max-width: 86%;
+  background: #e7f3ef;
+  padding: 11px 17px;
+  border-radius: 18px 18px 4px 18px;
+}
+.answer-line {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr);
+  gap: 12px;
+}
+.answer-logo {
+  color: var(--accent);
+  width: 100%;
+}
+.answer-content {
+  padding-top: 2px;
+}
+.answer-tools {
+  align-items: flex-start;
+  gap: 14px;
+  margin-top: 6px;
+  color: var(--muted);
+  font-size: 0.83rem;
+}
+.answer-tools button.copy-answer {
+  padding: 0;
+  min-height: 24px;
+  gap: 4px;
+  color: inherit;
+  font-weight: 400;
+  flex: none;
+}
+.answer-tools button.copy-answer svg {
+  height: 14px;
+  width: 14px;
+}
+.answer-tools details {
+  min-width: 0;
+}
+.answer-tools summary {
+  cursor: pointer;
+  width: fit-content;
+  line-height: 26px;
+}
+.answer-tools details[open] {
+  background: var(--aside);
+  border-radius: 8px;
+  padding: 0 12px 8px;
+}
+.daily-bottom {
+  margin-bottom: 14px;
+  flex: none;
+  position: relative;
+}
+.daily-bottom > p {
+  padding-bottom: 8px;
+  font-size: 0.9rem;
+}
+.context-range {
+  max-height: min(42vh, 380px);
+  position: absolute;
+  z-index: 1;
+  bottom: calc(100% + 6px);
+  background: var(--paper);
+  padding: 16px;
+  font-size: 0.91rem;
+  border-radius: 16px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  box-shadow: 0 6px 26px #19373119;
+}
+.context-range button[aria-pressed="true"] {
+  background: var(--soft);
+  border-color: var(--accent);
+}
+.context-range > div + *,
+.context-range > div ~ div {
+  margin-top: 10px;
+}
+.context-range > div ~ div {
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+.daily-compose {
+  display: grid;
+  border-radius: 19px;
+  border: 1px solid #ccdcd5;
+  padding: 14px 12px 10px;
+  box-shadow: 0 3px 18px #1937310d;
+}
+.daily-compose:focus-within {
+  border-color: #63a493;
+}
+.daily-compose textarea {
+  padding: 0 4px;
+  resize: none;
+  outline: none;
+  border: 0;
+  font-size: 1.04rem;
+  field-sizing: content;
+  min-height: 3.3em;
+  max-height: 19vh;
+  min-width: 0;
+  width: 100%;
+}
+.daily-tools {
+  justify-content: space-between;
+  margin-top: 4px;
+}
+.daily-tools button {
+  border-radius: 12px;
+  font-size: 0.93rem;
+  flex: none;
+}
+.daily-tools .scope-button {
+  min-width: 0;
+  padding: 4px;
+  color: var(--muted);
+  font-weight: 400;
+  font-size: 0.86rem;
+  gap: 4px;
+  flex: 0 1 auto;
+}
+.daily-tools .scope-button:disabled {
+  opacity: 1;
+  cursor: default;
+}
+.daily-tools .scope-button svg:last-child {
+  width: 14px;
+}
+.chat-disclosure {
+  color: var(--muted);
+  text-align: center;
+  display: block;
+  margin-top: 8px;
+  font-size: 0.82rem;
+}
+@media (max-width: 760px) {
+  .workspace:has(> .daily) {
+    padding: 0;
+  }
+  .daily {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+    border-radius: 0;
+    border: none;
+    --pad: 14px;
+  }
+  .daily-history {
+    display: none;
+  }
+  .daily button.daily-dismiss,
+  .daily button.daily-dismiss:hover:not(:disabled) {
+    display: block;
+    position: absolute;
+    inset: 43px 0 0;
+    background: #132d2526;
+    border: 0;
+    border-radius: 0;
+    z-index: 2;
+  }
+  .daily-history.is-open {
+    display: flex;
+    position: absolute;
+    z-index: 3;
+    inset: 43px auto 0 0;
+    width: min(310px, 90%);
+    box-shadow: 12px 0 24px #19373112;
+  }
+  .daily-mobile {
+    display: flex;
+    justify-content: space-between;
+    background: var(--aside);
+    padding: 2px 4px;
+    border-bottom: 1px solid var(--line);
+  }
+  .daily-mobile button {
+    font-size: 0.92rem;
+  }
+  .daily-history .new-thread {
+    display: none;
+  }
+  .daily-history h2 {
+    margin-top: 4px;
+  }
+  .daily-top {
+    padding: 8px var(--pad);
+  }
+  .daily-top strong {
+    font-size: 0.97rem;
+  }
+  .daily-key {
+    font-size: 0.82rem;
+    padding-inline: 7px;
+  }
+  .daily-top .daily-key {
+    gap: 4px;
+  }
+  .daily-bottom {
+    margin-bottom: 8px;
+  }
+  .daily-tools .send-question {
+    padding: 6px 11px;
+    gap: 5px;
+  }
+  .daily-compose {
+    padding: 10px 8px 7px;
+  }
+  .daily-compose textarea {
+    font-size: 16px;
+  }
+  .answer-line {
+    grid-template-columns: 26px minmax(0, 1fr);
+    gap: 8px;
+  }
+  .chat-exchange {
+    gap: 16px;
+    font-size: 1rem;
+  }
+  .chat-log .chat-column {
+    gap: 22px;
+    padding-block: 18px;
+  }
+  .question-text {
+    padding: 10px 14px;
+  }
+  .key-drawer {
+    padding: 12px 16px 16px;
+  }
+}
+@media (max-height: 650px), (max-width: 760px) {
+  .daily-main:has(.key-drawer) .daily-bottom {
+    display: none;
+  }
+  .daily-main:has(.key-drawer) .chat-log {
+    display: none;
+  }
+  .key-drawer {
+    max-height: calc(100% - 80px);
+  }
+}
+/* 窄窗仍可横向访问七个工作区，选中的对话入口始终处于首屏。 */
+@media (max-width: 520px) {
+  #root:has(.daily) .topbar > div {
+    padding-top: 8px;
+    gap: 3px;
+  }
+  #root:has(.daily) .topbar nav {
+    display: flex;
+    gap: clamp(6px, 2.4vw, 12px);
+    overflow-x: auto;
+    justify-content: flex-start;
+  }
+  #root:has(.daily) .topbar nav a {
+    padding: 6px 0;
+    font-size: clamp(0.8rem, 4vw, 0.92rem);
+  }
+}

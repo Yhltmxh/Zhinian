@@ -5,6 +5,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/Yhltmxh/Zhinian/internal/chat"
@@ -20,7 +21,7 @@ type ChatRead struct {
 	Session string `json:"session"`
 }
 
-// ChatSession 只列本机会话号和可撤销的许可，不含标题或消息。
+// ChatSession 列出本机会话与可撤销的许可。正式列表可附有读权的首问短句。
 type ChatSession struct {
 	// ID 随本机会话保存，不在不同启动模式间通用。
 	ID string `json:"id"`
@@ -30,6 +31,8 @@ type ChatSession struct {
 	Store string `json:"store"`
 	// Read 为空时不能查询消息。
 	Read string `json:"read"`
+	// Title 只在当前可读的正式会话列表中出现，不作为会话标识或模型输入。
+	Title string `json:"title,omitzero"`
 }
 
 // Chats 只列此次运行模式的会话。缺少模型设置不影响本机访问。
@@ -42,6 +45,8 @@ type Chats struct {
 	Simulation bool `json:"simulation"`
 	// Sessions 不包含已失去全部访问权的会话。
 	Sessions []ChatSession `json:"sessions"`
+	// 交付前沿用同一查询范围。词表选择器不会触碰首问。
+	titles bool
 }
 
 // ChatStart 绑定用户看到的运行模式，省略模式只适用于旧版演示。
@@ -50,6 +55,8 @@ type ChatStart struct {
 	Decision
 	// Mode 必须与本次启动的模式一致。
 	Mode string `json:"mode,omitzero"`
+	// Open 仅用于正式首问，一次操作分别签发新会话的保存和阅读许可。
+	Open bool `json:"open,omitzero"`
 }
 
 // NewChat 保留原固定演示入口，其他模式须在 StartChat 中明确指定。
@@ -57,26 +64,37 @@ func (a *App) NewChat(ctx context.Context, c Decision) (string, error) {
 	return a.StartChat(ctx, ChatStart{Decision: c})
 }
 
-// StartChat 签发独立会话的本机保存许可，不含阅读和派发。原键只查原决定。
+// StartChat 创建本机会话。只有正式首问可同时打开新会话，任何模式都不在这里派发。
 func (a *App) StartChat(ctx context.Context, c ChatStart) (string, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if err := a.canChat(); err != nil {
 		return "", err
 	}
-	if c.Mode != a.mode() {
+	if c.Mode != a.mode() || c.Open && c.Mode != "live" {
 		return "", ErrDenied
 	}
 	id := checksum([]byte(c.Mode + "chat-offline-v1\x00" + c.ExpectedIdentity + "\x00" + c.RequestKey))
 	cmd := c.command(policy.Store)
 	cmd.ChatMode = c.Mode
 	cmd.Source, cmd.Collection, cmd.Records = "chat", "offline", []string{id}
-	r, _, err := a.policy.Decide(ctx, cmd)
+	r, fresh, err := a.policy.Decide(ctx, cmd)
 	if err != nil {
 		return "", permissionError(err)
 	}
 	if r.Revoked {
 		return "", ErrDenied
+	}
+	if c.Open {
+		// 只衔接本次新签发的保存。旧请求重放、部分完成或撤销后均不能补发读权。
+		if !fresh {
+			return "", ErrConflict
+		}
+		read := Decision{ExpectedIdentity: c.ExpectedIdentity, ExpectedRevision: r.Revision,
+			RequestKey: checksum([]byte("chat-open-v1\x00" + id))[:32]}
+		if _, err := a.allowChatRead(ctx, ChatRead{Decision: read, Session: id}); err != nil {
+			return "", err
+		}
 	}
 	return id, nil
 }
@@ -95,6 +113,10 @@ func (a *App) canChat() error {
 func (a *App) AllowChatRead(ctx context.Context, c ChatRead) (policy.Receipt, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	return a.allowChatRead(ctx, c)
+}
+
+func (a *App) allowChatRead(ctx context.Context, c ChatRead) (policy.Receipt, error) {
 	if err := a.canChat(); err != nil {
 		return policy.Receipt{}, err
 	}
@@ -111,14 +133,21 @@ func (a *App) AllowChatRead(ctx context.Context, c ChatRead) (policy.Receipt, er
 	return r, permissionError(err)
 }
 
-// ListChats 按当前许可列会话，交付前须 ConfirmDelivery。不会读取消息。
+// ListChats 只列当前模式的会话和许可，不读取问题。交付前须 ConfirmDelivery。
 func (a *App) ListChats(ctx context.Context) (Chats, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.listChats(ctx)
+	return a.listChats(ctx, false)
 }
 
-func (a *App) listChats(ctx context.Context) (Chats, error) {
+// ChatHistory 仅供正式连续对话按读权取得首问标题。交付前须 ConfirmDelivery。
+func (a *App) ChatHistory(ctx context.Context) (Chats, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.listChats(ctx, true)
+}
+
+func (a *App) listChats(ctx context.Context, titles bool) (Chats, error) {
 	if a.stopped {
 		return Chats{}, ErrStopped
 	}
@@ -126,7 +155,10 @@ func (a *App) listChats(ctx context.Context) (Chats, error) {
 	if err != nil {
 		return Chats{}, permissionError(err)
 	}
-	out := Chats{Head: s.Head, Simulation: a.imeDemo, Mode: a.mode()}
+	out := Chats{Head: s.Head, Simulation: a.imeDemo, Mode: a.mode(), titles: titles}
+	if titles && out.Mode != "live" {
+		return Chats{}, ErrDenied
+	}
 	ids := s.ChatSessions()
 	slices.Sort(ids)
 	for _, id := range ids {
@@ -135,7 +167,47 @@ func (a *App) listChats(ctx context.Context) (Chats, error) {
 			out.Sessions = append(out.Sessions, v)
 		}
 	}
+	if titles && len(out.Sessions) > 0 {
+		if err := a.chatTitles(ctx, out.Sessions); err != nil {
+			return Chats{}, err
+		}
+	}
 	return out, ctx.Err()
+}
+
+// 只扫一次任务引用。读权、模式或首问来源不匹配时绝不从别的会话或词典操作取标题。
+func (a *App) chatTitles(ctx context.Context, sessions []ChatSession) error {
+	visible := make(map[string]*ChatSession)
+	for i := range sessions {
+		if sessions[i].Read != "" {
+			visible[sessions[i].ID] = &sessions[i]
+		}
+	}
+	if len(visible) == 0 {
+		return nil
+	}
+	rows, err := a.chatRecords(ctx, "")
+	if err != nil {
+		return err
+	}
+	for _, r := range rows {
+		s := visible[r.Session]
+		if s == nil || r.Step != policy.Ask || r.Recipient.Mode != "live" {
+			continue
+		}
+		delete(visible, r.Session)
+		turn, err := a.openTurn(ctx, r, s.Read)
+		// 标题可缺省。单条原件失联时该会话沿用日期，不能改取第二问或阻塞独立会话。
+		if errors.Is(err, ErrStorage) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		title := []rune(strings.Join(strings.Fields(turn.Question), " "))
+		s.Title = string(title[:min(len(title), 32)])
+	}
+	return nil
 }
 
 func (a *App) chatSession(s policy.Status, id string) ChatSession {

@@ -162,3 +162,23 @@ test("笔记预览超出上下文时提示减少选材或调整输出上限", as
     /选材.+输出上限/u,
   );
 });
+
+test("问答区分问题上传大小与模型容量，不回显后台内容", async (t) => {
+  const id = "1".repeat(64);
+  let reason = "too_large";
+  t.mock.method(globalThis, "fetch", async () =>
+    Response.json({ error: reason }, { status: 413 }),
+  );
+  const send = () =>
+    request(
+      "/api/chat/preview",
+      "synthetic",
+      { session: id, intake: "G" + id },
+      AbortSignal.timeout(1000),
+    );
+  await assert.rejects(send(), /请缩短本条消息/u);
+  reason = "chat_length";
+  await assert.rejects(send(), /缩小上文范围/u);
+  reason = "NEVER_KEEP_TRACE";
+  await assert.rejects(send(), (e) => !e.message.includes(reason));
+});

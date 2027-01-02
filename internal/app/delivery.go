@@ -36,7 +36,7 @@ func (a *App) ConfirmDelivery(ctx context.Context, result any) error {
 	var before policy.Head
 	switch v := result.(type) {
 	case Chats:
-		current, err := a.listChats(ctx)
+		current, err := a.listChats(ctx, v.titles)
 		if err != nil {
 			return err
 		}

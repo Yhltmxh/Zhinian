@@ -38,7 +38,7 @@ export function PlatformNotice({
       >
         开放平台服务协议
       </a>
-      和
+      、
       <a
         href="https://cdn.deepseek.com/policies/zh-CN/deepseek-open-platform-privacy-policy.html"
         target="_blank"
@@ -217,8 +217,8 @@ function SlotEditor({
         <p className="key-summary">
           {profile
             ? profile.account + " · " + profile.name
-            : "请先在设置中核对模型。"}{" "}
-          · {stateText[old.state]}
+            : "请先在设置中核对模型。"}
+          {configured && " · " + stateText[old.state]}
         </p>
       )}
       {operation === "remove" ? (

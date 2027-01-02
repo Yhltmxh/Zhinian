@@ -156,7 +156,8 @@ function parseSettings(value: unknown, stored: boolean): Settings {
   };
 }
 
-function same(a: Profile | null, b: Profile | null) {
+/** 按完整设置比对预览接收方，不能只比较模型名称。 */
+export function sameProfile(a: Profile | null, b: Profile | null) {
   return (
     a === b ||
     (a !== null &&
@@ -177,8 +178,8 @@ export function savedSettings(
   if (
     saved.revision !== c.expectedRevision + 1 ||
     !saved.profiles ||
-    !same(saved.profiles.global, c.profiles.global) ||
-    !same(saved.profiles.dictionary, c.profiles.dictionary)
+    !sameProfile(saved.profiles.global, c.profiles.global) ||
+    !sameProfile(saved.profiles.dictionary, c.profiles.dictionary)
   )
     return invalid();
   return saved;
@@ -328,7 +329,7 @@ export async function preview(
   if (
     target.revision !== current.revision ||
     target.override !== (current.profiles.dictionary !== null) ||
-    !same(target.profile, chosen) ||
+    !sameProfile(target.profile, chosen) ||
     (!!mode &&
       (!("keyVersion" in target) ||
         target.keyVersion !==
@@ -411,7 +412,7 @@ export interface Choices {
   /** 已核对本次失败或无法取回原结果的证据。 */ retry: boolean;
 }
 
-/** 三种用途都要求当次派发与暂存分开勾选。计费同意不能带入试用，旧确认不能替代本次。 */
+/** 逐条预览表单要求当次派发与暂存分开勾选。计费同意不能带入试用，旧确认不能替代本次。 */
 export function protocolDispatch(mode: Mode, choice?: Choices) {
   if (
     (mode !== "isolated" && mode !== "live") ||

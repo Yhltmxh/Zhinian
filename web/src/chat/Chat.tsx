@@ -7,9 +7,11 @@ import { useAction } from "../action.ts";
 import { sessions, conversation } from "./records.ts";
 import { ChatExport } from "./ChatExport.tsx";
 import { Room } from "./Room.tsx";
+import { Daily } from "./Daily.tsx";
 
 /** 切页只处理本页未提交的输入，已签收轮次留给后台。 */
 interface Props {
+  /** 仅控制默认入口，正式发送前须另核对模式。 */ live: boolean;
   /** 当次配对。 */ token: string;
   /** 会话结束后清空页面。 */ expire: () => void;
   /** 仅上报是否有草稿。 */ onDirty: (dirty: boolean) => void;
@@ -22,6 +24,13 @@ const list = {
   timeout: "核对会话超时，请刷新。",
 };
 
+// 仅在连续对话中读取首问短句，不能把问题随通用会话列表带到词表页。
+const titledList = {
+  ...list,
+  path: "/api/chat/history",
+  parse: (value: unknown) => sessions(value, true),
+};
+
 function title(s: { id: string; created: string }) {
   return (
     new Date(s.created).toLocaleString("zh-CN", { hour12: false }) +
@@ -31,12 +40,17 @@ function title(s: { id: string; created: string }) {
 }
 
 /** 仅展示对应模式的会话。无读权会话始终与可打开的历史分列。 */
-export function Chat({ token, expire, onDirty }: Props) {
+export function Chat({ token, expire, onDirty, live }: Props) {
   const [id, select] = useState(() => {
     const origin: unknown = history.state;
     return record(origin) && digest(origin.chat) ? origin.chat : "";
   });
   const [exporting, publish] = useState(0);
+  // 从词表待办按原编号接手时直达操作页。普通会话保持同一组件，切窗重查期间不丢草稿。
+  const [manual, setManual] = useState(() => {
+    const origin: unknown = history.state;
+    return !!id && !(record(origin) && origin.conversation === true);
+  });
   const action = useAction(expire);
   const [message, warn] = useState("");
   const recent = useRef(0);
@@ -47,7 +61,11 @@ export function Chat({ token, expire, onDirty }: Props) {
     warn(feedback(err) + " 请核对最新会话列表。");
     refresh();
   }
-  const { data, error, refresh } = useVisibleQuery(token, expire, list);
+  const { data, error, refresh } = useVisibleQuery(
+    token,
+    expire,
+    live && !manual ? titledList : list,
+  );
   const dirty = useRef(false);
   const mark = useCallback(
     (value: boolean) => {
@@ -160,10 +178,45 @@ export function Chat({ token, expire, onDirty }: Props) {
       failed,
     );
   }
+  if (live && !manual)
+    return (
+      <Daily
+        token={token}
+        expire={expire}
+        mark={mark}
+        id={id}
+        list={data?.mode === "live" ? data : null}
+        view={view?.mode === "live" ? view : null}
+        error={error || result.error}
+        refresh={changed}
+        choose={choose}
+        advanced={() => {
+          if (discard()) {
+            mark(false);
+            setManual(true);
+          }
+        }}
+      />
+    );
   return (
     <section className="chat-page">
       <div className="section-title">
         <h1>对话</h1>
+        {live && (
+          // 旧会话命令仍在等待时不能让迟到的选择覆盖连续对话中的草稿。
+          <button
+            disabled={action.pending}
+            onClick={() => {
+              if (discard()) {
+                mark(false);
+                publish(0);
+                setManual(false);
+              }
+            }}
+          >
+            返回连续对话
+          </button>
+        )}
         <button className="quiet" onClick={refresh}>
           刷新会话
         </button>

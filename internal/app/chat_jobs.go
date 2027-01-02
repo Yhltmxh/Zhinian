@@ -52,7 +52,7 @@ type ChatPreview struct {
 	query   ChatQuery
 }
 
-// ChatSubmission 只批准一次核对过的发送，正式用途还要单独确认计费。签收后重交只取原任务。
+// ChatSubmission 只批准一次核对过的发送。正式问答一次操作明确三项决定，后台逐项校验。签收后重交只取原任务。
 type ChatSubmission struct {
 	// Charge 只在正式派发时确认接受平台计费。缺失或为假不能借用离线批准。
 	Charge bool `json:"charge,omitzero"`
@@ -68,7 +68,7 @@ type ChatSubmission struct {
 	Retry string `json:"retry,omitzero"`
 	// Dispatch 必须由明确的用户操作置为真。
 	Dispatch bool `json:"dispatch"`
-	// Stage 独立同意在原预览期限内为该轮在本机暂存回答，固定演示不使用。
+	// Stage 只允许在原预览期限内为该轮在本机暂存回答，固定演示不使用。
 	Stage bool `json:"stage,omitzero"`
 }
 

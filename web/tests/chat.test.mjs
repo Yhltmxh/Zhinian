@@ -1,4 +1,4 @@
-/** 本机离线问答只接受当前会话和用户实际勾选的有序上文。 */
+/** 问答只接受当前会话及本次范围内有序的完整上文。 */
 import test from "node:test";
 import assert from "node:assert/strict";
 import { sessions, verifyPreview, conversation } from "../src/chat/records.ts";
@@ -380,4 +380,98 @@ test("本句确认只能接回同会话、同一读权和本次任务刚选定�
     assert.equal(hintFocus(saved, { ...match, ...changed }), "");
   assert.equal(hintFocus({ ...saved, expires: 0 }, match), "");
   assert.equal(hintFocus(null, match), "");
+});
+
+test("正式历史列表只允许有读权的会话显示本机标题", () => {
+  const item = { ...session, title: "周末去骑车" };
+  const view = { head, mode: "live", simulation: false, sessions: [item] };
+  assert.throws(() => sessions(view));
+  assert.equal(sessions(view, true).sessions[0].title, item.title);
+  for (const bad of [
+    { ...item, read: "" },
+    { ...item, title: "问".repeat(33) },
+    { ...item, title: null },
+  ]) {
+    assert.throws(() => sessions({ ...view, sessions: [bad] }, true));
+  }
+  assert.throws(() => sessions({ ...view, mode: "local" }, true));
+});
+
+test("自动上文只带本会话最近 32 轮完整问答，允许缩减至零", async () => {
+  const records = await import("../src/chat/records.ts");
+  const turns = Array.from({ length: 38 }, (_, i) => ({
+    step: "chat.ask",
+    job: String(i),
+    question: "问题",
+    answer: "回答",
+    task: { state: "completed" },
+  }));
+  turns[30].step = "dictionary.intent";
+  turns[31].answer = "";
+  turns[36].task.state = "running";
+  const selected = records.recentAnswers(turns, 32);
+  assert.equal(selected.length, 32);
+  assert.equal(selected[0].job, "3");
+  assert.deepEqual(
+    selected.slice(-2).map((t) => t.job),
+    ["35", "37"],
+  );
+  assert.equal(records.recentAnswers(turns, 0).length, 0);
+  assert.equal(records.recentAnswers(turns, 1)[0].job, "37");
+  assert.equal(records.recentAnswers(turns, 99).length, 32);
+  assert.throws(() => records.recentAnswers(turns, -1));
+});
+
+test("连续发送必须逐字核对同一全局设置、有效凭据和当条用途", async () => {
+  const { directDispatch } = await import("../src/chat/send.ts");
+  const { deepSeek } = await import("../src/models/options.ts");
+  const p = { ...deepSeek, account: "测试" };
+  const target = {
+    profile: p,
+    mode: "live",
+    override: false,
+    revision: 2,
+    keyVersion: id,
+  };
+  const raw = {
+    head,
+    step: "chat.ask",
+    template: "ask-v1",
+    scope: id,
+    pending: false,
+    ticket: { seal: id, expires: Math.floor(Date.now() / 1000) + 120 },
+    messages,
+    recipient: target,
+  };
+  const ready = verifyPreview(raw, head, "追问", selected, "chat.ask", "live");
+  const check = (changes = {}, destination = {}) =>
+    directDispatch(
+      {
+        ...ready,
+        ...changes,
+        recipient: { ...ready.recipient, ...destination },
+      },
+      { ...p },
+      2,
+      id,
+    );
+  assert.deepEqual(check(), { dispatch: true, charge: true, stage: true });
+  for (const change of [
+    { pending: true },
+    { retry: id },
+    { template: "intent-v2" },
+    { step: "dictionary.intent" },
+    { ticket: { seal: id, expires: 0 } },
+  ])
+    assert.throws(() => check(change));
+  for (const destination of [
+    { mode: "isolated" },
+    { override: true },
+    { revision: 3 },
+    { keyVersion: head.identity },
+    { profile: { ...p, account: "其他配置" } },
+    { profile: { ...p, outputTokens: p.outputTokens + 1 } },
+  ])
+    assert.throws(() => check({}, destination));
+  assert.throws(() => directDispatch(ready, p, 2, ""));
 });

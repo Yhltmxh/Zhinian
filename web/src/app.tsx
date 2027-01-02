@@ -42,7 +42,7 @@ interface PairProps {
   /** 会话失效后说明重新配对的原因。 */
   reason: string;
   /** 仅在后台返回有效会话后切换到工作台。 */
-  onPair: (token: string) => void;
+  onPair: (session: Awaited<ReturnType<typeof pair>>) => void;
 }
 
 function Pair({ reason, onPair }: PairProps) {
@@ -123,24 +123,27 @@ const pages = [
   ["settings", "设置"],
 ] as const;
 
-function currentPage() {
+function currentPage(live: boolean) {
   return (
-    pages.find(([id]) => window.location.hash === "#" + id)?.[0] ?? "sources"
+    pages.find(([id]) => window.location.hash === "#" + id)?.[0] ??
+    (live ? "chat" : "sources")
   );
 }
 
 function App() {
-  const [token, setToken] = useState("");
+  const [session, setSession] = useState<Awaited<
+    ReturnType<typeof pair>
+  > | null>(null);
   const [reason, setReason] = useState("");
   const expire = useCallback(() => {
     setReason("本次配对已过期，请获取新配对码。");
-    setToken("");
+    setSession(null);
   }, []);
-  const { stop, notice } = useStop(token, expire);
+  const { stop, notice } = useStop(session?.token ?? "", expire);
   // 从浏览器返回缓存还原时也不能展示曾经配对的内容。
   useEffect(() => {
     const clear = () => {
-      setToken("");
+      setSession(null);
       setReason("请重新配对后查看。");
     };
     window.addEventListener("pagehide", clear);
@@ -156,12 +159,13 @@ function App() {
         </section>
       </main>
     );
-  if (!token) return <Pair reason={reason} onPair={setToken} />;
-  return <Workspace token={token} expire={expire} stop={stop} />;
+  if (!session) return <Pair reason={reason} onPair={setSession} />;
+  return <Workspace {...session} expire={expire} stop={stop} />;
 }
 
 /** 只有当前配对有效时才挂载工作台。退出时一起销毁在途查询、签收选择和提醒。 */
 interface WorkspaceProps {
+  /** 配对时选择的首页。发送时另核实模式、设置和许可。 */ live: boolean;
   /** 配对取得的本机会话，不进入导航记录。 */
   token: string;
   /** 收到过期响应时卸载整个工作台。 */
@@ -170,8 +174,8 @@ interface WorkspaceProps {
   stop: () => void;
 }
 
-function Workspace({ token, expire, stop }: WorkspaceProps) {
-  const [page, setPage] = useState(currentPage);
+function Workspace({ token, expire, stop, live }: WorkspaceProps) {
+  const [page, setPage] = useState(() => currentPage(live));
   const imeDirty = useRef(false);
   const chatDirty = useRef(false);
   const markChat = useCallback((dirty: boolean) => {
@@ -182,7 +186,7 @@ function Workspace({ token, expire, stop }: WorkspaceProps) {
   }, []);
   useEffect(() => {
     const show = () => {
-      const next = currentPage();
+      const next = currentPage(live);
       if (next !== "chat" && chatDirty.current) {
         if (
           !window.confirm(
@@ -210,7 +214,7 @@ function Workspace({ token, expire, stop }: WorkspaceProps) {
     };
     window.addEventListener("hashchange", show);
     return () => window.removeEventListener("hashchange", show);
-  }, []);
+  }, [live]);
   // 本次配对内保留待核对的签收决定。切页丢弃临时标题和原文，不自动重放。
   const [backup, setBackup] = useState<BackupCommand | null>(null);
   const [saving, setSaving] = useState<SaveCommand | null>(null);
@@ -264,7 +268,12 @@ function Workspace({ token, expire, stop }: WorkspaceProps) {
       <LocalDecisions>
         <main className="workspace">
           {page === "chat" ? (
-            <Chat token={token} expire={expire} onDirty={markChat} />
+            <Chat
+              token={token}
+              live={live}
+              expire={expire}
+              onDirty={markChat}
+            />
           ) : page === "ime" ? (
             <Workbench token={token} expire={expire} onDirty={markDirty} />
           ) : page === "settings" ? (

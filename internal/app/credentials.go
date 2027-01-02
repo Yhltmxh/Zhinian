@@ -56,6 +56,9 @@ func (a *App) mode() string {
 	return "local"
 }
 
+// ChatHome 只根据启动时确定的正式模式选择首页，不查询账号或授予外发能力。
+func (a *App) ChatHome() bool { return a.service != nil }
+
 // ModelAccess 查询本机状态，不读取密钥或联系平台。
 func (a *App) ModelAccess(ctx context.Context) (ModelAccess, error) {
 	a.mu.Lock()

@@ -28,7 +28,7 @@ var workbenchCase = flag.String("offline-sample", "", "隔离工作台合成样�
 // 默认自动从 Go 签收并核实。浏览器另从独立进程交接，真正结束进程后才允许重开。
 func TestDeepSeekWorkbench(t *testing.T) {
 	sample, service := strings.CutPrefix(*workbenchCase, "service-")
-	if service && sample != "first" && sample != "second" && sample != "intent" && sample != "visibility" && sample != "decline" && sample != "cancel" && sample != "lost" {
+	if service && sample != "daily" && sample != "resume" && sample != "first" && sample != "second" && sample != "intent" && sample != "visibility" && sample != "decline" && sample != "cancel" && sample != "lost" {
 		t.Fatal("不支持的正式路径合成样本")
 	}
 	root := t.TempDir()
@@ -45,7 +45,7 @@ func TestDeepSeekWorkbench(t *testing.T) {
 			output = filepath.Join(root, "output")
 		case "intent", "other", "manual":
 			output = filepath.Join(root, "output")
-		case "first", "second", "close", "start-go", "continue", "cancel", "lost", "check-go", "finish-go":
+		case "daily", "resume", "first", "second", "close", "start-go", "continue", "cancel", "lost", "check-go", "finish-go":
 		default:
 			t.Fatal("未知试用样本")
 		}
@@ -249,6 +249,46 @@ func runWorkbench(t *testing.T, a *app.App, receiver *receiver, d *local.Data, s
 func checkWorkbench(t *testing.T, a *app.App, d *local.Data, sample string) {
 	t.Helper()
 	switch sample {
+	case "daily", "resume":
+		meta, err := a.ListChats(t.Context())
+		if err != nil || len(meta.Sessions) != 2 || meta.Sessions[0].Title != "" || meta.Sessions[1].Title != "" || a.ConfirmDelivery(t.Context(), meta) != nil {
+			t.Fatal("通用会话列表不能包含首问")
+		}
+		sessions, err := a.ChatHistory(t.Context())
+		if err != nil || len(sessions.Sessions) != 2 || a.ConfirmDelivery(t.Context(), sessions) != nil {
+			t.Fatal("普通对话会话数错误")
+		}
+		for _, s := range sessions.Sessions {
+			v, err := a.ChatTurns(t.Context(), s.ID)
+			if err != nil || a.ConfirmDelivery(t.Context(), v) != nil {
+				t.Fatal("普通对话读取失败")
+			}
+			indices := []int{0, 1, 2}
+			history := []int{0, 1, 0}
+			if s.Title == "新话题，问候一下" {
+				indices, history = []int{3}, []int{0}
+			} else if s.Title != walk {
+				t.Fatal("非首问标题")
+			} else if sample == "resume" {
+				indices = append(indices, 4)
+				history = append(history, 3)
+			}
+			if len(v.Turns) != len(indices) || len(v.Usage.Tasks) != len(indices) {
+				t.Fatal("轮次与用量总数错误")
+			}
+			for i, idx := range indices {
+				row := v.Turns[i]
+				scope := dailyAnswers()[idx]
+				if row.Answer != scope.answer || row.Question != scope.turns[len(scope.turns)-1] || len(row.History) != history[i] {
+					t.Fatal("普通问答上文或回复错误")
+				}
+				pos := slices.IndexFunc(v.Usage.Tasks, func(u model.TaskUsage) bool { return u.Job == row.Job })
+				if pos < 0 {
+					t.Fatal("没有尝试记录")
+				}
+				checkUsage(t, v.Usage.Tasks[pos], scope)
+			}
+		}
 	case "first", "second", "start-go", "continue", "close", "lost", "finish-go", "check-go":
 		if sample == "check-go" {
 			sample = "continue"
