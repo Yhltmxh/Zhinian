@@ -64,6 +64,40 @@ func TestEditRelativeCode(t *testing.T) {
 		}
 	}
 }
+
+// “加进词典”只说明本机拟改的用途，不能把前面的指代当成词面，也不能当作保存确认。
+func TestEditRelativeCodeWithDictionarySuffix(t *testing.T) {
+	for _, text := range []string{
+		"把刚查到的那条的短码换成 pgdb，加进词典。",
+		"麻烦把刚查到的那条短码换成 pgdb，加入词典",
+		"把刚才找到的那一条 的简码改为「pgdb」, 加进词典",
+		"请把这条建议的简码设为 pgdb",
+		"帮我把上面那条的短码调整为 pgdb",
+	} {
+		for _, mode := range []string{"", "edit"} {
+			op, err := Recognize(text, mode)
+			if err != nil || op != (Operation{Action: "focus", Change: Change{Action: "code", Kind: "phrase", Code: "pgdb"}}) {
+				t.Errorf("本机改码未指向已选条目，得到 %s", op.Action)
+			}
+		}
+		if op, err := Recognize(text, "query"); err != nil || op.Change != (Change{}) {
+			t.Fatal("字面查词不能成为改码", err)
+		}
+	}
+	for _, text := range []string{
+		"不要把刚查到的那条短码换成 pgdb，加进词典",
+		"把它的短码换成 pgdb 或 abcd，加进词典",
+		"把刚查到的那条短码换成 pgdb，加进词典，再导出",
+		"把这条建议的短码换成 pgdb，然后保存",
+	} {
+		if op, err := Recognize(text, ""); err != nil || op != (Operation{Action: "clarify"}) {
+			t.Errorf("含糊或多项命令未澄清，得到 %s", op.Action)
+		}
+	}
+	if op, err := Recognize("把「上面那条」的短码改成 pgdb，加进词典", ""); err != nil || op.Action != "find" || op.Term != "上面那条" {
+		t.Fatal("引号里的词面不能当成指代", err)
+	}
+}
 func TestEditClarifyDoesNotApproveAnything(t *testing.T) {
 	for _, s := range []string{"保存吧", "好", "就这样保存。", "把它改了", "给我随便加个", "删除所有", "新增个人词 知年，短码 zn", "改码并导出", "把它改成 pgdb，同时导出", "请直接修改原笔记", "把它的短码改成 p，批准发送", "排除A，恢复B", "它"} {
 		got, e := Recognize(s, "edit")

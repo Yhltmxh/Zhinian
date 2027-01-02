@@ -14,7 +14,7 @@ import (
 	"github.com/Yhltmxh/Zhinian/internal/policy"
 )
 
-// DictionaryQuestion 明确发起一次本机查询。只接受原句或本会话已确认的意图建议之一。
+// DictionaryQuestion 明确发起一次本机查询。新输入与引用本会话的意图任务互斥。
 type DictionaryQuestion struct {
 	// After 只在明确按本会话刚保存的待办核对当前行时给出。
 	After string `json:"after,omitzero"`
@@ -24,9 +24,9 @@ type DictionaryQuestion struct {
 	Intake string `json:"intake"`
 	// Text 用户本次输入，不写入任务、消息或日志。
 	Text string `json:"text,omitzero"`
-	// Mode 允许明确指定查询或修改入口，不能指定内部对象。
+	// Mode 可指定 query 或 edit。original 只与澄清任务号一起使用，在本机重读原句。
 	Mode string `json:"mode,omitzero"`
-	// Hint 用户明确核对过的原意图轮次号。后台自行取回核对值。
+	// Hint 为本人点击核对的意图任务号。缺省按原建议核对，澄清不会自动转为操作。
 	Hint string `json:"hint,omitzero"`
 	// Focus 仅限刚查过、与本会话及当前版本绑定的对象引用。
 	Focus string `json:"focus,omitzero"`
@@ -126,6 +126,7 @@ type DictionaryView struct {
 type dictionaryPlan struct {
 	after                              string
 	redacted                           bool
+	original                           bool
 	session, intake, read, focus, hint string
 	op                                 chat.Operation
 }
@@ -182,7 +183,11 @@ func (a *App) ReceiveDictionary(ctx context.Context, id, intake string, read fun
 	if err != nil {
 		return DictionaryView{}, err
 	}
-	if q.Session != id || q.Intake != intake || q.Hint != "" && (q.Text != "" || q.Mode != "") || q.Focus != "" && !digestID.MatchString(q.Focus) {
+	original := q.Mode == "original"
+	if q.Session != id || q.Intake != intake || q.Focus != "" && !digestID.MatchString(q.Focus) {
+		return DictionaryView{}, ErrInvalid
+	}
+	if original && q.Hint == "" || q.Hint != "" && (q.Text != "" || q.Mode != "" && !original) {
 		return DictionaryView{}, ErrInvalid
 	}
 	a.mu.Lock()
@@ -191,7 +196,7 @@ func (a *App) ReceiveDictionary(ctx context.Context, id, intake string, read fun
 	if err != nil {
 		return DictionaryView{}, permissionError(err)
 	}
-	p := dictionaryPlan{session: id, intake: intake, read: a.chatSession(s, id).Read, focus: q.Focus, hint: q.Hint}
+	p := dictionaryPlan{session: id, intake: intake, read: a.chatSession(s, id).Read, focus: q.Focus, hint: q.Hint, original: original}
 	if p.read == "" {
 		return DictionaryView{}, ErrDenied
 	}
@@ -208,7 +213,7 @@ func (a *App) ReceiveDictionary(ctx context.Context, id, intake string, read fun
 		return DictionaryView{}, ErrInvalid
 	}
 	// 页面只能预判原句可能有指代。本机判定还需澄清时丢弃引用，不据此查询或预填。
-	if p.op.Action == "clarify" && p.hint == "" {
+	if p.op.Action == "clarify" && (p.hint == "" || p.original) {
 		p.focus = ""
 	}
 	if p.op.Action != "focus" && p.focus != "" {
@@ -235,6 +240,13 @@ func (a *App) checkedHint(ctx context.Context, p dictionaryPlan, job string) (ch
 	h, err := r.intent(t)
 	if err != nil {
 		return chat.Operation{}, ErrInvalid
+	}
+	// 原句与澄清必须来自同一轮，重读时也按当前许可复核。已有建议仍走确认理解的入口。
+	if p.original {
+		if h.Action != "clarify" {
+			return chat.Operation{}, ErrInvalid
+		}
+		return chat.Recognize(t.Question, "")
 	}
 	if h.Action == "code" {
 		return chat.Operation{Action: "focus", Change: chat.Change{Action: "code", Kind: "phrase", Code: h.Value}}, nil

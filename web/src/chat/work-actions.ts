@@ -55,7 +55,7 @@ export async function reviewChoice(
     original?.question ?? "它的出处",
     r.ref,
     original?.hint ?? "",
-    false,
+    original?.mode ?? "",
     () => !signal.aborted && !document.hidden,
   );
 }
@@ -156,7 +156,7 @@ export async function reopenSaved(
     "现在呢？",
     "",
     "",
-    false,
+    "",
     () => !document.hidden && !signal.aborted,
     target.id,
   );

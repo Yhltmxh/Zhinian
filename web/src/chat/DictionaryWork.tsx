@@ -459,6 +459,11 @@ export function Work({
           focus={local.focus}
           choose={local.choose}
         >
+          {local.returnToLookup && (
+            <button disabled={busy} onClick={local.returnToLookup}>
+              重新核对上次查词结果
+            </button>
+          )}
           {writable && (
             <ResultActions
               local={local}

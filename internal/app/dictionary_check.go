@@ -20,6 +20,8 @@ type dictionaryCheck struct {
 	Kind string `json:"kind"`
 	// Hint 只记录需再次核实的意图任务。
 	Hint string `json:"hint"`
+	// Original 区分用户另选本机核对原句与确认建议。后续重读仍须按同一路径核对。
+	Original bool `json:"original,omitzero"`
 	// Intake 受本次临时许可、进程和到期时间约束。
 	Intake string `json:"intake"`
 	// Read 固定会话阅读许可。
@@ -49,7 +51,11 @@ func (a *App) dictionaryWithProof(ctx context.Context, p dictionaryPlan, proof *
 	if err != nil {
 		return DictionaryView{}, err
 	}
-	c := dictionaryCheck{After: p.after, Verb: p.op.Change.Action, Kind: p.op.Change.Kind, Hint: p.hint, Intake: p.intake, Read: p.read, Action: p.op.Action, Match: p.op.Term, From: p.op.From, To: p.op.To, Focus: p.focus, Result: a.dictionaryRef(p, IMERef{}, v)}
+	c := dictionaryCheck{
+		After: p.after, Verb: p.op.Change.Action, Kind: p.op.Change.Kind, Hint: p.hint, Original: p.original,
+		Intake: p.intake, Read: p.read, Action: p.op.Action, Match: p.op.Term, From: p.op.From, To: p.op.To,
+		Focus: p.focus, Result: a.dictionaryRef(p, IMERef{}, v),
+	}
 	raw, err := json.Marshal(c)
 	if err != nil || c.Result == "" {
 		return DictionaryView{}, ErrStorage
@@ -79,7 +85,11 @@ func (a *App) recheckDictionary(ctx context.Context, session, check string, proo
 	if err != nil || json.Unmarshal(raw, &c, json.RejectUnknownMembers(true)) != nil {
 		return DictionaryView{}, ErrInvalid
 	}
-	p := dictionaryPlan{after: c.After, redacted: true, session: session, hint: c.Hint, read: c.Read, intake: c.Intake, focus: c.Focus, op: chat.Operation{Change: chat.Change{Action: c.Verb, Kind: c.Kind}, Action: c.Action, Term: c.Match, From: c.From, To: c.To}}
+	p := dictionaryPlan{
+		after: c.After, redacted: true, session: session, hint: c.Hint, original: c.Original,
+		read: c.Read, intake: c.Intake, focus: c.Focus,
+		op: chat.Operation{Change: chat.Change{Action: c.Verb, Kind: c.Kind}, Action: c.Action, Term: c.Match, From: c.From, To: c.To},
+	}
 	if !hmac.Equal([]byte(sig), []byte(a.dictionaryRef(p, IMERef{}, c))) {
 		return DictionaryView{}, ErrDenied
 	}

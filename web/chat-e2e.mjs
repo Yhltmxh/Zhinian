@@ -169,6 +169,28 @@ export async function dictionaryFlow({ page, step, posts }) {
   step("不配置模型也可按刚查到的唯一短语核对新码，未保存待办可直接换问题");
   await ask("查找 知年评估");
   await button(result, "已指向此条").waitFor();
+  step("改码有两个新值时保留本机入口和草稿，重新核对上次查词结果");
+  const unclear = "把它的短码改成 pgdb 或 abcd";
+  await button(page, "改词典").click();
+  await ask(unclear);
+  await result.getByText(/请明确对象或操作/u).waitFor();
+  assert.equal(await box.inputValue(), unclear);
+  assert.equal(await button(result, "保存待办并核对差异").count(), 0);
+  assert.equal(await result.getByRole("article").count(), 0);
+  await box.fill("只换一个");
+  assert.equal(
+    await button(page, "改词典").getAttribute("aria-pressed"),
+    "true",
+  );
+  assert.equal(await button(page, "允许接收并预览").count(), 0);
+  await button(result, "重新核对上次查词结果").click();
+  await button(result, "已指向此条").waitFor();
+  assert.equal(await box.inputValue(), "只换一个");
+  await ask("把刚查到的那条的短码换成 pgdb，加进词典。");
+  await button(result, "保存待办并核对差异").waitFor();
+  assert.match(await result.innerText(), /知年评估.*pgdb/u);
+  assert.ok(!posts.includes("/api/chat/send"));
+  assert.ok(!posts.includes("/api/chat/change"));
   await ask("麻烦把刚查到的那条短码换成 pgdb");
   await button(result, "保存待办并核对差异").waitFor();
   assert.match(await result.innerText(), /知年评估.*pgdb/u);

@@ -5,6 +5,7 @@ import { digest, type Head } from "../permissions.ts";
 import { useVisibleQuery } from "../useVisibleQuery.ts";
 import { conflictName } from "../ime/candidates.ts";
 import { Difference } from "../ime/Comparison.tsx";
+import { sameHead } from "../ime/versions.ts";
 import {
   dictionary,
   uniqueFocus,
@@ -14,11 +15,13 @@ import {
 } from "./dictionary.ts";
 
 type Answer = ReturnType<typeof dictionary>;
+type LookupMode = "" | "query" | "original";
 type Lookup = {
   /** 要求澄清时保留本页输入。 */ status: string;
   /** 仅供当前页在明确恢复待审时按同一要求再次核对。 */ repeat: {
     /** 本人输入。 */ question: string;
-    /** 已由用户明确选中的操作建议。 */ hint: string;
+    /** 本人选择的意图任务，直接输入时为空。 */ hint: string;
+    /** 恢复待审后仍须区分确认建议与本机核对原句。 */ mode: LookupMode;
   } | null;
   /** 只在本机保留本次预填修改，重读时重新核对操作种类。 */ change: Answer["change"];
   /** 此次刚保存的回执供「现在呢」核对。 */ after: string;
@@ -27,7 +30,7 @@ type Lookup = {
   /** 用不含可读原文的临时号查询。 */ check: string;
 };
 
-/** 只向本机提交一条查询。意图建议按原任务核实，不把建议文本再提交为用户输入。 */
+/** 只向本机提交一条查询。确认建议和澄清后核对原句均只引用原任务，正文由后台按权重读。 */
 export async function lookup(
   token: string,
   signal: AbortSignal,
@@ -36,7 +39,7 @@ export async function lookup(
   question: string,
   focus: string,
   hint: string,
-  literal: boolean,
+  mode: LookupMode,
   current: () => boolean,
   after = "",
 ): Promise<Lookup> {
@@ -47,19 +50,19 @@ export async function lookup(
     signal,
   );
   if (!digest(intake) || !current()) return invalid();
-  const follow = follows(question, literal);
   const recall =
     after && /^(?:现在呢|我的词典现在怎么样)[？?。！!]*$/u.test(question.trim())
       ? after
       : "";
-  const q = hint
-    ? { hint, ...(focus ? { focus } : {}) }
-    : {
-        text: question,
-        ...(literal ? { mode: "query" } : {}),
-        ...(recall ? { after: recall } : {}),
-        ...(follow && focus ? { focus } : {}),
-      };
+  // 确认改码建议时后台已核实指代。澄清后仍按直接输入判断，不能把焦点附到点名查找。
+  const withFocus =
+    (!!hint && mode !== "original") || follows(question, mode === "query");
+  const q = {
+    ...(hint ? { hint } : { text: question }),
+    ...(mode ? { mode } : {}),
+    ...(recall ? { after: recall } : {}),
+    ...(withFocus && focus ? { focus } : {}),
+  };
   const value = dictionary(
     await request(
       "/api/chat/dictionary",
@@ -77,7 +80,7 @@ export async function lookup(
     check: value.check,
     status: value.status,
     change: value.change,
-    repeat: value.change ? { question, hint } : null,
+    repeat: value.change ? { question, hint, mode } : null,
     after: recall,
   };
 }
@@ -91,12 +94,17 @@ export function useLookup(
 ) {
   const [query, show] = useState<Lookup | null>(null);
   const [chosen, select] = useState("");
+  // 只保留紧邻澄清前的只读核对号和选择。用户要求返回时重查，不缓存结果正文或拟改项。
+  const [prior, remember] = useState<{ query: Lookup; focus: string } | null>(
+    null,
+  );
   const generation = useRef(0);
   const saved = useRef<IntentFocus | null>(null);
   useEffect(() => {
     function clear() {
       generation.current++;
       saved.current = null;
+      remember(null);
     }
     document.addEventListener("visibilitychange", clear);
     return () => document.removeEventListener("visibilitychange", clear);
@@ -136,11 +144,21 @@ export function useLookup(
   // 查询、恢复审阅和复查新版会交错返回。只让最后一次主动请求改变焦点。
   function begin() {
     saved.current = null;
+    remember(null);
     const revision = ++generation.current;
     select("");
     show(null);
     return (next: Lookup) => {
       if (revision !== generation.current || document.hidden) return false;
+      if (
+        next.status === "clarify" &&
+        query &&
+        focus &&
+        !query.change &&
+        query.session === next.session &&
+        sameHead(query.head, next.head)
+      )
+        remember({ query, focus });
       show(next);
       return true;
     };
@@ -148,6 +166,7 @@ export function useLookup(
   function choose(value: string) {
     generation.current++;
     saved.current = null;
+    remember(null);
     select(value);
   }
   // 预览会推进许可修订，先收起查询正文。返回编辑时只有尚未签收的指向能接续，
@@ -165,6 +184,7 @@ export function useLookup(
     return (expires: number) => {
       if (match.generation !== generation.current || document.hidden)
         return null;
+      remember(null);
       show(null);
       select("");
       if (!ref) {
@@ -182,6 +202,14 @@ export function useLookup(
   return {
     begin,
     capture,
+    // 切换核对号后先隐藏旧结果，只有后台确认原版本、许可和目标仍一致才能再次选中。
+    returnToLookup:
+      prior && data?.status === "clarify"
+        ? () => {
+            choose(prior.focus);
+            show(prior.query);
+          }
+        : null,
     forHint: (job: string, read: string) =>
       focus ||
       hintFocus(saved.current, {

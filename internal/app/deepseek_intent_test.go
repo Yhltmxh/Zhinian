@@ -5,8 +5,87 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Yhltmxh/Zhinian/internal/chat"
 	"github.com/Yhltmxh/Zhinian/internal/policy"
 )
+
+// 用户可另选本机核对，不能将澄清当作建议，也不能用当前草稿替换原句。
+func TestIsolatedClarificationUsesOriginalTurn(t *testing.T) {
+	for _, tc := range []struct{ kind, text string }{
+		{"code", explicitCode},
+		{"ambiguous", "把它的短码改成 pgdb 或 abcd"},
+		{"negative", "不要把它的短码改成 pgdb"},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			ctx := t.Context()
+			s := &trialReplies{answers: []string{`{"action":"clarify"}`}}
+			a, wire := testIsolated(t, t.TempDir(), s, true)
+			defer closeApp(t, a)
+			defer a.Stop()
+			id := startSession(t, a, "isolated")
+			other := startSession(t, a, "isolated")
+			saveRows(t, a, IMERef{}, syntheticRows())
+			base := allowVersion(t, a, 1)
+			ref := askDictionary(t, a, id, "查短码 zncs").Entries[0].Ref
+			send, _ := isolatedChatPreview(t, a, id, policy.Understand, tc.text)
+			job := submitIsolatedChat(t, a, send)
+			if err := a.runChats(ctx); err != nil {
+				t.Fatal(err)
+			}
+			query := func(session, mode, text, focus string) (DictionaryView, error) {
+				return a.QueryDictionary(ctx, DictionaryQuestion{Session: session, Intake: dictionaryIntake(t, a, session), Hint: job.ID, Mode: mode, Text: text, Focus: focus})
+			}
+			if got, err := query(id, "", "", ""); err != nil || got.Status != "clarify" || got.Change != (chat.Change{}) {
+				t.Fatal("单纯核对澄清就执行了原句", err)
+			}
+			if _, err := query(id, "original", "把它的短码改成 abcd", ref); err == nil {
+				t.Fatal("用本机草稿替换了已签收的原句")
+			}
+			if _, err := query(other, "original", "", ref); err == nil {
+				t.Fatal("借用了其他会话中的澄清")
+			}
+			if got, err := query(id, "original", "", ""); err != nil || got.Status != "clarify" || got.Change != (chat.Change{}) {
+				t.Fatal("原句无对象时应请用户选定", err)
+			}
+			got, err := query(id, "original", "", ref)
+			if err != nil || a.ConfirmDelivery(ctx, got) != nil {
+				t.Fatal("不能在本机复核原句", err)
+			}
+			if tc.kind == "code" {
+				if got.Status != "ok" || len(got.Entries) != 1 || got.Entries[0].Ref != ref || got.Change.Code != "pgdb" {
+					t.Fatal("未按原句与原对象生成拟改项")
+				}
+			} else if got.Status != "clarify" || got.Change != (chat.Change{}) || len(got.Entries) != 0 || got.plan.focus != "" {
+				t.Fatal("本机仍有歧义却预填了对象或改值")
+			}
+			if v, err := a.ReadDictionary(ctx, id, got.Check); err != nil || v.Change.Code != "" || v.Status != got.Status {
+				t.Fatal("重查应复核原任务且不带出改值", err)
+			}
+			if edits, err := a.ListDictionaryEdits(ctx, id); err != nil || len(edits.Items) != 0 {
+				t.Fatal("核对原句创建了待办", err)
+			}
+			revokeIME(t, a, base.Read)
+			allowVersion(t, a, 1)
+			if a.ConfirmDelivery(ctx, got) == nil {
+				t.Fatal("撤权重授后交付了旧结果")
+			}
+			if tc.kind == "code" {
+				if _, err := query(id, "original", "", ref); err == nil {
+					t.Fatal("撤权后仍接受旧对象")
+				}
+				fresh := askDictionary(t, a, id, "查短码 zncs").Entries[0].Ref
+				if v, err := query(id, "original", "", fresh); err != nil || v.Change.Code != "pgdb" {
+					t.Fatal("重选后未能继续核对原句", err)
+				}
+			}
+			view := trialTurns(t, a, id, 1)
+			if h := view.Turns[0].Hint; h == nil || *h != (chat.Intent{Action: "clarify"}) || view.Usage.All.Count != 1 || view.Usage.All.Total.Known != "150" {
+				t.Fatal("核对原句改写了建议或用量")
+			}
+			s.check(t, wire, 1)
+		})
+	}
+}
 
 func TestIsolatedIntentRechecksExactTarget(t *testing.T) {
 	for _, tc := range []struct{ kind, text string }{
@@ -55,6 +134,9 @@ func TestIsolatedIntentRechecksExactTarget(t *testing.T) {
 			view := trialTurns(t, a, id, 1)
 			if view.Turns[0].Hint == nil || view.Turns[0].Hint.Action != "code" {
 				t.Fatal("未核实本句操作")
+			}
+			if _, err := a.QueryDictionary(ctx, DictionaryQuestion{Session: id, Intake: dictionaryIntake(t, a, id), Hint: job.ID, Mode: "original", Focus: ref}); err == nil {
+				t.Fatal("已有改码建议时不能借澄清入口跳过确认")
 			}
 			query := func(session, focus string) (DictionaryView, error) {
 				return a.QueryDictionary(ctx, DictionaryQuestion{Session: session, Intake: dictionaryIntake(t, a, session), Hint: job.ID, Focus: focus})

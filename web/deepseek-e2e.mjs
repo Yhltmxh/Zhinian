@@ -800,7 +800,14 @@ async function intentFlow(c, sample = "intent") {
   assert.equal(posts.filter((p) => p === "/api/chat/dictionary").length, 1);
   assert.ok(!posts.includes("/api/chat/change"));
   step("不重选或补查，按原引用重新核对");
+  // 只核对本机命令的形状。草稿和原句均不能代替后台保存的原轮次。
+  const request = page.waitForRequest(
+    (r) => new URL(r.url()).pathname === "/api/chat/dictionary",
+  );
   await (clarify ? local : confirm).click();
+  const command = (await request).postDataJSON();
+  assert.ok(command.hint && command.focus && !("text" in command));
+  assert.equal(command.mode, clarify ? "original" : undefined);
   await button(result, "保存待办并核对差异").waitFor();
   if (clarify) {
     assert.equal(await ask(page).inputValue(), "保留这份草稿");
@@ -855,6 +862,11 @@ async function intentFlow(c, sample = "intent") {
   assert.equal(await label(next, "第 1 行短语").inputValue(), "知年评估");
   assert.equal(posts.filter((p) => p === "/api/chat/send").length, 1);
   assert.equal(posts.filter((p) => p === "/api/ime/save").length, 2);
+  if (clarify) {
+    await local.waitFor();
+    assert.equal(await confirm.count(), 0);
+    await count(1);
+  }
   assert.ok(!posts.includes("/api/ime/exports"));
   assert.equal((await readdir(target)).length, 0);
 }

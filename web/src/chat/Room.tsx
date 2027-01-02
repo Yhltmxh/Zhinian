@@ -292,10 +292,10 @@ export function Room({
         ? h
         : v.head;
     const current = () => original === version.current && !document.hidden;
-    // 澄清没有可确认的建议。只有本人点击后才将原句交给本机，不能用输入框草稿或补发模型请求。
+    // 澄清只引用原任务，请后台取回原句。不能提交输入框草稿、确认不存在的建议或补发模型请求。
     const localOnly = turn?.hint?.action === "clarify";
     const text = turn?.question ?? question;
-    const hint = localOnly ? "" : (turn?.job ?? "");
+    const hint = turn?.job ?? "";
     const literal = !turn && route === "local";
     const focus = !turn
       ? local.focus
@@ -319,16 +319,16 @@ export function Room({
           text,
           focus,
           hint,
-          literal,
+          localOnly ? "original" : literal ? "query" : "",
           current,
           after,
         ),
       (result) => {
         if (!current() || !receive(result)) return;
         if (turn) return;
-        if (result.status !== "clarify") reset();
-        mode("chat.ask");
-        routeTo("auto");
+        if (result.status !== "clarify") return reset();
+        // 补充说明可能只有几个字。即使不再命中本机关键词，也不能把更正带回问答预览。
+        routeTo(literal ? "local" : "edit");
         choose(clearHistorySelection);
       },
       reject,

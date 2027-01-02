@@ -72,7 +72,7 @@ function Conversation({
           text,
           ref,
           "",
-          false,
+          "",
           () => !signal.aborted && !document.hidden,
         ),
       (result) => {

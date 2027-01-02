@@ -73,6 +73,8 @@ node web/deepseek-e2e.mjs
 
 `TestIsolatedIntentAtChatCommit` 直接验证会话保存入口。原句要求 `pgdb` 时，改报 `pgda` 或多给对象编号都不能写入。正确建议和澄清可保存，普通问答仍按文本处理。`TestIsolatedInvalidIntentAsPublished` 在异常副本中把错误原答放入第二代，核对待核提示、独立会话继续和暂存清理。恢复首代后不交付错误建议，原用量仍可查。
 
+`TestIsolatedClarificationUsesOriginalTurn` 验证主动改用本机时按原会话重取原句。换草稿、串会话或沿用撤权前的对象都失败。否定和多个新码仍要求澄清，复核不新增尝试或待办。[浏览器](../../web/chat-e2e.mjs)另测直接改码有歧义时保留本机入口、主动重查原结果和纠正后再核对。
+
 `TestIsolatedTurnPublicationEvidence` 在问答与理解本句收到完整回答后，换入双槽完整、内容不符的消息。分别核对无关对象、任务、会话、问题、上文、回答、首代输入和缺失字段。原件待核时保留有权暂存并暂停重叠请求。撤权后清除两代，另批须提示风险。放回原件只按原许可结算，异物保持不变。
 
 `TestIsolatedRetryBeforeCleanup` 在清理循环运行前重提原请求。停止、撤销会话读写或撤销暂存的 9 个场景均须先暂停签收。清理后按实际保存情况提示风险。仅撤派发的 3 个对照仍能续验。
