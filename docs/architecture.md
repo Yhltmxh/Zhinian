@@ -116,6 +116,8 @@ D 和后续客户端沿用任务协议。任务意图、计划草稿与产物版
 
 **第三阶段的普通实例。** 无需 `-ime-demo`、主库和导出目录。普通 Windows 后台配对成功时返回 `home: "chat"`，默认进入[单页对话](chat-design.md)。有权读历史和在本机查改词典无需配置模型。`-preview-only` 或非 Windows 普通构建只预览。`-ime-demo` 只用固定回答，不能与 `-preview-only` 并用。两种显式离线启动遇同目录已有实例都拒绝转交。隔离接收端限测试装配。页面不能更换传输。Go 调用者和工作台共用预览、签收、取消和查回入口。
 
+**对话往返设置。** 在同一配对内，工作台临时保留会话号、各会话的输入、上文轮数与待查回编号。设置页只收到保存后是否返回的标记，草稿不进入导航记录、广播或浏览器存储。返回时重新查询权限、上文及模型状态。不得恢复旧预览或用新凭据自动发送。刷新、配对失效或停服后丢弃草稿。
+
 | 交接点 | 责任与恢复依据 |
 |---|---|
 | 新建与预览 | 正式首问才为新会话分别签发保存和阅读许可。`app` 核对本机接收、保存和阅读。单页入口默认取最近 32 轮完整问答，提交有序轮次号。`chat` 在本会话内重读原文并确定角色。意图理解仅取明确选定的原句。页面不能指定系统指令或拼装历史 |
@@ -309,7 +311,7 @@ HTTP 路径统一以 `/api` 开头，下表省略此前缀和会话认证信息�
 | `GET /settings/reminders`、`POST /settings/reminders` | 只返回显示开关 `enabled` 和修订 `revision`。未设置时默认关闭，修订为 0。切换时明确提交 `requestKey, expectedRevision, enabled`，只接受原修订上的改变。最近一次同键同参可查回，冲突后须重查，未知版本或损坏时保留原件并暂停提醒 |
 | `GET /settings/models`、`POST /settings/models` | 返回 `revision, profiles`，未设置时为 0 和 `null`。保存交 `requestKey, expectedRevision, profiles`。必须给完整 `global` 和显式 `dictionary`，后者为 `null` 时沿用全局，否则整组替换。只接受[指定的七个非敏感字段](../internal/model/settings.go)。同键同参可查回最近一次保存，旧修订不得覆盖 |
 | `GET /settings/credentials`、`POST /settings/credentials` | [状态与移除](../internal/app/credentials.go)只交付模式、设置修订及分槽状态和随机版本。操作交 `revision, slot, expected, action`，正式模式另交 `live: true`。不接收密钥。隔离试用可生成临时合成值 |
-| `POST /settings/model-key` | [专用密码框](../web/src/models/KeyPanel.tsx)提交槽、修订、版本、动作、模式标记和 `key`。限配对、同源、严格 JSON。正式模式只接受 `protect`。仅预览模式只收合成格式，允许仅内存。响应与凭据状态查询相同，不回传输入或片段 |
+| `POST /settings/model-key` | [设置页专用密码框](../web/src/models/KeyPanel.tsx)提交槽、修订、版本、动作、模式标记和 `key`。限配对、同源、严格 JSON。正式模式只接受 `protect`。仅预览模式只收合成格式，允许仅内存。响应与凭据状态查询相同，不回传输入或片段 |
 | `GET /messages` | `app.Messages` 按签收号汇总当前任务、备份和词表回执。待办 `todos` 包括已暂停归档、需核对现场的备份和词表导出，其余已结束记录进入普通消息 `updates`。每项只给 `id, kind, event, updated`。分来源标记隔离数和清单不可用，避免把暂时无法核实误报为空 |
 | `GET /permissions` | 设置与归档共用当前策略身份、修订和仍可撤销的接收、保存、阅读、导出许可、本机模拟批准、单次离线派发、正式外发 `outbound` 和独立的 `model-response` 暂存许可。模拟记录只给编号、动作、来源、集合、项数、决定时间和截止秒。单次备份在原任务核对。可选的 `previews` 只列可查回的导出编号，最多两份。作决定须明确提交 `requestKey, expectedIdentity, expectedRevision`，首次修订为 0 |
 | `GET /chat/sessions`、`POST /chat/new`、`/chat/read`、`/chat/turns` | [对话接口](../internal/httpui/chat.go)按模式和许可列会话。新建交 `mode`（正式 `live`、仅预览 `local`、隔离 `isolated`、旧演示省略）。默认仅授予保存。正式首问可加 `open: true`，只对刚创建的会话另授读权。重交、撤权或部分完成不能补授。通用列表不读取首问 |
@@ -509,7 +511,7 @@ P1-01 至 P1-03 在 Windows 本地 NTFS 上用只共享读取的文件句柄和�
 - 外部模型只连用户明确核对的 HTTPS 服务身份，禁自动重定向、隐式代理和未声明的转发。切换地址、账号或提供商须重验。密钥录入后不回显，配置只存引用。Windows 用当前用户范围的 [DPAPI](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata) 和私有目录访问控制。正式凭据保护不可用即暂停。
 - [诊断日志](https://cheatsheetseries.owasp.org/cheatsheets/Logging_Cheat_Sheet.html)仅保留本地随机 ID、步骤、计数、耗时与脱敏错误码。排除密钥、授权头、提示词、正文、完整路径、服务商原始错误及可识别标题。用量和审阅依据写专属私有记录。普通 Markdown、私有业务文件及本地备份默认可读，依赖账户隔离和用户选择的磁盘保护。无法防御同账户恶意程序或用户主动共享文件。
 
-**模型密钥边界。** [对话与设置](ai-agent-design.md#首次配置-deepseek)共用 React 非受控密码框。代价是浏览器录入时短暂接触明文。页面只在用户提交时读取一次，切出、取消、提交或卸载清空输入。禁止回填、广播、浏览器持久化、日志或错误回显。配对后的本机专用入口只收同源请求。`app` 核对设置修订和凭据版本，`local` 负责当前用户保护，正式模式禁止降级到临时凭据。`model` 按不含密钥的引用绑定服务、账号与版本，只有已核准的单次传输可以使用。账号别名只用于辨认。
+**模型密钥边界。** 只有[设置页](ai-agent-design.md#首次配置-deepseek)提供 React 非受控密码框。对话按状态和版本决定能否发送，缺配置时引导前往设置。代价是浏览器录入时短暂接触明文。页面只在用户提交时读取一次，切出、取消、提交或卸载清空输入。禁止回填、广播、浏览器持久化、日志或错误回显。配对后的本机专用入口只收同源请求。`app` 核对设置修订和凭据版本，`local` 负责当前用户保护，正式模式禁止降级到临时凭据。`model` 按不含密钥的引用绑定服务、账号与版本，只有已核准的单次传输可以使用。账号别名只用于辨认。
 
 **更换与停止。** 凭据版本独立于别名，即使换回同名账号也不能复活旧预览。设置、凭据的变更与接管共用提交锁。派发前须能核实当前引用和批准时一致，缺失、过期、已移除或替换中断时停止。旧记录只供按权查回，不恢复发送许可。离线合成值选仅内存时重启即失效。移除本机凭据不代表平台已撤销密钥。
 
