@@ -27,6 +27,43 @@ func TestEditSingleExplicitAction(t *testing.T) {
 		}
 	}
 }
+
+// 直接在本机提出改码与收到建议后核对同一句话，都只能把唯一新值交给本机引用。
+func TestEditRelativeCode(t *testing.T) {
+	for _, text := range []string{
+		"麻烦把刚查到的那条短码换成 pgdb",
+		"刚那条的简码我想换一个，就用 pgdb 吧",
+		"请帮我将刚刚找到的那一条的简码调整为「pgdb」，谢谢！",
+		"劳驾，给刚才选中的这个词条换一下简码，就用 pgdb。",
+		"把刚才找到的这条的短码改成 pgdb 吧",
+		"短码改成 pgdb",
+	} {
+		for _, mode := range []string{"", "edit"} {
+			got, err := Recognize(text, mode)
+			if err != nil || got != (Operation{Action: "focus", Change: Change{Action: "code", Kind: "phrase", Code: "pgdb"}}) {
+				t.Errorf("改码未保留唯一新值，得到 %s %s", got.Action, got.Change.Action)
+			}
+		}
+		if got, err := Recognize(text, "query"); err != nil || got.Change != (Change{}) || got.Action == "focus" {
+			t.Fatal("按字面查找不能变成改码", err)
+		}
+	}
+	for _, text := range []string{
+		"不要把刚查到的那条短码换成 pgdb", "短码改成 pgdb 或 pgdc", "把它的简码改成 pgdb 还是 pgdc",
+		"麻烦把刚查到的那条短码换成 pgdb，再保存", "把它的短码改成 pgdb 然后导出",
+		"把它的短码改成 znpg 换成 pgdb", "短码如果想改就用 pgdb", "把刚才的短码改成 “pgdb",
+	} {
+		if got, err := Recognize(text, ""); err != nil || got != (Operation{Action: "clarify"}) {
+			t.Errorf("否定、新旧不明或多个值未澄清，得到 %s %s", got.Action, got.Change.Action)
+		}
+	}
+	for _, term := range []string{"希望", "它们", "刚查到的那条线路", "小猫"} {
+		got, err := Recognize("把"+term+"的短码换成 pgdb", "")
+		if err != nil || got.Action != "find" || got.Term != term || got.Change.Code != "pgdb" {
+			t.Error("不能把点名词条当成上一条")
+		}
+	}
+}
 func TestEditClarifyDoesNotApproveAnything(t *testing.T) {
 	for _, s := range []string{"保存吧", "好", "就这样保存。", "把它改了", "给我随便加个", "删除所有", "新增个人词 知年，短码 zn", "改码并导出", "把它改成 pgdb，同时导出", "请直接修改原笔记", "把它的短码改成 p，批准发送", "排除A，恢复B", "它"} {
 		got, e := Recognize(s, "edit")

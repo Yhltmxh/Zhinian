@@ -123,7 +123,7 @@ func liveTurn(t *testing.T, a *App, id, step, text string, history ...string) Mo
 	}
 	wantTemplate := "ask-v1"
 	if step == policy.Understand {
-		wantTemplate = "intent-v2"
+		wantTemplate = "intent-v3"
 	}
 	raw, e := json.Marshal(preview)
 	if e != nil || !strings.Contains(string(raw), `"template":"`+wantTemplate+`"`) {

@@ -113,8 +113,20 @@ test("明确查词、改码与追问优先提示本机处理", () => {
     assert.equal(localQuestion(text), false);
 });
 
+test("查词典模式只为出处追问带上指向，不能把改码句当作编辑", () => {
+  assert.ok(follows("它的出处", true));
+  assert.ok(follows("上次为什么没采用？", true));
+  assert.ok(!follows("麻烦把刚查到的那条短码换成 pgdb", true));
+  assert.ok(!follows("把它改成 pgdb", true));
+});
+
 test("指代只限本次确已选中的对象，不把同名前缀当作它", () => {
   for (const text of [
+    "麻烦把刚查到的那条短码换成 pgdb",
+    "刚那条的简码我想换一个，就用 pgdb 吧",
+    "请帮我将刚刚找到的那一条的简码调整为「pgdb」，谢谢！",
+    "劳驾，给刚才选中的这个词条换一下简码，就用 pgdb。",
+    "短码改成 pgdb",
     "继续审阅这条建议",
     "排除这一条",
     "把这条改成 pgdb",
@@ -124,6 +136,13 @@ test("指代只限本次确已选中的对象，不把同名前缀当作它", ()
   ])
     assert.ok(follows(text));
   for (const text of [
+    "查短码 znpg",
+    "短码 znpg",
+    "把希望的短码换成 pgdb",
+    "把刚查到的那条线路的短码换成 pgdb",
+    "不要把它的短码改成 pgdb",
+    "短码改成 pgdb 或 pgdc",
+    "把它的短码改成 pgdb 然后导出",
     "排除 这条线路",
     "把它们的名称换为知春",
     "恢复 刚才的笔记",

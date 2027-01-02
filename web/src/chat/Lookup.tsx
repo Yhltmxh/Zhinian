@@ -47,7 +47,7 @@ export async function lookup(
     signal,
   );
   if (!digest(intake) || !current()) return invalid();
-  const follow = follows(question);
+  const follow = follows(question, literal);
   const recall =
     after && /^(?:现在呢|我的词典现在怎么样)[？?。！!]*$/u.test(question.trim())
       ? after
@@ -190,11 +190,11 @@ export function useLookup(
         read,
         generation: generation.current,
       }),
-    needsFocus: (text: string) =>
+    needsFocus: (text: string, literal = false) =>
       !!data &&
       !focus &&
       data.entries.length + data.candidates.length > 1 &&
-      follows(text),
+      follows(text, literal),
     query: data ? query : null,
     focus,
     choose,
@@ -228,6 +228,8 @@ function status(v: Answer) {
     case "partial":
       return "在可读范围内没有找到，其他来源暂时无法核实。";
     case "clarify":
+      if (v.action === "focus")
+        return "请明确对象。先在本机查词，选定词条或建议后再核对原句。";
       return "请明确对象或操作。例如「查找 知年评估」「查看暂缓」「比较第 1 版和第 2 版」。";
   }
   if (v.action === "find" && !v.entries.length) return "当前版本未收录。";

@@ -224,6 +224,41 @@ func TestDeepSeekTrialExactBytes(t *testing.T) {
 	checkPrivateTrial(t, root, "NEVER_KEEP_THOUGHTS", "DO_NOT_KEEP", "只交付此答", "Bearer ", "ZHINIAN-OFFLINE-")
 }
 
+// 换模板使批准失效，但相同原句必须仍能命中未决检查。刻意停在接管后、实收前。
+func TestDeepSeekIntentVersionKeepsPendingQuestion(t *testing.T) {
+	d := open(t, t.TempDir())
+	tr := testTrial(t, nil)
+	p, all := deepRequests(t, d, tr.Trial)
+	next := all[1]
+	base := *next.Dialogue
+	base.Template, base.Messages = "intent-v2", nil
+	legacy, err := chat.UnderstandObject(base, chat.Input{Question: next.Dialogue.Messages[1].Content}, 8192)
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous := next
+	previous.Dialogue = &legacy
+	approved, _ := approveDeep(t, p, previous, "8")
+	swapped := approved
+	swapped.Dialogue = next.Dialogue
+	if _, err = Call(t.Context(), d, p, swapped, tr.Trial); err == nil {
+		t.Fatal("新模板借用了原发送批准")
+	}
+	tr.counts(t, 0)
+	wait, err := Call(t.Context(), d, p, approved, tr.Trial)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prior, err := next.Previous(t.Context(), d)
+	if err != nil || !prior.Pending || prior.Job != "" || prior.Retry != "" {
+		t.Error("换模板后丢失同一句的未决记录", err)
+	}
+	if _, err = wait(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	tr.counts(t, 1)
+}
+
 func TestDeepSeekNoHandoffAfterChange(t *testing.T) {
 	for _, mutation := range []string{"address", "rotate", "remove", "settings", "revoke", "stage", "step", "history", "body", "target", "mode", "model", "options", "template"} {
 		t.Run(mutation, func(t *testing.T) {

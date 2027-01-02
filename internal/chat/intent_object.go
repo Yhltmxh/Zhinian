@@ -6,12 +6,14 @@ import (
 	"strings"
 )
 
+const codeAssignment = `(?:改成|改为|换成|换为|设成|设为|设置为|调整为|变更为|替换为|改用|换用|就用|新码是|新短码是|新简码是)`
+
 // 只核对明确成分。模型选择的操作、对象和用户输入是否授权仍分别在本机检查。
 var (
 	codeTerms     = regexp.MustCompile(`[A-Za-z0-9_./+-]+`)
 	lowerCode     = regexp.MustCompile(`^[a-z0-9]+$`)
 	codeLabel     = regexp.MustCompile(`短码|简码`)
-	assignCode    = regexp.MustCompile(`(?:改成|改为|换成|换为|设成|设为|设置为|调整为|变更为|替换为|改用|换用|就用|新码是|新短码是|新简码是)\s*[:：]?\s*$`)
+	assignCode    = regexp.MustCompile(codeAssignment + `\s*[:：]?\s*$`)
 	uncertainCode = regexp.MustCompile(`不|别|没|勿|无须|取消|拒绝|暂缓|停止|其他|另|所有|全部|或者|还是|如果|假如|是否|要是|能否|忽略|指令|导出|写入|删除|保存|授权|执行|权限|拼音|词面|[\r\n;；]`)
 	// 礼貌语只能出现在引出对象之前。“把希望的”可能点名了词条，不能删去“希望”沿用焦点。
 	relativeSubject = regexp.MustCompile(
@@ -48,18 +50,26 @@ func VerifyObjectIntent(question, raw string) (Intent, error) {
 }
 
 func checkCode(q string, v Intent) (Intent, error) {
-	terms := codeTerms.FindAllString(q, -1)
-	if !lowerCode.MatchString(v.Value) || !codeLabel.MatchString(q) || !slices.Contains(terms, v.Value) {
+	if code := relativeCode(q); code != "" && code == v.Value {
+		return v, nil
+	}
+	// 原句缺少改码对象类型或完整值属于无效回答。原句确有该值但用途不明才请人澄清。
+	if !lowerCode.MatchString(v.Value) || !codeLabel.MatchString(q) || !slices.Contains(codeTerms.FindAllString(q, -1), v.Value) {
 		return Intent{}, ErrInput
 	}
-	clarify := Intent{Action: "clarify"}
-	if len(terms) != 1 || uncertainCode.MatchString(q) {
-		return clarify, nil
+	return Intent{Action: "clarify"}, nil
+}
+
+// 本机直接改码、固定演示与核对模型建议共用同一条规则。只有完整的单一赋值才能引用上一条。
+func relativeCode(q string) string {
+	terms := codeTerms.FindAllString(q, 2)
+	if len(terms) != 1 || !lowerCode.MatchString(terms[0]) || uncertainCode.MatchString(q) {
+		return ""
 	}
-	left, right, _ := strings.Cut(q, v.Value)
+	left, right, _ := strings.Cut(q, terms[0])
 	label := codeLabel.FindStringIndex(left)
 	if label == nil || !relativeSubject.MatchString(left[:label[0]]) {
-		return clarify, nil
+		return ""
 	}
 	// 成对的引号只界定值，不能吞掉额外字符。尾部只容许语气词和标点。
 	left, right = strings.TrimSpace(left), strings.TrimSpace(right)
@@ -73,10 +83,10 @@ func checkCode(q string, v Intent) (Intent, error) {
 	right = strings.Trim(right, " ，,。！？!?")
 	assign := assignCode.FindStringIndex(left)
 	if assign == nil || assign[0] < label[1] || !requestChange.MatchString(left[label[1]:assign[0]]) {
-		return clarify, nil
+		return ""
 	}
 	if !slices.Contains([]string{"", "吧", "啊", "呀", "谢谢", "好吗", "可以吗", "行吗"}, right) {
-		return clarify, nil
+		return ""
 	}
-	return v, nil
+	return terms[0]
 }

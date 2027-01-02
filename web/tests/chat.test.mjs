@@ -99,9 +99,37 @@ test("理解本句不能追加上文、冒用问答或隐含执行", () => {
     verifyPreview(raw, head, "追问", history, "dictionary.intent");
   assert.equal(read(v).step, "dictionary.intent");
   assert.throws(() => read({ ...v, template: "intent-v2" }));
+  assert.throws(() => read({ ...v, template: "intent-v3" }));
   assert.throws(() => read({ ...v, messages }, selected));
   assert.throws(() => read({ ...v, step: "chat.ask" }));
   assert.throws(() => read({ ...v, done: true }));
+});
+test("协议意图预览只接受新版指令和本句，不得沿用旧任务模板", async () => {
+  const { deepSeek } = await import("../src/models/options.ts");
+  for (const mode of ["live", "isolated", "local"]) {
+    const v = {
+      step: "dictionary.intent",
+      template: "intent-v3",
+      head,
+      scope: id,
+      pending: false,
+      ticket: { seal: id, expires: Math.floor(Date.now() / 1000) + 150 },
+      messages: [messages[0], messages[3]],
+      recipient: {
+        profile: { ...deepSeek, account: "测试" },
+        revision: 1,
+        override: true,
+        mode,
+        keyVersion: id,
+        ...(mode === "isolated" ? { target: id } : {}),
+      },
+    };
+    const read = (raw, history = []) =>
+      verifyPreview(raw, head, "追问", history, "dictionary.intent", mode);
+    assert.equal(read(v).template, "intent-v3");
+    assert.throws(() => read({ ...v, template: "intent-v2" }));
+    assert.throws(() => read({ ...v, messages }, selected));
+  }
 });
 test("三种用途按同一时点核账，不能漏项、重复或混入任务正文", async () => {
   const { chatJobs } = await import("../src/chat/records.ts");

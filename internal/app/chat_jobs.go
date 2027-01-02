@@ -86,6 +86,8 @@ type chatRecord struct {
 	Seq uint64 `json:"seq"`
 	// Step 标识此次用途，不能更换。
 	Step string `json:"step"`
+	// IntentTemplate 只记录协议意图的签收版本。旧记录缺省表示 v2，原字节仍须能逐字核对。
+	IntentTemplate string `json:"intentTemplate,omitzero"`
 	// Read 是签收时的会话读取许可。
 	Read string `json:"read"`
 	// Store 是签收时的会话保存许可，恢复时不能借用新授权。
@@ -109,6 +111,9 @@ type chatRecord struct {
 func (r chatRecord) valid() bool {
 	j := r.Job
 	if !r.Recipient.Valid() || r.Recipient.Mode == "local" {
+		return false
+	}
+	if r.IntentTemplate != "" && (r.Step != policy.Understand || !r.Recipient.Stages() || r.IntentTemplate != policy.IntentV3) {
 		return false
 	}
 	if r.Schema != 1 || r.Recipient.Revision == 0 || !digestID.MatchString(r.Evidence) || j.Created.IsZero() || j.Revision == 0 || j.Model == "" || j.Model != r.Recipient.Profile.Name || j.Custom != r.Recipient.Profile.Custom || j.Cancelled != (r.Cancel != nil) || r.Seq == 0 || (r.Step != policy.Ask && r.Step != policy.Understand) || r.Step == policy.Ask && r.Recipient.Override {
@@ -197,7 +202,7 @@ func (a *App) chatRecords(ctx context.Context, session string) ([]chatRecord, er
 }
 
 // 预览、批准和出队都用同一入口重读所选上文。调用者已持有任务锁。
-func (a *App) chatRequest(ctx context.Context, q ChatQuery, s ChatSession, prior []chatRecord, r model.Recipient) (model.Request, error) {
+func (a *App) chatRequest(ctx context.Context, q ChatQuery, s ChatSession, prior []chatRecord, r model.Recipient, intentTemplate string) (model.Request, error) {
 	if s.ID != q.Session || s.Read == "" || s.Store == "" {
 		return model.Request{}, ErrDenied
 	}
@@ -232,6 +237,7 @@ func (a *App) chatRequest(ctx context.Context, q ChatQuery, s ChatSession, prior
 	available := r.Profile.ContextTokens - r.Profile.OutputTokens
 	if q.Step == policy.Understand {
 		if r.Mode != "" {
+			base.Template = intentTemplate
 			x, err = chat.UnderstandObject(base, q.Input, available)
 		} else {
 			x, err = chat.Understand(base, q.Input, available)
@@ -328,7 +334,7 @@ func (a *App) previewChat(ctx context.Context, q ChatQuery, ticket *policy.Previ
 		return
 	}
 	q.History = slices.Clone(q.History)
-	req, err = a.chatRequest(ctx, q, a.chatSession(s, q.Session), jobs, r)
+	req, err = a.chatRequest(ctx, q, a.chatSession(s, q.Session), jobs, r, "")
 	if err != nil {
 		return
 	}
@@ -426,6 +432,9 @@ func (a *App) SubmitChat(ctx context.Context, c ChatSubmission) (ModelJob, error
 		Job:     ModelJob{ID: id, Approval: grant.ID, Model: v.Recipient.Profile.Name, Custom: v.Recipient.Profile.Custom, Created: time.Now().UTC()},
 		Session: c.Session, Read: req.Dialogue.Read, Store: req.Dialogue.Store, Recipient: v.Recipient, Step: plan.Step(), Seq: c.Revision + 1,
 		Schema: 1, Intake: c.Intake, Evidence: plan.Evidence()[0], Command: cmd, Input: c.Input.Digest(), Scope: v.Scope, Result: result}
+	if rec.Step == policy.Understand && rec.Recipient.Stages() {
+		rec.IntentTemplate = v.Template
+	}
 	saved, err := a.saveChatJob(rec, "queued")
 	if err != nil {
 		return ModelJob{}, err

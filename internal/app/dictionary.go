@@ -207,6 +207,10 @@ func (a *App) ReceiveDictionary(ctx context.Context, id, intake string, read fun
 	if p.after != "" && (!digestID.MatchString(p.after) || p.op.Action != "summary" || p.hint != "") {
 		return DictionaryView{}, ErrInvalid
 	}
+	// 页面只能预判原句可能有指代。本机判定还需澄清时丢弃引用，不据此查询或预填。
+	if p.op.Action == "clarify" && p.hint == "" {
+		p.focus = ""
+	}
 	if p.op.Action != "focus" && p.focus != "" {
 		return DictionaryView{}, ErrInvalid
 	}

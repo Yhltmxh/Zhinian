@@ -509,7 +509,7 @@ async function chatSubmit(c, text, selected = [], intent = false) {
   await review.waitFor();
   assert.ok(
     (await review.innerText()).includes(
-      intent ? "模板 intent-v2" : "模板 ask-v1",
+      intent ? "模板 intent-v3" : "模板 ask-v1",
     ),
   );
   const items = await review.locator("li p").allTextContents();
@@ -746,7 +746,9 @@ async function talk(c, two = false) {
   assert.equal(c.posts.filter((p) => p === "/api/chat/send").length, 1);
 }
 
-async function intentFlow(c, other = false) {
+async function intentFlow(c, sample = "intent") {
+  const other = sample === "other";
+  const clarify = sample === "clarify";
   const { page, step, count, posts, pair, target } = c;
   await settings(c, true);
   step("先在词表建立第一版");
@@ -782,14 +784,29 @@ async function intentFlow(c, other = false) {
   }
   step("只按本句理解，确认前无本机操作");
   await submit.click();
-  await page.getByText(/理解为把短码改成 pgdb/u).waitFor();
+  const confirm = button(page, "确认理解并在本机核对");
+  const local = button(page, "改用本机核对原句");
+  if (clarify) {
+    await local.waitFor();
+    assert.equal(await confirm.count(), 0);
+    assert.equal(await page.getByText(/理解为把短码改成/u).count(), 0);
+    await ask(page).fill("保留这份草稿");
+  } else {
+    await page.getByText(/理解为把短码改成 pgdb/u).waitFor();
+    assert.equal(await local.count(), 0);
+  }
   assert.equal(await label(page, "选第 1 轮作上文").count(), 0);
   await count(1);
   assert.equal(posts.filter((p) => p === "/api/chat/dictionary").length, 1);
   assert.ok(!posts.includes("/api/chat/change"));
   step("不重选或补查，按原引用重新核对");
-  await button(page, "确认理解并在本机核对").click();
+  await (clarify ? local : confirm).click();
   await button(result, "保存待办并核对差异").waitFor();
+  if (clarify) {
+    assert.equal(await ask(page).inputValue(), "保留这份草稿");
+    assert.ok(!posts.includes("/api/chat/change"));
+    await ask(page).fill("");
+  }
   assert.ok(/知年评估.*pgdb/u.test(await result.innerText()));
   assert.equal(posts.filter((p) => p === "/api/chat/dictionary").length, 2);
   await button(result, "保存待办并核对差异").click();
@@ -1318,6 +1335,7 @@ export async function checkDeepSeek(browser, part = "all") {
       "visibility",
       "unversioned",
       "other",
+      "clarify",
       "cross",
       "stop",
       "race",
@@ -1446,10 +1464,11 @@ export async function checkDeepSeek(browser, part = "all") {
           workbench(browser, launch, name, (c) => wordsFlow(c, name)),
         );
     }
-    if (part === "all" || part === "other")
-      await withSample(exe, (launch) =>
-        workbench(browser, launch, "other", (c) => intentFlow(c, true)),
-      );
+    for (const sample of ["other", "clarify"])
+      if (part === "all" || part === sample)
+        await withSample(exe, (launch) =>
+          workbench(browser, launch, sample, (c) => intentFlow(c, sample)),
+        );
     if (part === "all" || part === "cross") await cross(browser, exe);
     if (part === "all" || part === "stop")
       for (const name of ["lost", "cancel"])

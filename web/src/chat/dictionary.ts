@@ -13,8 +13,33 @@ export function localQuestion(text: string) {
   );
 }
 
+// 只判断是否可能指向本页选中的词条。礼貌语须在“把”等介词之前，不能剥去点名的词面。
+function followsCode(q: string) {
+  const label = q.search(/短码|简码/u);
+  if (label < 0) return false;
+  const change = q.slice(label + 2);
+  if (
+    /不|别|没|勿|如果|假如|是否|还是|取消|另/u.test(change) ||
+    !/^[^a-zA-Z0-9]*(?:成|为|用|码是)(?:\s*[:：])?\s*[「“"]?[a-z0-9]+[」”"]?[，,\s]*(?:吧|啊|呀|谢谢|好吗|可以吗|行吗|加进词典|加入词典)?$/u.test(
+      change,
+    )
+  )
+    return false;
+  const subject = q
+    .slice(0, label)
+    .replace(
+      /^(?:请|麻烦|劳驾|先|希望|可否|帮忙|帮我|我想|我需要|我希望|打算|想要|现在|再|一下|[，,\s])+/u,
+      "",
+    )
+    .replace(/^(?:给|将要|将|把|让|对)\s*/u, "");
+  return /^(?:(?:(?:刚刚|刚才|刚)(?:查出来|查到|查出|查找|找到|选中|显示)?(?:的?[那这]一?[条个])?|[那这]一?[条个]|它|上面那条|这条建议)(?:短语|词条)?\s*的?)?[，,\s]*(?:改下|改一下|换一下)?\s*$/u.test(
+    subject,
+  );
+}
+
 /** 仅在原句指向上一条时携带本机引用。后台仍须独立识别语义并核实会话和读权。 */
-export function follows(question: string) {
+export function follows(question: string, literal = false) {
+  if (question.length > 2048) return false;
   const q = question
     .trim()
     .replace(/[。！!？?]+$/u, "")
@@ -23,8 +48,12 @@ export function follows(question: string) {
     ["上次为什么没采用", "它的出处", "看看它的出处", "这条的出处"].includes(q)
   )
     return true;
-  return /^(?:把\s*(?:它|这条|刚才那条)\s*(?:改成|改为|换成)|把\s*(?:它|这条|刚才那条|刚才|刚那条|上面那条|这一条|这条建议)\s*的\s*(?:词面|名称|拼音|短码|简码)|(?:排除|复制|恢复使用|恢复|重新选用|继续审阅|继续处理)\s*(?:它|这条|刚才那条|刚才|刚那条|上面那条|这一条|这条建议)$)/u.test(
-    q,
+  if (literal) return false;
+  return (
+    followsCode(q) ||
+    /^(?:把\s*(?:它|这条|刚才那条)\s*(?:改成|改为|换成)|把\s*(?:它|这条|刚才那条|刚才|刚那条|上面那条|这一条|这条建议)\s*的\s*(?:词面|名称|拼音)|(?:排除|复制|恢复使用|恢复|重新选用|继续审阅|继续处理)\s*(?:它|这条|刚才那条|刚才|刚那条|上面那条|这一条|这条建议)$)/u.test(
+      q,
+    )
   );
 }
 

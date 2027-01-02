@@ -7,6 +7,36 @@ import (
 	"github.com/Yhltmxh/Zhinian/internal/policy"
 )
 
+// 对象只能由本机核实。正反示例不能用验收用词或带出旧短码，容量不足也不能截掉反例。
+func TestIntentObjectTemplateSeparatesLocalTarget(t *testing.T) {
+	in := Input{Question: "麻烦把刚查到的那条短码换成 pgdb"}
+	d, err := UnderstandObject(policy.Dialogue{}, in, 4096)
+	if err != nil || d.Template != "intent-v3" || d.Step != policy.Understand || len(d.History) != 0 || len(d.Messages) != 2 || d.Messages[0].Role != "system" || d.Messages[1] != (policy.Message{Role: "user", Content: in.Question}) {
+		t.Fatal("改码预览必须使用新版指令和完整原句", err)
+	}
+	system := d.Messages[0].Content
+	for _, want := range []string{"本机", "不能仅因指代返回 clarify", "唯一", "逐字", "示例", "请把它的简码设为 hylw", `{"action":"code","value":"hylw"}`, "不要", `{"action":"clarify"}`} {
+		if !strings.Contains(system, want) {
+			t.Error("缺少对象边界、取值规则或正反示例", want)
+		}
+	}
+	for _, forbidden := range []string{"pgdb", "znpg", "知年评估", "麻烦把刚查到的那条"} {
+		if strings.Contains(system, forbidden) {
+			t.Error("模板混入验收样本")
+		}
+	}
+	if _, err := UnderstandObject(policy.Dialogue{}, in, len(system)+len(in.Question)+31); err != ErrLength {
+		t.Error("新版示例未计入容量", err)
+	}
+	if _, err := UnderstandObject(policy.Dialogue{Template: "intent-v4"}, in, 4096); err != ErrInput {
+		t.Error("不能把其他版本默认为当前模板", err)
+	}
+	in.History = []string{strings.Repeat("a", 64)}
+	if _, err := UnderstandObject(policy.Dialogue{}, in, 4096); err != ErrInput {
+		t.Error("意图理解夹带会话历史", err)
+	}
+}
+
 func TestIntentOnlyOneExplicitSentence(t *testing.T) {
 	text := "刚那条的简码我想换一个，就用 pgdb 吧"
 	d, err := Understand(policy.Dialogue{}, Input{Question: text}, 4096)
@@ -45,6 +75,11 @@ func TestIntentOnlyOneExplicitSentence(t *testing.T) {
 		t.Fatal("否定句不能产生修改提议")
 	}
 	for _, test := range []struct{ question, action, value string }{
+		{"麻烦把刚查到的那条短码换成 pgdb", "code", "pgdb"},
+		{"请把它的简码设为 hylw", "code", "hylw"},
+		{"不要把这条的短码换成 abcd", "clarify", ""},
+		{"把它的短码换成 abcd 或 bcde", "clarify", ""},
+		{"把希望的短码换成 pgdb", "clarify", ""},
 		{"查看词典？", "summary", ""}, {"查一下", "clarify", ""}, {"查找", "clarify", ""}, {"查一查？", "clarify", ""}, {"查一下知年", "find", "知年"}, {"我的词典现在怎么样？", "summary", ""}, {"有没有 PostgreSQL？", "find", "PostgreSQL"}, {"这是什么意思？", "clarify", ""},
 	} {
 		d, err := Understand(policy.Dialogue{}, Input{Question: test.question}, 4096)

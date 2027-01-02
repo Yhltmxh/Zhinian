@@ -310,7 +310,7 @@ func TestOldChatCompletedUsageAfterRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req, err := a.chatRequest(ctx, c.ChatQuery, a.chatSession(status, id), nil, source)
+	req, err := a.chatRequest(ctx, c.ChatQuery, a.chatSession(status, id), nil, source, "")
 	if err != nil {
 		t.Fatal(err)
 	}

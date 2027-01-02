@@ -47,7 +47,7 @@ func TestDeepSeekWorkbench(t *testing.T) {
 		case "words", "empty", "decline", "visibility", "candidate", "first-candidate":
 			vault = filepath.Join(root, "vault")
 			output = filepath.Join(root, "output")
-		case "intent", "other", "manual":
+		case "intent", "other", "clarify", "manual":
 			output = filepath.Join(root, "output")
 		case "daily", "resume", "first", "second", "close", "start-go", "continue", "cancel", "lost", "check-go", "finish-go":
 		default:
@@ -308,7 +308,7 @@ func checkWorkbench(t *testing.T, a *app.App, d *local.Data, sample string) {
 			sample = "continue"
 		}
 		checkGoChat(t, a, sample)
-	case "intent", "other", "words", "manual":
+	case "intent", "other", "clarify", "words", "manual":
 		verifyWorkbenchVersion(t, a, sample)
 	case "cancel":
 		v, err := a.ListChatJobs(t.Context())
@@ -391,7 +391,7 @@ func verifyWorkbenchVersion(t *testing.T, a *app.App, sample string) {
 	if len(one.Rows) != 1 || one.Rows[0].Kind != "phrase" || one.Rows[0].Text != "知年评估" || one.Rows[0].Code != "znpg" || !one.Rows[0].Selected {
 		t.Fatal("第一版不是合成基准")
 	}
-	if sample == "intent" || sample == "other" {
+	if sample == "intent" || sample == "other" || sample == "clarify" {
 		one.Rows[0].Code = "pgdb"
 		if !slices.Equal(one.Rows, two.Rows) || len(two.Traces) != 0 {
 			t.Fatal("修改了短码之外的内容")
@@ -402,8 +402,12 @@ func verifyWorkbenchVersion(t *testing.T, a *app.App, sample string) {
 		}
 		turn := waitConversation(t, a, v.Sessions[0].ID, 1)
 		h := turn.Turns[0].Hint
-		if h == nil || h.Action != "code" || h.Value != "pgdb" || turn.Turns[0].Answer != "" {
-			t.Fatal("不应把改码操作当成问答")
+		action, value := "code", "pgdb"
+		if sample == "clarify" {
+			action, value = "clarify", ""
+		}
+		if h == nil || h.Action != action || h.Value != value || turn.Turns[0].Answer != "" {
+			t.Fatal("本机改码不能改变原意图回执或冒充问答")
 		}
 		checkUsage(t, turn.Usage.Tasks[0], sampleResponse(sample))
 		return

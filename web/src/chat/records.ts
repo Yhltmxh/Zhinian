@@ -265,7 +265,7 @@ export function verifyPreview(
   mode: Mode = "",
 ) {
   const template =
-    step === "chat.ask" ? "ask-v1" : mode ? "intent-v2" : "intent-v1";
+    step === "chat.ask" ? "ask-v1" : mode ? "intent-v3" : "intent-v1";
   if (
     !record(v) ||
     v.step !== step ||

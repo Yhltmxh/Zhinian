@@ -166,6 +166,13 @@ export async function dictionaryFlow({ page, step, posts }) {
     .getByText(/新增 1.*未变 1/u)
     .first()
     .waitFor();
+  step("不配置模型也可按刚查到的唯一短语核对新码，未保存待办可直接换问题");
+  await ask("查找 知年评估");
+  await button(result, "已指向此条").waitFor();
+  await ask("麻烦把刚查到的那条短码换成 pgdb");
+  await button(result, "保存待办并核对差异").waitFor();
+  assert.match(await result.innerText(), /知年评估.*pgdb/u);
+  assert.ok(!posts.includes("/api/chat/change"));
   step("按拼音查找已采用的行并区分同一原建议");
   await ask("按拼音查 chong qing yin hang");
   await result.getByText("有多条记录，追问前请先选定一条。").waitFor();

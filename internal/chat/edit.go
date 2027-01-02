@@ -19,6 +19,7 @@ type Change struct {
 }
 
 var (
+	codeRequest   = regexp.MustCompile(`^短码.*` + codeAssignment)
 	addChange     = regexp.MustCompile(`^(?:新增|添加|加入)\s*(个人词|快捷短语)\s*([^，,。！？?!；;\r\n]+?)(?:\s*[，,]?\s*(拼音|短码|简码)\s*[:：]?\s*([A-Za-z0-9 ]+))?$`)
 	replaceChange = regexp.MustCompile(`^把\s*([^，,。！？?!；;\r\n]+?)\s*的\s*(词面|名称|拼音|短码|简码)\s*(?:改成|改为|换成|换为|设为)\s*([^，,。！？?!；;\r\n]+?)(?:[，,]\s*(?:加进|加入)词典)?$`)
 	shortChange   = regexp.MustCompile(`^把\s*(它|这条|刚才那条)\s*(?:改成|改为|换成)\s*([a-z0-9]+)(?:[，,]\s*(?:加进|加入)词典)?$`)
@@ -63,6 +64,15 @@ func editRequest(q string) (Operation, bool) {
 	if m := shortChange.FindStringSubmatch(q); m != nil {
 		return target(m[1], Change{Action: "code", Kind: "phrase", Code: m[2]}), true
 	}
+	if codeLabel.MatchString(q) {
+		if code := relativeCode(q); code != "" {
+			return Operation{Action: "focus", Change: Change{Action: "code", Kind: "phrase", Code: code}}, true
+		}
+		// “短码”也能引出查找条件。含赋值动词但不够明确时不能把整段当成查询词。
+		if codeRequest.MatchString(q) {
+			return Operation{Action: "clarify"}, true
+		}
+	}
 	if m := replaceChange.FindStringSubmatch(q); m != nil {
 		value := unquote(m[3])
 		if m[2] == "词面" || m[2] == "名称" {
@@ -71,6 +81,9 @@ func editRequest(q string) (Operation, bool) {
 		kind := "phrase"
 		if m[2] == "拼音" {
 			kind = "word"
+		} else if !lowerCode.MatchString(value) {
+			// 点名词条与“加进词典”的旧句式也不能把两个备选或追加命令当成一个短码。
+			return Operation{Action: "clarify"}, true
 		}
 		return target(m[1], Change{Action: "code", Kind: kind, Code: value}), true
 	}

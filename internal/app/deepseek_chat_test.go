@@ -225,8 +225,8 @@ func TestIsolatedIntentRejectsInventedOperations(t *testing.T) {
 			defer a.Stop()
 			id := startSession(t, a, "isolated")
 			c, v := isolatedChatPreview(t, a, id, policy.Understand, "麻烦把刚查到的那条短码换成 pgdb")
-			if !v.Recipient.Override || len(v.Messages) != 2 {
-				t.Fatal("意图没有使用专用设置或混入上文")
+			if v.Template != "intent-v3" || !v.Recipient.Override || len(v.Messages) != 2 {
+				t.Fatal("意图没有使用新模板和专用设置或混入上文")
 			}
 			submitIsolatedChat(t, a, c)
 			if err := a.runChats(ctx); err != nil {

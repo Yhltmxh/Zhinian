@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/Yhltmxh/Zhinian/internal/chat"
 	"github.com/Yhltmxh/Zhinian/internal/model"
@@ -13,6 +14,87 @@ import (
 
 const explicitCode = "麻烦把刚查到的那条短码换成 pgdb"
 const otherCodeReply = `{"action":"code","value":"pgda"}`
+
+// 按升级前的原指令、清单和签收格式生成任务，不能借新版构造器一起改写旧样本。
+// 中断发生在收到澄清之后。换模板不得重发、补成改码建议或丢失这一次用量。
+func TestIsolatedIntentV2ReceiptAfterUpgrade(t *testing.T) {
+	ctx, root := t.Context(), t.TempDir()
+	s := &trialReplies{answers: []string{`{"action":"clarify"}`}}
+	a, wire := testIsolated(t, root, s, true)
+	id := startSession(t, a, "isolated")
+	c, v := isolatedChatPreview(t, a, id, policy.Understand, explicitCode)
+	status, err := a.policy.Status()
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := a.chatSession(status, id)
+	const old = `只识别这一句词典要求，返回一个 JSON 对象。action 仅可用 summary、find、code、clarify。find 和 code 还需 value，逐字取本句中明确指定的查询词或新短码。无法确定用 clarify。不得补充对象、调用工具或声称已执行。 仅返回 JSON。示例：{"action":"code","value":"demo"}。否定、多个新值或新旧不清时返回 {"action":"clarify"}。`
+	req := model.Request{Recipient: v.Recipient, Dialogue: &policy.Dialogue{
+		Session: id, Version: chatDigest(c.ChatQuery), Read: session.Read, Store: session.Store,
+		Step: policy.Understand, Template: "intent-v2", Messages: []policy.Message{{Role: "system", Content: old}, {Role: "user", Content: c.Question}},
+	}}
+	plan, err := req.Plan()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Scope = plan.Digest()
+	c.Ticket, err = a.policy.PreviewChat(ctx, c.head(), plan, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := req.ResultKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	grant, _, err := a.policy.ApproveIsolated(ctx, c.command(policy.Offline), plan, c.Scope, c.Ticket, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := ModelJob{ID: policy.OfflineJob(c.ExpectedIdentity, c.RequestKey), Approval: grant.ID, Model: v.Recipient.Profile.Name, Created: time.Now().UTC()}
+	msg := chat.Record{Session: id, Turn: chat.Turn{Job: job.ID, Input: c.Input}}
+	if err = msg.Save(ctx, a.data, a.policy, session.Store); err != nil {
+		t.Fatal(err)
+	}
+	rec := chatRecord{
+		Schema: 1, Job: job, Session: id, Intake: c.Intake, Seq: 1, Step: c.Step, Read: session.Read, Store: session.Store,
+		Recipient: v.Recipient, Input: c.Input.Digest(), Evidence: plan.Evidence()[0], Scope: c.Scope, Result: key, Command: chatDigest(c),
+	}
+	if _, err = a.saveChatJob(rec, "queued"); err != nil {
+		t.Fatal(err)
+	}
+	// 即便只换版本号且原问题完全一致，旧批准也不能用于新指令。
+	swapped := rec
+	swapped.IntentTemplate = "intent-v3"
+	if _, _, err = a.restoreChat(ctx, swapped); err != ErrConflict {
+		t.Fatal("改换旧任务的模板后仍能重建原请求", err)
+	}
+	receiveChat(t, a, job)
+	s.check(t, wire, 1)
+	a.Stop()
+	closeApp(t, a)
+
+	next := &trialReplies{}
+	b, fresh := testIsolated(t, root, next, false)
+	defer closeApp(t, b)
+	defer b.Stop()
+	if err = b.runChats(ctx); err != nil {
+		t.Fatal(err)
+	}
+	view := trialTurns(t, b, id, 1)
+	row := view.Turns[0]
+	if row.Task.State != "completed" || row.Hint == nil || *row.Hint != (chat.Intent{Action: "clarify"}) || view.Usage.All.Total.Known != "150" {
+		t.Fatal("升级后未按原批准核对澄清与用量", row.Task.State)
+	}
+	if again, e := b.SubmitChat(ctx, c); e != nil || again != row.Task {
+		t.Fatal("旧命令重交没有查回原任务", e)
+	}
+	enableTestKeys(t, b)
+	_, preview := isolatedChatPreview(t, b, id, policy.Understand, explicitCode)
+	if preview.Template != "intent-v3" || v.Scope == c.Scope || preview.Messages[0].Content == old {
+		t.Fatal("新预览仍在使用旧批准或旧指令")
+	}
+	next.check(t, fresh, 0)
+}
 
 // 收到原始答复只能证明服务返回过这些字节。即使持有原暂存许可，
 // 会话保存入口也要按实际用途验证原句，不能跳过工作台的本机校验。

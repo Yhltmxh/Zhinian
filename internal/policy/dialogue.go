@@ -39,6 +39,12 @@ const Ask = "chat.ask"
 // Understand 只允许用当前用户原句建议词典操作，不能带上文。
 const Understand = "dictionary.intent"
 
+// IntentV2 仅用于核对升级前已签收的协议意图，原指令和批准摘要必须一致。
+const IntentV2 = "intent-v2"
+
+// IntentV3 在协议意图中分开本句取值和本机对象定位。
+const IntentV3 = "intent-v3"
+
 // Dialogue 是由会话所有者按可读版本重建的一次输入。标识与许可只在本机核对。
 type Dialogue struct {
 	// Session 是本机会话号。
@@ -65,7 +71,7 @@ type dialogueProof struct {
 
 // Bind 绑定消息角色、顺序、引用、用途与接收方。仅保留摘要，禁止调用者修改底层切片影响原清单。
 func (q Dialogue) Bind(recipient string) (ModelPlan, error) {
-	if q.Step == Understand && (len(q.History) != 0 || q.Template != "intent-v1" && q.Template != "intent-v2") {
+	if q.Step == Understand && (len(q.History) != 0 || q.Template != "intent-v1" && q.Template != IntentV2 && q.Template != IntentV3) {
 		return ModelPlan{}, ErrDenied
 	}
 	if (q.Step != Ask && q.Step != Understand) || q.Template == "" || !versionPattern.MatchString(q.Version) || !versionPattern.MatchString(q.Session) || !versionPattern.MatchString(recipient) || q.Store == "" || q.Read == "" || len(q.History) > 32 || len(q.Messages) != 2+2*len(q.History) {

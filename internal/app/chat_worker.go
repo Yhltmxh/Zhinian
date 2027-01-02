@@ -164,7 +164,12 @@ func (a *App) restoreChat(ctx context.Context, r chatRecord) (model.Request, cha
 		return model.Request{}, chat.Turn{}, err
 	}
 	q := ChatQuery{Step: r.Step, Intake: r.Intake, Session: s.ID, Revision: r.Seq - 1, Input: t.Input}
-	req, err := a.chatRequest(ctx, q, s, jobs[:r.Seq-1], r.Recipient)
+	// 缺版本的旧协议任务只按原指令重建，不能用当前预览重算后覆盖原批准。
+	template := r.IntentTemplate
+	if r.Step == policy.Understand && r.Recipient.Stages() && template == "" {
+		template = policy.IntentV2
+	}
+	req, err := a.chatRequest(ctx, q, s, jobs[:r.Seq-1], r.Recipient, template)
 	if err != nil {
 		return model.Request{}, chat.Turn{}, err
 	}
@@ -315,6 +320,10 @@ func (a *App) processChat(ctx context.Context, want chatRecord) error {
 				answer := chat.Simulate(*req.Dialogue)
 				var invalid error
 				if r.Step == policy.Understand {
+					// 新版演示可能已认得原句。旧尝试确实返回澄清时，只能保存当时的原文。
+					if out.Matches(chat.SampleClarification) {
+						answer = chat.SampleClarification
+					}
 					_, invalid = chat.VerifyIntent(t.Question, answer)
 				}
 				if invalid == nil && out.Matches(answer) {

@@ -67,6 +67,7 @@ func TestDeepSeekRequestOptions(t *testing.T) {
 }
 func sessionBase(q Request) *policy.Dialogue {
 	x := *q.Dialogue
+	x.Template = ""
 	x.Messages = nil
 	return &x
 }

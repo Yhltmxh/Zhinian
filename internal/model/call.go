@@ -55,7 +55,7 @@ func (q Request) freeze() (policy.ModelPlan, string, error) {
 			return policy.ModelPlan{}, "", ErrInvalid
 		}
 		x := *q.Dialogue
-		if q.Recipient.Mode != "" && (x.Step == policy.Ask && x.Template != "ask-v1" || x.Step == policy.Understand && x.Template != "intent-v2") {
+		if q.Recipient.Mode != "" && (x.Step == policy.Ask && x.Template != "ask-v1" || x.Step == policy.Understand && x.Template != policy.IntentV2 && x.Template != policy.IntentV3) {
 			return policy.ModelPlan{}, "", ErrInvalid
 		}
 		if x.Step == policy.Ask && q.Recipient.Override {

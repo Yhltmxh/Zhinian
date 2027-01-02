@@ -283,7 +283,7 @@ export function Room({
     note(feedback(err));
     refresh();
   }
-  function query(hint = "", withFocus = true) {
+  function query(turn?: Turn) {
     invalidate();
     const original = version.current;
     const h = basis.current;
@@ -292,13 +292,18 @@ export function Room({
         ? h
         : v.head;
     const current = () => original === version.current && !document.hidden;
-    const focus = withFocus
-      ? hint
-        ? local.forHint(hint, v.session.read)
-        : local.focus
-      : "";
-    const after = local.query?.after;
-    if (!hint && local.needsFocus(question)) {
+    // 澄清没有可确认的建议。只有本人点击后才将原句交给本机，不能用输入框草稿或补发模型请求。
+    const localOnly = turn?.hint?.action === "clarify";
+    const text = turn?.question ?? question;
+    const hint = localOnly ? "" : (turn?.job ?? "");
+    const literal = !turn && route === "local";
+    const focus = !turn
+      ? local.focus
+      : localOnly || turn.hint?.action === "code"
+        ? local.forHint(turn.job, v.session.read)
+        : "";
+    const after = turn ? "" : local.query?.after;
+    if (local.needsFocus(text, literal)) {
       note("请先选定对象，再核对本句。");
       return;
     }
@@ -311,16 +316,17 @@ export function Room({
           signal,
           v.session.id,
           start,
-          question,
+          text,
           focus,
           hint,
-          route === "local",
+          literal,
           current,
           after,
         ),
       (result) => {
         if (!current() || !receive(result)) return;
-        if (!hint && result.status !== "clarify") reset();
+        if (turn) return;
+        if (result.status !== "clarify") reset();
         mode("chat.ask");
         routeTo("auto");
         choose(clearHistorySelection);
@@ -450,7 +456,7 @@ export function Room({
                   </strong>
                   <p>
                     {t.hint.action === "clarify"
-                      ? "还需要说明操作和对象。"
+                      ? "还需要澄清。你可以补充说明，或只在本机核对原句，不再发送。"
                       : t.hint.action === "code"
                         ? "理解为把短码改成 " + t.hint.value
                         : t.hint.action === "find"
@@ -462,16 +468,14 @@ export function Room({
                     {t.hint.action === "code" &&
                       "切换会话、换版或权限变化后，请先重新查词。"}
                   </small>
-                  {(t.hint.action === "code" ||
-                    t.hint.action === "find" ||
-                    t.hint.action === "summary") && (
-                    <button
-                      disabled={action.pending || !v.session.store}
-                      onClick={() => query(t.job, t.hint?.action === "code")}
-                    >
-                      确认理解并在本机核对
-                    </button>
-                  )}
+                  <button
+                    disabled={action.pending || !v.session.store}
+                    onClick={() => query(t)}
+                  >
+                    {t.hint.action === "clarify"
+                      ? "改用本机核对原句"
+                      : "确认理解并在本机核对"}
+                  </button>
                 </div>
               )}
               {attempt?.reason && (

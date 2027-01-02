@@ -18,34 +18,46 @@ type Intent struct {
 
 const intentInstruction = "只识别这一句词典要求，返回一个 JSON 对象。action 仅可用 summary、find、code、clarify。find 和 code 还需 value，逐字取本句中明确指定的查询词或新短码。无法确定用 clarify。不得补充对象、调用工具或声称已执行。"
 
+// 旧任务的批准与结果键都包含原指令字节，恢复时不能追加新示例。
+const objectInstructionV2 = intentInstruction + ` 仅返回 JSON。示例：{"action":"code","value":"demo"}。否定、多个新值或新旧不清时返回 {"action":"clarify"}。`
+
+const objectInstructionV3 = `只识别本句的词典操作，返回一个 JSON 对象。action 只可用 code、find、summary 或 clarify。
+词条由本机定位。用户说“它”“刚找到的那条”时无需提供词条名或旧码，不能仅因指代返回 clarify。
+要求更换短码或简码且唯一的新码明确时，action 用 code，value 逐字取新码。查找用 find，value 逐字取查询词。查看概况只返回 {"action":"summary"}。
+否定、假设、多个新值、新旧不清或操作不明确时只返回 {"action":"clarify"}。不得猜补对象、添加字段、授权、执行或声称已执行。
+改码示例 “请把它的简码设为 hylw”返回 {"action":"code","value":"hylw"}。
+澄清示例 “不要把这条的短码换成 abcd”返回 {"action":"clarify"}。`
+
 // Understand 不合并上文、词典结果或前一轮建议。后续匹配只在本机另做。
 func Understand(base policy.Dialogue, in Input, available int) (policy.Dialogue, error) {
+	return intentDialogue(base, in, available, "intent-v1", intentInstruction)
+}
+
+func intentDialogue(base policy.Dialogue, in Input, available int, template, instruction string) (policy.Dialogue, error) {
 	if !textOK(in.Question) || len(in.History) != 0 || len(base.History) != 0 || len(base.Messages) != 0 {
 		return policy.Dialogue{}, ErrInput
 	}
-	base.Step, base.Template = policy.Understand, "intent-v1"
-	base.Messages = []policy.Message{{Role: "system", Content: intentInstruction}, {Role: "user", Content: in.Question}}
+	base.Step, base.Template = policy.Understand, template
+	base.Messages = []policy.Message{{Role: "system", Content: instruction}, {Role: "user", Content: in.Question}}
 	if !policy.MessagesFit(base.Messages, available) {
 		return policy.Dialogue{}, ErrLength
 	}
 	return base, nil
 }
 
-// UnderstandObject 为正式与隔离协议提供单句意图和独立的 JSON 示例，不带上文或本机对象。
+// UnderstandObject 为协议预览构建单句请求。新预览留空 Template，恢复时只用原签收版本。
 func UnderstandObject(base policy.Dialogue, in Input, available int) (policy.Dialogue, error) {
 	if len(in.Question) > dictionaryInputBytes {
 		return policy.Dialogue{}, ErrLength
 	}
-	q, err := Understand(base, in, available)
-	if err != nil {
-		return policy.Dialogue{}, err
+	switch base.Template {
+	case "", policy.IntentV3:
+		return intentDialogue(base, in, available, policy.IntentV3, objectInstructionV3)
+	case policy.IntentV2:
+		return intentDialogue(base, in, available, policy.IntentV2, objectInstructionV2)
+	default:
+		return policy.Dialogue{}, ErrInput
 	}
-	q.Template = "intent-v2"
-	q.Messages[0].Content += ` 仅返回 JSON。示例：{"action":"code","value":"demo"}。否定、多个新值或新旧不清时返回 {"action":"clarify"}。`
-	if !policy.MessagesFit(q.Messages, available) {
-		return policy.Dialogue{}, ErrLength
-	}
-	return q, nil
 }
 
 var (
@@ -53,11 +65,16 @@ var (
 	intentFind = regexp.MustCompile(`^(?:查一下|查找|查一查|有没有|查)\s*([\p{L}\p{N}_.+-]{1,64})[？?。]?$`)
 )
 
-// 离线替身和验收都只允许可独立复核的一小组完整句式。其余情况交由用户澄清。
+// 原固定样本仍按整句核对。新说法与本机改码共用同一规则，不扩展可带出的信息。
 func explicitIntent(question string) Intent {
 	q := strings.TrimSpace(question)
 	if m := intentCode.FindStringSubmatch(q); m != nil {
 		return Intent{Action: "code", Value: m[1]}
+	}
+	if len(question) <= dictionaryInputBytes {
+		if code := relativeCode(q); code != "" {
+			return Intent{Action: "code", Value: code}
+		}
 	}
 	switch strings.TrimSpace(strings.TrimRight(q, "？?。")) {
 	case "查", "查一下", "查找", "查一查", "有没有":
@@ -110,6 +127,9 @@ func VerifyIntent(question, raw string) (Intent, error) {
 	}
 	return v, nil
 }
+
+// SampleClarification 是固定演示曾返回的澄清原文。只供按已接管的指纹恢复。
+const SampleClarification = `{"action":"clarify"}`
 
 // Simulate 对获准用途生成固定样本。重启后仅按已接管的回答指纹核对，不补发请求。
 func Simulate(d policy.Dialogue) string {

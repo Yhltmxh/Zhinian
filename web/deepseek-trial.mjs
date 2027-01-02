@@ -48,7 +48,7 @@ export async function withSample(executable, run) {
         await mkdir(join(root, "vault"));
         await writeFile(src, note);
       }
-      if (fields || ["intent", "manual", "other"].includes(sample))
+      if (fields || ["intent", "manual", "other", "clarify"].includes(sample))
         await mkdir(target);
       const child = spawn(
         executable,

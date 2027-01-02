@@ -42,7 +42,7 @@ const (
 	goLast        = "乙乘缆车。"
 	// 测试接收端独立固定三条指令的字节指纹。生产模板变更须重新核对。
 	askSystem    = "f4e2fd0508a5e008918b7663f31e5ac4a190147ac99e6802e1256cb0bc0d25fe"
-	intentSystem = "94972437e9b686c3d2688b22d4dbc6c658cfa58739c5e326ca2add27de0a3191"
+	intentSystem = "1cc8b490dd7d44ec8a919b9b53e762fac63e52bd5d80faf880a086af161337a1"
 	wordsSystem  = "6aa09861bcb30fdf89c0320490783bbe08c041d41055a00abf5a28f13207c960"
 )
 
@@ -62,6 +62,8 @@ func sampleResponse(name string) localAnswer {
 		return localAnswer{6, 110, 17, askSystem, []string{goQuestion, goReply, goNext}, goLast}
 	case "other":
 		return localAnswer{7, 130, 25, intentSystem, []string{otherCode}, codeAnswer}
+	case "clarify":
+		return localAnswer{11, 143, 9, intentSystem, []string{codeRequest}, `{"action":"clarify"}`}
 	case "empty":
 		return localAnswer{8, 155, 12, wordsSystem, []string{noteSelection}, `{"candidates":[]}`}
 	}

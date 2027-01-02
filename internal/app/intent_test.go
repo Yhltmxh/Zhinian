@@ -4,8 +4,52 @@ import (
 	"testing"
 
 	"github.com/Yhltmxh/Zhinian/internal/chat"
+	"github.com/Yhltmxh/Zhinian/internal/model"
 	"github.com/Yhltmxh/Zhinian/internal/policy"
 )
+
+// 旧版演示已接管这句，但在保存澄清前中断。新版即使能识别，也只能按原指纹恢复。
+func TestChatDemoRecoversOriginalClarification(t *testing.T) {
+	ctx := t.Context()
+	a := chatDemo(t, t.TempDir())
+	id := setupChat(t, a)
+	q := ChatQuery{Intake: chatIntake(t, a, id), Session: id, Step: policy.Understand, Input: chat.Input{Question: explicitCode}}
+	v, err := a.PreviewChat(ctx, q)
+	if err != nil || v.Template != "intent-v1" {
+		t.Fatal("演示协议变化", err)
+	}
+	j, err := a.SubmitChat(ctx, ChatSubmission{ChatQuery: q, Decision: decide(t, a, "3"), Scope: v.Scope, Ticket: v.Ticket, Dispatch: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := a.readChatJob(j.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, _, err := a.restoreChat(ctx, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = a.saveChatJob(r, "running"); err != nil {
+		t.Fatal(err)
+	}
+	wait, err := model.Call(ctx, a.data, a.policy, req, model.Fixed(`{"action":"clarify"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = wait(ctx); err != nil {
+		t.Fatal(err)
+	}
+	reopened := NewIMEDemo(a.data)
+	defer reopened.Stop()
+	if err = reopened.runChats(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got, err := reopened.ChatTurns(ctx, id)
+	if err != nil || len(got.Turns) != 1 || got.Turns[0].Task.State != "completed" || got.Turns[0].Hint == nil || *got.Turns[0].Hint != (chat.Intent{Action: "clarify"}) || got.Usage.All.Count != 1 {
+		t.Fatal("原澄清回执丢失或变成了改码", err)
+	}
+}
 
 func TestChatIntentIsNotAnAnswerOrAnInstruction(t *testing.T) {
 	a := chatDemo(t, t.TempDir())

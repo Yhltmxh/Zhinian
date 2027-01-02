@@ -4,7 +4,44 @@ import (
 	"encoding/base64"
 	"strings"
 	"testing"
+
+	"github.com/Yhltmxh/Zhinian/internal/chat"
 )
+
+// 前端只能给出可能的指向。遇到有歧义的改码原句，即使带了有效引用也不能交付目标或改值。
+func TestLocalCodeRechecksQuestionAndFocus(t *testing.T) {
+	a := chatDemo(t, t.TempDir())
+	ctx := t.Context()
+	id := setupChat(t, a)
+	saveRows(t, a, IMERef{}, syntheticRows())
+	base := allowVersion(t, a, 1)
+	found := askDictionary(t, a, id, "查短码 zncs")
+	ref := found.Entries[0].Ref
+	if v := askDictionary(t, a, id, explicitCode); v.Status != "clarify" || v.Change != (chat.Change{}) {
+		t.Fatal("缺少指向时不得借用之前的查询")
+	}
+	for _, text := range []string{"短码请把第二条改成 pgdb", "把它的短码改成 pgdb 或者 abcd"} {
+		v := followDictionary(t, a, id, ref, text)
+		if v.Status != "clarify" || v.Change != (chat.Change{}) || len(v.Entries)+len(v.Candidates) != 0 || v.plan.focus != "" {
+			t.Fatal("澄清仍携带了指向或拟改项")
+		}
+	}
+	v := followDictionary(t, a, id, ref, explicitCode)
+	if v.Action != "focus" || v.Change.Code != "pgdb" || len(v.Entries) != 1 || v.Entries[0].Code != "zncs" {
+		t.Fatal("明确的改码原句没有定位到原词条")
+	}
+	if _, err := a.QueryDictionary(ctx, DictionaryQuestion{Session: id, Intake: dictionaryIntake(t, a, id), Focus: ref, Text: "把希望的短码改成 pgdb"}); err == nil {
+		t.Fatal("点名其他词条时借用了先前指向")
+	}
+	revokeIME(t, a, base.Read)
+	allowVersion(t, a, 1)
+	if _, err := a.QueryDictionary(ctx, DictionaryQuestion{Session: id, Intake: dictionaryIntake(t, a, id), Focus: ref, Text: explicitCode}); err == nil {
+		t.Fatal("撤权重授后仍能沿用原引用")
+	}
+	if panel, err := a.ListChatJobs(ctx); err != nil || len(panel.Jobs) != 0 || panel.Overall.Count != 0 {
+		t.Fatal("本机核对产生了模型任务或用量", err)
+	}
+}
 
 func followDictionary(t *testing.T, a *App, id, ref, text string) DictionaryView {
 	t.Helper()
