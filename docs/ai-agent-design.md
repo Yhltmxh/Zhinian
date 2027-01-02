@@ -1,8 +1,8 @@
 # 知年通用 AI 接入与 Agent 能力设计
 
-**第三阶段支持 DeepSeek 官方预设和自定义服务，当前版本实连待验。** 用户可在普通实例[配置模型](#首次配置-deepseek)、[连续问答](#基础对话怎样工作)，也可在本机[查词、追问处理记录、改码并确认保存](#在对话中查询和更新词典)。本机无法确定操作时，用户可以只发一句话请模型理解。[词表页](ime-ai.md)负责笔记选材，两个页面可接手同一笔变更。
+**第三阶段支持 DeepSeek 官方预设和自定义服务。** 用户可在普通实例[配置模型](#首次配置-deepseek)、[连续问答](#基础对话怎样工作)，也可在本机[查词、追问处理记录、改码并确认保存](#在对话中查询和更新词典)。本机无法确定操作时，用户可以只发一句话请模型理解。[词表页](ime-ai.md)负责笔记选材，两个页面可接手同一笔变更。
 
-本设计细化[整体架构](architecture.md#agent-native)，依据[工作台需求](requirements/个人助手需求说明书-v1.0-完整版.md#首次接入真实模型时的基础对话)和[任务、权限与模型](requirements/个人助手需求说明书-v1.0-完整版.md#5-任务权限与模型)。当前已有[后台执行循环](../internal/app/worker.go)、本机授权、[词表版本](../internal/app/ime_versions.go)和[独立导出](../internal/app/ime_export.go)。[1A](ime-trial.md) 已可选材、核对固定回答、保存和回退。[1B](ime-trial.md#核对模型请求和模拟批准) 已可设置模型、预览、模拟批准和撤销。[1C、1D](ime-trial.md#批准并接手离线任务) 已可另批一次离线派发，按尝试核对模拟 Token 并接手任务。[2A](chat-trial.md) 已可试用多轮离线问答、查词、确认更新和跨页接手。[2B](engineering/checks.md#离线对话和协议) 在测试程序验证三种用途的协议。[3A、3B](deepseek-trial.md) 已用合成凭据在隔离工作台接收非固定回答。[3C](deepseek-windows.md) 已提供 Windows 单页对话、逐条预览和两项词典用途，新构建的实连待验。Agent 规划尚未实现。实施顺序见[近期计划](roadmap.md#从离线对话到真实服务)。
+本设计细化[整体架构](architecture.md#agent-native)，依据[工作台需求](requirements/个人助手需求说明书-v1.0-完整版.md#首次接入真实模型时的基础对话)和[任务、权限与模型](requirements/个人助手需求说明书-v1.0-完整版.md#5-任务权限与模型)。当前已有[后台执行循环](../internal/app/worker.go)、本机授权、[词表版本](../internal/app/ime_versions.go)和[独立导出](../internal/app/ime_export.go)。[1A](ime-trial.md) 已可选材、核对固定回答、保存和回退。[1B](ime-trial.md#核对模型请求和模拟批准) 已可设置模型、预览、模拟批准和撤销。[1C、1D](ime-trial.md#批准并接手离线任务) 已可另批一次离线派发，按尝试核对模拟 Token 并接手任务。[2A](chat-trial.md) 已可试用多轮离线问答、查词、确认更新和跨页接手。[2B](engineering/checks.md#离线对话和协议) 在测试程序验证三种用途的协议。[3A、3B](deepseek-trial.md) 已用合成凭据在隔离工作台接收非固定回答。[3C](deepseek-windows.md) 已提供 Windows 单页对话、逐条预览和两项词典用途。实连结果见[3C 验收记录](roadmap.md#首次真实-api-交付怎样验收)。Agent 规划尚未实现。实施顺序见[近期计划](roadmap.md#从离线对话到真实服务)。
 
 ## 三种能力怎样配合
 
