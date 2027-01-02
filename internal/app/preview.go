@@ -176,14 +176,26 @@ func (a *App) Revoke(ctx context.Context, cmd RevokeCommand) (policy.Receipt, er
 	r, _, err := a.policy.Decide(ctx, c)
 	if err == nil {
 		a.dropPreview(cmd.Grant)
+		a.notifyCleanup()
+		if a.protocol() {
+			a.notifyWorker()
+		}
 	}
 	return r, permissionError(err)
 }
 
 // 调用方持有 a.mu。撤销和停服立即清空待选正文，不等待定时器。
 func (a *App) dropPreview(id string) {
+	if a.inFlight.stopTransport != nil && a.inFlight.approval == id {
+		a.inFlight.stopTransport()
+	} else if a.inFlight.cancel != nil && a.inFlight.includes(id) {
+		a.inFlight.cancel()
+	}
 	if a.upload.grant == id && a.upload.cancel != nil {
 		a.upload.cancel()
+	}
+	if d := a.imeDraft; d != nil && (d.grant == id || d.prepare.Read == id) {
+		a.dropIME()
 	}
 	if p := a.previews[id]; p != nil {
 		p.timer.Stop()

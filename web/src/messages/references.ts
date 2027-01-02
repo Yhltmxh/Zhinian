@@ -1,17 +1,25 @@
 /** 消息只定位到本机签收记录。显示字段经过校验，打开后由任务页重新查询。 */
 import { count, instant, invalid, record } from "../api.ts";
+import { exportID } from "../ime/exports.ts";
 import { backupID } from "../tasks/backups.ts";
 import { jobID } from "../tasks/jobs.ts";
 
 /** 消息没有自己的任务状态与可执行命令。 */
 export interface MessageRef {
-  /** 任务号或备份签收号，整个清单中只出现一次。 */
+  /** 原任务的签收号，整个清单中只出现一次。 */
   id: string;
-  /** 试跑、归档或备份，必须与编号和事件匹配。 */
-  kind: "demo" | "import" | "backup";
-  /** 只有暂停归档和需人工核对的备份进入待办。 */
+  /** 试跑、归档、备份或词表导出，必须与编号和事件匹配。 */
+  kind: "demo" | "import" | "backup" | "ime";
+  /** 暂停的归档、需核对的备份和词表导出进入待办。 */
   event:
-    "paused" | "review" | "completed" | "cancelled" | "verified" | "failed";
+    | "paused"
+    | "review"
+    | "completed"
+    | "cancelled"
+    | "verified"
+    | "failed"
+    | "exported"
+    | "expired";
   /** 原进度的 UTC 更新时间，刷新不会改变。 */
   updated: string;
 }
@@ -20,7 +28,14 @@ function reference(input: unknown, todo: boolean): MessageRef {
   if (!record(input) || Object.keys(input).length !== 4) return invalid();
   const { id, kind, event, updated } = input;
   if (!instant(updated)) return invalid();
-  if (kind === "backup" && backupID(id)) {
+  if (kind === "ime" && exportID(id)) {
+    if (
+      (todo && event === "review") ||
+      (!todo &&
+        (event === "exported" || event === "expired" || event === "cancelled"))
+    )
+      return { id, kind, event, updated };
+  } else if (kind === "backup" && backupID(id)) {
     if (
       (todo && event === "review") ||
       (!todo && (event === "verified" || event === "failed"))
@@ -40,7 +55,12 @@ function reference(input: unknown, todo: boolean): MessageRef {
 
 /** 只交付一致的消息引用。一个来源无法核对时，不能保留该来源的旧条目或隔离计数。 */
 export function messages(input: unknown) {
-  if (!record(input) || Object.keys(input).length !== 6) return invalid();
+  if (
+    !record(input) ||
+    Object.keys(input).length !== ("imeUnavailable" in input ? 7 : 6) ||
+    ("imeUnavailable" in input && input.imeUnavailable !== true)
+  )
+    return invalid();
   const { isolatedJobs, isolatedBackups, jobsUnavailable, backupsUnavailable } =
     input;
   if (
@@ -60,7 +80,11 @@ export function messages(input: unknown) {
   if (
     new Set(all.map((m) => m.id)).size !== all.length ||
     all.some((m) =>
-      m.kind === "backup" ? backupsUnavailable : jobsUnavailable,
+      m.kind === "ime"
+        ? input.imeUnavailable === true
+        : m.kind === "backup"
+          ? backupsUnavailable
+          : jobsUnavailable,
     )
   )
     return invalid();
@@ -71,10 +95,11 @@ export function messages(input: unknown) {
     isolatedBackups,
     jobsUnavailable,
     backupsUnavailable,
+    ...(input.imeUnavailable === true ? { imeUnavailable: true } : {}),
   };
 }
 
-/** 仅含通过核对的待办、普通消息和两类来源各自的异常提示。 */
+/** 仅含通过核对的待办、普通消息和各来源的异常提示。 */
 export type MessageList = ReturnType<typeof messages>;
 
 /** 任何一种来源有缺失，清单和工作台计数都只能说明已核实的部分。 */
@@ -82,6 +107,7 @@ export function partialMessages(data: MessageList) {
   return (
     data.jobsUnavailable ||
     data.backupsUnavailable ||
+    !!data.imeUnavailable ||
     data.isolatedJobs > 0 ||
     data.isolatedBackups > 0
   );

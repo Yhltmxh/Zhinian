@@ -29,13 +29,15 @@ func fileIdentity(f *os.File) (fileKey, error) {
 }
 
 // 开发环境直接锁库目录，不在库内留下锁文件。
-func (s *libraryRoot) lockLibrary() error {
+func (s *libraryRoot) claimLibrary() error {
 	err := syscall.Flock(int(s.handle.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
 	if errors.Is(err, syscall.EWOULDBLOCK) {
 		return ErrInUse
 	}
 	return err
 }
+
+func (s *libraryRoot) finishLibraryLock() error { return nil }
 
 // Linux 只锁打开的库目录，无需额外的锁文件位置。
 func lockBase(os.FileInfo, string) (string, error) { return "", nil }

@@ -4,8 +4,36 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
+
+func TestWorkspaceFailureReasons(t *testing.T) {
+	t.Setenv("LOCALAPPDATA", t.TempDir())
+	dir := t.TempDir()
+	held, err := OpenWorkspace(t.TempDir(), dir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release(t, held)
+	for _, tc := range []struct{ vault, want string }{
+		{filepath.Join(dir, "missing"), "不存在"},
+		{dir, "已被其他实例占用"},
+	} {
+		d, err := OpenWorkspace(t.TempDir(), tc.vault, "")
+		if d != nil {
+			release(t, d)
+		}
+		if !errors.Is(err, ErrLibrary) || errors.Is(err, ErrInUse) || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), dir) {
+			t.Error("未隔离挂库失败类型、启动信号和本机路径", tc.want)
+		}
+		// 退出时的附带关闭错误可含路径，启动窗口只能使用前面确定的失败分类。
+		joined := errors.Join(err, &os.PathError{Op: "close", Path: dir, Err: os.ErrPermission})
+		if message := LibraryFailure(joined).Error(); !strings.Contains(message, tc.want) || strings.Contains(message, dir) {
+			t.Error("附带的系统错误改变了用户提示或暴露了路径")
+		}
+	}
+}
 
 func TestWorkspaceThroughAlias(t *testing.T) {
 	tmp := t.TempDir()

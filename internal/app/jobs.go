@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	_ "embed"
 	"encoding/hex"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/Yhltmxh/Zhinian/internal/archive"
 	"github.com/Yhltmxh/Zhinian/internal/local"
+	"github.com/Yhltmxh/Zhinian/internal/model"
 	"github.com/Yhltmxh/Zhinian/internal/policy"
 )
 
@@ -41,10 +43,40 @@ type App struct {
 	policy   *policy.Policy
 	archive  *archive.Archive
 	previews map[string]*selection
-	upload   activeUpload
-	mu       sync.Mutex
-	worker   context.CancelFunc
-	scan     context.CancelFunc
+	// imeDraft 仅持有当前授权修订上的单次接收。任一新的接收决定会令旧版本失效。
+	imeDraft *imeSelection
+	// imeProgress 在任务锁内标记审阅或导出记录的变动，防止读取笔记期间漏掉取消。
+	imeProgress uint64
+	// imeRowKey 专用于本次进程给可加入草稿的候选绑定出处。重启后旧凭据不可重放。
+	imeRowKey string
+	// imePin 串行化单篇定位。字段及结果授权还持有至本次策略决定完成，避免中止同键读取。
+	// 先取 imePin 再取 mu 登记扫描、提交决定。等待和读取原件时不持有 mu。
+	imePin sync.Mutex
+	// 只在 mu 内核对模型设置和临时合成账号，不能用于传输。
+	simulation model.Simulation
+	// imeDemo 只由隔离试用入口启用，普通工作台无法提交或请求模拟回答。
+	imeDemo bool
+	// service 只在启动时装配，正式出口与合成试用、固定演示互斥。
+	service *model.Official
+	// trial 只能由离线测试程序在装配时指定。
+	trial *model.Trial
+	// transfer 只由隔离试用提供。离线测试可在启动前指定独立的计数替身和对应固定样本。
+	transfer model.Transfer
+	fixture  string
+	// 模型等待期间只留可取消的上下文，不持有提交锁和笔记句柄。
+	inFlight modelFlight
+	// imeActive 只调度当前进程完成签收的单次导出。退出后按原证据核对，禁止重发。
+	imeActive imeSlot
+	// imeHold 仅在异常暂停标记落盘失败时保住本进程已发现的外改限制。
+	imeHold string
+	// imeSecret 用于本次启动内确认整对输出。发现目标不符后丢弃。
+	imeSecret string
+	// imeTargetID 是确认对应的目录号，核对已损坏记录时无需接触导出目标。
+	imeTargetID string
+	upload      activeUpload
+	mu          sync.Mutex
+	worker      context.CancelFunc
+	scan        context.CancelFunc
 	// importVersion 只在本实例内比较。持有 mu 时登记可能改变归档历史的交接。
 	importVersion uint64
 	// checkedReceipts 仅由唯一执行循环使用。启动后每个待核对的终态任务只查一轮。
@@ -56,16 +88,28 @@ type App struct {
 	stopped       bool
 	active        activeItem
 	wake          chan struct{}
+	// cleanup 只唤醒本机暂存核对。传输阻塞时不与任务唤醒争用同一条通知。
+	cleanup chan struct{}
+	// cleanupPending 只反映最近一次后台核对，不记录文件名或内容。
+	cleanupPending bool
 }
 
 // New 在已独占的数据目录上装配当前用户的业务入口。目录由启动方管理。
 func New(data *local.Data) *App {
 	p := policy.New(data)
 	return &App{
-		data: data, policy: p, archive: archive.New(data, p),
-		previews: make(map[string]*selection), wake: make(chan struct{}, 1),
+		data: data, policy: p, imeRowKey: rand.Text(), archive: archive.New(data, p),
+		previews: make(map[string]*selection), wake: make(chan struct{}, 1), cleanup: make(chan struct{}, 1),
 		checkedReceipts: make(map[string]bool),
 	}
+}
+
+// NewIMEDemo 仅供显式启动的隔离实例。只为固定合成字段提供标为模拟的离线回答。
+// 目录、词条用途、结果、词典版本和导出仍须分别判权。
+func NewIMEDemo(data *local.Data) *App {
+	a := New(data)
+	a.imeDemo = true
+	return a
 }
 
 // DemoCommand 提交内嵌的三条演示记录。入口不接收任意正文，也不接触两库。

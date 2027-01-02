@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"encoding/json/v2"
+	"reflect"
 	"slices"
 
 	"github.com/Yhltmxh/Zhinian/internal/policy"
@@ -9,8 +11,18 @@ import (
 
 // ConfirmDelivery 在慢读取或编码结束后，核对本次由业务入口产生的原始返回值。
 // 仅用于这些内容的最后移交，不能授权另一次读取。停服、修订变化或清单失效时
-// 调用方必须丢弃整份结果。成功即视为传输已接管，不持锁等待连接。
+// 调用方必须丢弃整份结果。核对词表发现成品外改时给原任务补记暂停。
+// 成功即视为传输已接管，不持锁等待连接。
 func (a *App) ConfirmDelivery(ctx context.Context, result any) error {
+	if v, ok := result.(IMECandidates); ok {
+		return a.deliverCandidates(ctx, v)
+	}
+	if v, ok := result.(ModelPreview); ok {
+		return a.deliverModel(ctx, v)
+	}
+	if v, ok := result.(IMEFields); ok {
+		return a.deliverFields(ctx, v)
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.stopped {
@@ -23,6 +35,182 @@ func (a *App) ConfirmDelivery(ctx context.Context, result any) error {
 	// 长期读权只随策略身份或修订变化。临时清单还有到期、签收等独立失效条件。
 	var before policy.Head
 	switch v := result.(type) {
+	case Chats:
+		current, err := a.listChats(ctx, v.titles)
+		if err != nil {
+			return err
+		}
+		if !reflect.DeepEqual(v, current) {
+			return ErrConflict
+		}
+		before = v.Head
+	case DictionaryEdits:
+		current, err := a.listEdits(ctx, v.Session)
+		if err != nil {
+			return err
+		}
+		if !reflect.DeepEqual(current, v) {
+			return ErrConflict
+		}
+		before = v.Head
+	case DictionaryEdit:
+		proof := newIMEProof()
+		defer proof.close()
+		current, err := a.openEdit(ctx, v.EditRef, proof)
+		if err != nil {
+			return err
+		}
+		if !reflect.DeepEqual(current, v) || !proof.valid() {
+			return ErrConflict
+		}
+		before = v.Head
+	case DictionaryView:
+		proof := newIMEProof()
+		defer proof.close()
+		current, err := a.dictionaryWithProof(ctx, v.plan, proof)
+		if err != nil {
+			return err
+		}
+		if !reflect.DeepEqual(v, current) {
+			return ErrConflict
+		}
+		// 慢读取或重算期间临时接收可能到期，直到核对完整视图后才交接并释放原件。
+		if err = a.policy.CheckLookup(v.Session, v.Intake, false); err != nil {
+			return permissionError(err)
+		}
+		if !proof.valid() {
+			return ErrConflict
+		}
+		before = v.Head
+	case ChatJobs:
+		current, err := a.listChatJobs(ctx)
+		if err != nil {
+			return err
+		}
+		if !reflect.DeepEqual(v, current) {
+			return ErrConflict
+		}
+		before = v.Head
+	case ChatView:
+		current, err := a.chatTurns(ctx, v.Session.ID)
+		if err != nil {
+			return err
+		}
+		if !reflect.DeepEqual(v, current) {
+			return ErrConflict
+		}
+		before = v.Head
+	case ChatPreview:
+		current, _, _, err := a.previewChat(ctx, v.query, &v.Ticket)
+		if err != nil {
+			return err
+		}
+		if !reflect.DeepEqual(v, current) {
+			return ErrConflict
+		}
+		before = v.Head
+	case ModelJobs:
+		// 取消推进任务修订，迟到回执只变更用量，两者都可能保持策略修订不变。
+		current, err := a.listModelJobs(ctx)
+		if err != nil {
+			return err
+		}
+		if !reflect.DeepEqual(v, current) {
+			return ErrConflict
+		}
+		before = v.Head
+	case IMENotes:
+		if v.Head != v.head {
+			return ErrDenied
+		}
+		d, _ := a.location("vault", v.Head.Identity)
+		if d.ID == "" || d.ID != v.root {
+			return ErrDirectory
+		}
+		before = v.Head
+	case IMEExportPreview:
+		proof := newIMEProof()
+		defer proof.close()
+		plan, err := a.imePlan(ctx, v.Query, proof)
+		if err != nil {
+			return err
+		}
+		if !reflect.DeepEqual(plan.preview(), v) || !proof.valid() {
+			return ErrConflict
+		}
+		before = policy.Head{Identity: v.Query.ExpectedIdentity, Revision: v.Query.ExpectedRevision}
+	case IMEExports:
+		current, err := a.listIMEExports(ctx)
+		if err != nil {
+			return err
+		}
+		if v.Head != current.Head || v.Revision != current.Revision || v.Target != current.Target || v.Latest != current.Latest ||
+			v.Blocked != current.Blocked || v.Needed != current.Needed || !slices.Equal(v.Jobs, current.Jobs) {
+			return ErrConflict
+		}
+		before = v.Head
+	case IMEComparison:
+		proof := newIMEProof()
+		defer proof.close()
+		current, err := a.compareIME(ctx, v.IMECompare, proof)
+		if err != nil {
+			return err
+		}
+		if !reflect.DeepEqual(current, v) || !proof.valid() {
+			return ErrDenied
+		}
+		before = v.Head
+	case IMEHistory:
+		b, err := a.imeBook(ctx)
+		if err != nil {
+			return err
+		}
+		if v.Head != b.status.Head || v.Revision != b.revision() || !slices.Equal(v.Versions, b.history().Versions) {
+			return ErrConflict
+		}
+		before = v.Head
+	case IMEOpened:
+		b, err := a.imeBook(ctx)
+		if err != nil {
+			return err
+		}
+		defer b.proof.close()
+		if v.Head != b.status.Head || !b.readable(v.IMERef) {
+			return ErrDenied
+		}
+		if v.Revision != b.revision() {
+			return ErrConflict
+		}
+		current, err := a.openIME(ctx, b, v.IMERef)
+		if err != nil {
+			return err
+		}
+		// 返回对象含可变的行和出处。公开引用可被调用者替换，必须核实交接的整份结果。
+		if !reflect.DeepEqual(current, v) || !b.proof.valid() {
+			return ErrDenied
+		}
+		before = v.Head
+	case IMEPreview:
+		// 接收后到编码完成之间仍可撤销，过期或已用作保存的预览也不能再次交付。
+		if err := a.checkIMEIntake(v.Grant); err != nil {
+			return err
+		}
+		b, err := a.imeBook(ctx)
+		if err != nil {
+			return err
+		}
+		defer b.proof.close()
+		raw, err := json.Marshal(v)
+		if err != nil || checksum(raw) != a.imeDraft.response || v.Version != b.revision()+1 {
+			return ErrConflict
+		}
+		if err := a.confirmDraft(ctx, b, a.imeDraft); err != nil {
+			return err
+		}
+		if _, err := a.policy.Selection(v.Grant); err != nil {
+			return permissionError(err)
+		}
+		before = a.imeDraft.head
 	case Preview:
 		if _, err := a.selection(v.ID); err != nil {
 			return err
@@ -58,8 +246,20 @@ func (a *App) ConfirmDelivery(ctx context.Context, result any) error {
 		}
 		before = v.Head
 	case MessageList:
+		if !v.IMEUnavailable {
+			head, refs, err := a.imeMessageRefs(ctx)
+			if err != nil {
+				return err
+			}
+			if head != v.imeHead {
+				return ErrDenied
+			}
+			if !slices.Equal(v.imeRefs, refs) {
+				return ErrConflict
+			}
+		}
 		if v.BackupsUnavailable {
-			// 权限损坏时只保留任务页同样可查的签收状态，不能带出备份信息。
+			// 备份来源不可用不影响已单独核实的其他来源。
 			return ctx.Err()
 		}
 		if a.backupBlocked {

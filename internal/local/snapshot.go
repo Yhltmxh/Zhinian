@@ -11,6 +11,7 @@ import (
 	"math"
 	"os"
 	"strings"
+	"testing"
 	"time"
 )
 
@@ -186,7 +187,22 @@ func current(dir *os.Root, key string) (Snapshot, string, error) {
 
 // SaveSnapshot 仅更新指定区域和 ID 的私有 JSON。expected 为 0 时必须是新记录。
 // 同步和关闭成功后才发布。返回错误时先重读，不能据错误推断写入一定没有发生。
-func (d *Data) SaveSnapshot(area, id string, expected uint64, body []byte) (s Snapshot, err error) {
+func (d *Data) SaveSnapshot(area, id string, expected uint64, body []byte) (Snapshot, error) {
+	return d.saveSnapshot(area, id, expected, body, nil)
+}
+
+// SaveStagedResponse 只更新原尝试。写入未完成的正文随句柄关闭丢弃，
+// 完整写入后若在轮换槽位前停机，重启只能按原文件身份和摘要清理。
+// current 在持有私有区写锁、确认文件身份后执行，只可复核时限和取消，不得重入目录或等待。
+// 返回 ErrStageExpired 时已拒绝发布并清理临时件，其他错误必须重新核对原件。
+func (d *Data) SaveStagedResponse(id string, expected uint64, body []byte, current func() bool) (Snapshot, error) {
+	if expected == 0 || !validFingerprint(id) || current == nil {
+		return Snapshot{}, errUnsafe
+	}
+	return d.saveSnapshot("attempts", id, expected, body, current)
+}
+
+func (d *Data) saveSnapshot(area, id string, expected uint64, body []byte, canStage func() bool) (s Snapshot, err error) {
 	if !allowedName(id) || expected == math.MaxUint64 || len(body) == 0 || len(body) > SnapshotLimit {
 		return s, errUnsafe
 	}
@@ -198,6 +214,13 @@ func (d *Data) SaveSnapshot(area, id string, expected uint64, body []byte) (s Sn
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if d.observe != nil {
+		defer func() {
+			if err == nil {
+				d.observe(area, s.Revision)
+			}
+		}()
+	}
 	parent, err := d.area(area, true)
 	if err != nil {
 		return s, err
@@ -223,7 +246,13 @@ func (d *Data) SaveSnapshot(area, id string, expected uint64, body []byte) (s Sn
 		return s, ErrRevision
 	}
 	// 轮换更老的一格，已确认的当前代不动。替换前中断仍能查到完整的旧进度。
-	next, _, err := publish(dir, key, expected+1, sum, body)
+	write := replacePrivate
+	if canStage != nil {
+		write = func(dir *os.Root, name string, raw []byte) error {
+			return replaceResponse(dir, key, name, raw, expected+1, d.observe, canStage)
+		}
+	}
+	next, _, err := publish(dir, key, expected+1, sum, body, write)
 	return next, err
 }
 
@@ -237,10 +266,10 @@ func createSnapshot(parent *os.Root, id, key string, body []byte) (Snapshot, err
 	if err != nil {
 		return Snapshot{}, errors.Join(err, parent.Remove(tmp))
 	}
-	_, sum, err := publish(dir, key, 0, "", []byte("null"))
+	_, sum, err := publish(dir, key, 0, "", []byte("null"), replacePrivate)
 	var s Snapshot
 	if err == nil {
-		s, _, err = publish(dir, key, 1, sum, body)
+		s, _, err = publish(dir, key, 1, sum, body, replacePrivate)
 	}
 	err = errors.Join(err, dir.Close())
 	if err == nil {
@@ -252,7 +281,7 @@ func createSnapshot(parent *os.Root, id, key string, body []byte) (Snapshot, err
 	return s, syncDirectory(parent)
 }
 
-func publish(dir *os.Root, key string, rev uint64, previous string, body []byte) (Snapshot, string, error) {
+func publish(dir *os.Root, key string, rev uint64, previous string, body []byte, write func(*os.Root, string, []byte) error) (Snapshot, string, error) {
 	g := generation{Schema: 1, Key: key, Revision: rev, Updated: time.Now().UTC(), Previous: previous, Body: body}
 	record, err := json.Marshal(g)
 	if err != nil {
@@ -261,10 +290,22 @@ func publish(dir *os.Root, key string, rev uint64, previous string, body []byte)
 	sum := digest(record)
 	b, err := json.Marshal(envelope{Record: record, Sum: sum})
 	if err == nil {
-		err = replacePrivate(dir, slot(rev), b)
+		err = write(dir, slot(rev), b)
 	}
 	if err != nil {
 		return Snapshot{}, "", err
 	}
 	return Snapshot{Revision: rev, Updated: g.Updated, Body: body}, sum, nil
+}
+
+// ObserveTestCommits 仅在 Go 测试进程内设置当前实例的强停观测点。
+// 回调在写锁内收到区域和代次，不能重入数据目录或阻塞。除发布完成外，
+// 暂存正文还报告 attempts-writing（短写现场）和 attempts-sealed（发布前）。
+func (d *Data) ObserveTestCommits(visit func(string, uint64)) {
+	if !testing.Testing() {
+		return
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.observe = visit
 }

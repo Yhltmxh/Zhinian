@@ -47,27 +47,44 @@ type UploadTicket struct {
 // PrepareUpload 在读取文件前独立登记一次短期接收决定。
 func (a *App) PrepareUpload(ctx context.Context, cmd UploadCommand) (policy.Receipt, error) {
 	collection, err := archive.ChatGPTCollection(cmd.Collection)
-	if err != nil || !commandKey.MatchString(cmd.RequestKey) || !digestID.MatchString(cmd.ExpectedIdentity) {
+	if err != nil {
 		return policy.Receipt{}, ErrInvalid
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	r, _, err := a.prepareIntake(ctx, cmd.Decision, "chatgpt", collection)
+	return r, err
+}
+
+// 持 a.mu 调用。手填词表和文件上传共用一次接收决定，来源与集合由入口固定。
+func (a *App) prepareIntake(ctx context.Context, cmd Decision, source, collection string) (policy.Receipt, bool, error) {
+	if !commandKey.MatchString(cmd.RequestKey) || !digestID.MatchString(cmd.ExpectedIdentity) {
+		return policy.Receipt{}, false, ErrInvalid
+	}
 	if a.stopped {
-		return policy.Receipt{}, ErrStopped
+		return policy.Receipt{}, false, ErrStopped
 	}
 	if a.backup != "" {
-		return policy.Receipt{}, ErrBackingUp
+		return policy.Receipt{}, false, ErrBackingUp
 	}
 	c := cmd.command(policy.Collect)
-	c.Source, c.Collection = "chatgpt", collection
-	r, _, err := a.policy.Decide(ctx, c)
-	return r, permissionError(err)
+	c.Source, c.Collection = source, collection
+	r, fresh, err := a.policy.Decide(ctx, c)
+	return r, fresh, permissionError(err)
 }
 
 // 只串行化领取和交付，解析时不占用任务锁或权限锁，允许用户立即撤销。
 func (a *App) beginUpload(ctx context.Context, ticket UploadTicket) (context.Context, time.Time, error) {
 	collection, err := archive.ChatGPTCollection(ticket.Collection)
-	if err != nil || !grantName.MatchString(ticket.Grant) {
+	if err != nil {
+		return nil, time.Time{}, ErrInvalid
+	}
+	return a.beginIntake(ctx, ticket.Grant, "chatgpt", collection, chatgpt.InspectTimeout)
+}
+
+// 各入口共用唯一一个在途读取，确保撤销和停服能找到准确的中断对象。
+func (a *App) beginIntake(ctx context.Context, grant, source, collection string, timeout time.Duration) (context.Context, time.Time, error) {
+	if !grantName.MatchString(grant) {
 		return nil, time.Time{}, ErrInvalid
 	}
 	a.mu.Lock()
@@ -78,27 +95,32 @@ func (a *App) beginUpload(ctx context.Context, ticket UploadTicket) (context.Con
 	if a.backup != "" {
 		return nil, time.Time{}, ErrBackingUp
 	}
+	if source == "ime" {
+		if err := a.checkIMEIntake(grant); err != nil {
+			return nil, time.Time{}, err
+		}
+	}
 	count := 0
 	for _, p := range a.previews {
 		if p.view.Collection != 0 {
 			count++
 		}
 	}
-	if a.upload.cancel != nil || count >= 2 {
+	if a.upload.cancel != nil || source == "chatgpt" && count >= 2 {
 		return nil, time.Time{}, ErrUploadBusy
 	}
-	unlock, err := a.policy.Acquire(ctx, policy.Access{Action: policy.Collect, Grant: ticket.Grant, Source: "chatgpt", Collection: collection})
+	unlock, err := a.policy.Acquire(ctx, policy.Access{Action: policy.Collect, Grant: grant, Source: source, Collection: collection})
 	if err != nil {
 		return nil, time.Time{}, permissionError(err)
 	}
 	unlock()
-	until, err := a.policy.Selection(ticket.Grant)
+	until, err := a.policy.Selection(grant)
 	if err != nil {
-		a.policy.EndSelection(ticket.Grant)
+		a.policy.EndSelection(grant)
 		return nil, time.Time{}, permissionError(err)
 	}
-	readCtx, cancel := context.WithDeadline(ctx, minTime(until, time.Now().Add(chatgpt.InspectTimeout)))
-	a.upload = activeUpload{grant: ticket.Grant, cancel: cancel}
+	readCtx, cancel := context.WithDeadline(ctx, minTime(until, time.Now().Add(timeout)))
+	a.upload = activeUpload{grant: grant, cancel: cancel}
 	return readCtx, until, nil
 }
 
@@ -211,7 +233,7 @@ func interruptRead(ctx context.Context, source io.Reader) func() {
 	}
 }
 
-// 调用方持有 a.mu。交出标题之前必须复核仍然有效，失败信息不得夹带文件细节。
+// 调用方持有 a.mu。交出预览之前必须复核仍然有效，失败信息不得夹带文件细节。
 func (a *App) finishUpload(ctx context.Context, id string, err error) error {
 	defer a.upload.cancel()
 	a.upload = activeUpload{}
@@ -222,7 +244,9 @@ func (a *App) finishUpload(ctx context.Context, id string, err error) error {
 		return ctx.Err()
 	case errors.Is(err, ErrStorage):
 		return ErrStorage
-	case errors.Is(err, chatgpt.ErrLimit):
+	case errors.Is(err, ErrInvalid):
+		return ErrInvalid
+	case errors.Is(err, chatgpt.ErrLimit), errors.Is(err, ErrUploadLimit):
 		return ErrUploadLimit
 	case err != nil:
 		return ErrUploadFormat

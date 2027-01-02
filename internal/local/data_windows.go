@@ -33,9 +33,14 @@ func resolveDir(path string) (dir string, err error) {
 		return "", err
 	}
 	defer func() { err = errors.Join(err, f.Close()) }()
+	return directoryPath(f)
+}
+
+// 目录身份、权限和最终位置须能在同一打开句柄上核实。
+func directoryPath(f *os.File) (string, error) {
 	h := windows.Handle(f.Fd())
 	var fs [32]uint16
-	if err = windows.GetVolumeInformationByHandle(h, nil, 0, nil, nil, nil, &fs[0], uint32(len(fs))); err != nil {
+	if err := windows.GetVolumeInformationByHandle(h, nil, 0, nil, nil, nil, &fs[0], uint32(len(fs))); err != nil {
 		return "", err
 	}
 	final, err := normalizedName(h)

@@ -19,6 +19,8 @@ type binding struct {
 	Previous string `json:"previous,omitzero"`
 	// Seen 是上次发现的文件身份与完整摘要。
 	Seen local.Baseline `json:"seen"`
+	// Continuity 在发现移动、同名换入、外改或失联后恢复时更新。旧选择不能因移回而复活。
+	Continuity string `json:"continuity,omitzero"`
 	// Written 仅由实际助手写入回执建立。缺失时永不自动更新。
 	Written local.Baseline `json:"written,omitzero"`
 	// Protection 非空后必须持续保留，重新同意一次也不清除。
@@ -86,6 +88,9 @@ func reconcile(prior []binding, current []observation, set local.MarkdownSet) []
 			records = append(records, b)
 		}
 		b := &records[index]
+		if index < len(prior) && (prior[index].Missing || b.Path != file.path || b.Seen != file.base) {
+			b.Continuity = rand.Text()
+		}
 		b.observe(file, duplicates)
 	}
 	for i := range records {

@@ -1,17 +1,21 @@
-/** 已配对的只读查询。消息和提醒偏好共用可见性、超时、重新核实与会话清理。 */
+/** 已配对的状态查询。共用可见性、超时、重新核实与会话清理。 */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { feedback, request, SessionExpired } from "./api.ts";
 
 /** 查询参数在同一用途和配对期间保持稳定，不含凭据、可执行命令或用户输入。 */
 interface Query<T> {
-  /** 同源只读入口。 */
+  /** 同源查询入口，核对时可补记异常。 */
   path: string;
+  /** 核查可能补记异常时须以同源 POST 提交空对象，不能重发用户命令。 */
+  postEmpty?: true;
+  /** 只读查询所需的不透明标识，不放入地址、广播或存储。 */
+  lookup?: Readonly<Record<string, string | number>>;
   /** 每次读取都校验完整响应。 */
   parse: (value: unknown) => T;
   /** 对应查询需要失效重读的跨页通知，无需传递数据。 */
   channel: string;
-  /** 本轮结束后开始计时，避免并行堆积。单位为毫秒。 */
-  interval: number;
+  /** 按本轮已核实的进度决定下次等待的毫秒数。查询失败时以空值回到低频。 */
+  interval: number | ((latest: T | null) => number);
   /** 超时后隐藏旧结果，仅向当前页面报告固定提示。 */
   timeout: string;
 }
@@ -51,15 +55,17 @@ export function useVisibleQuery<T>(
       const control = new AbortController();
       pending = control;
       const timeout = AbortSignal.timeout(8000);
+      let latest: T | null = null;
       void request(
         source.path,
         token,
-        undefined,
+        source.postEmpty ? {} : source.lookup,
         AbortSignal.any([control.signal, timeout]),
       )
         .then((value) => {
           if (control.signal.aborted) return;
-          setResult({ source, data: source.parse(value), error: "" });
+          latest = source.parse(value);
+          setResult({ source, data: latest, error: "" });
         })
         .catch((err: unknown) => {
           if (control.signal.aborted) return;
@@ -76,8 +82,12 @@ export function useVisibleQuery<T>(
           });
         })
         .finally(() => {
-          if (!control.signal.aborted)
-            timer = window.setTimeout(read, source.interval);
+          if (control.signal.aborted) return;
+          const { interval } = source;
+          timer = window.setTimeout(
+            read,
+            typeof interval === "number" ? interval : interval(latest),
+          );
         });
     }
     function refresh() {

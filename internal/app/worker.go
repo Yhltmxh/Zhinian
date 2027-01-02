@@ -27,12 +27,25 @@ func (a *App) Run(ctx context.Context) error {
 	ctx, a.worker = context.WithCancel(ctx)
 	a.mu.Unlock()
 	defer a.Stop()
+	defer a.watchResponses(ctx)()
 	if err := a.recoverBackups(ctx); err != nil {
 		a.holdBackups()
 	}
+	a.recoverIME(ctx)
 	tick := time.NewTicker(20 * time.Second)
 	defer tick.Stop()
 	for ctx.Err() == nil {
+		// 只有本进程新签收的词表才可执行。进度无法核实会保留原记录待核对。
+		if err := a.runIMEExport(ctx); err != nil && ctx.Err() != nil {
+			return nil
+		}
+		// 单个模型任务损坏不阻塞已签收的其他业务。下轮只能按已落稳的证据恢复。
+		if err := a.runChats(ctx); err != nil && ctx.Err() != nil {
+			return nil
+		}
+		if err := a.runModels(ctx); err != nil && ctx.Err() != nil {
+			return nil
+		}
 		if err := a.runBackup(ctx); err != nil {
 			a.holdBackups()
 		}
@@ -68,7 +81,7 @@ func (a *App) Run(ctx context.Context) error {
 	return nil
 }
 
-// Stop 先停接单再中断在途等待。归档与演示可在重启后续办，手动备份只核对现场。可重复调用。
+// Stop 先停接单再中断在途等待。归档与演示可在重启后续办，手动备份和词表导出只核对现场。可重复调用。
 // 显式取消业务任务是独立操作。Stop 不等待，启动者仍须等待 Run 返回。
 func (a *App) Stop() {
 	a.mu.Lock()
@@ -96,6 +109,9 @@ func (a *App) stopLocked() {
 	if a.upload.cancel != nil {
 		a.upload.cancel()
 	}
+	a.dropIME()
+	a.endIME()
+	a.imeSecret = ""
 	for id := range a.previews {
 		a.dropPreview(id)
 	}

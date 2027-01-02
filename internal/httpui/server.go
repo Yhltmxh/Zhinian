@@ -170,6 +170,9 @@ func (s *Server) allowed(r *http.Request) bool {
 	if r.URL.Path == "/api/imports/inspect" {
 		return single(r, "Content-Type", "application/octet-stream") && len(r.Header.Values("Content-Encoding")) == 0 && len(r.Header.Values("Content-Disposition")) == 0
 	}
+	if (strings.HasPrefix(r.URL.Path, "/api/ime/") || strings.HasPrefix(r.URL.Path, "/api/chat/")) && (len(r.Header.Values("Content-Encoding")) != 0 || len(r.Header.Values("Content-Disposition")) != 0) {
+		return false
+	}
 	return single(r, "Content-Type", "application/json")
 }
 
@@ -206,10 +209,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("X-DNS-Prefetch-Control", "off")
 	w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
 	w.Header().Set("X-Frame-Options", "DENY")
 	// 上传提前拒绝或取消时不为复用连接继续读取剩余正文。
-	if r.URL.Path == "/api/imports/inspect" {
+	if r.URL.Path == "/api/imports/inspect" || r.URL.Path == "/api/ime/preview" {
 		w.Header().Set("Connection", "close")
 	}
 	if !s.allowed(r) {
@@ -252,7 +256,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// token 只交付本次页面，30 分钟内有效，不写 Cookie。
-		reply(w, 200, map[string]string{"token": token})
+		session := map[string]string{"token": token}
+		if s.App != nil && s.App.ChatHome() {
+			session["home"] = "chat"
+		}
+		reply(w, 200, session)
 		return
 	}
 	if r.Method == "POST" && r.URL.Path == "/api/ticket" {
@@ -277,6 +285,18 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method == "POST" && r.URL.Path == "/api/runtime/stop" {
 		s.stop(w, r)
+		return
+	}
+	if strings.HasPrefix(r.URL.Path, "/api/chat/") {
+		s.chat(w, r)
+		return
+	}
+	if strings.HasPrefix(r.URL.Path, "/api/ime/") {
+		s.ime(w, r)
+		return
+	}
+	if r.URL.Path == "/api/settings/models" || r.URL.Path == "/api/settings/credentials" || r.URL.Path == "/api/settings/model-key" {
+		s.models(w, r)
 		return
 	}
 	if r.URL.Path == "/api/settings/reminders" {

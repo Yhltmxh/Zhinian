@@ -1,0 +1,73 @@
+{
+  "snapshots": [
+    "0.17.4/1.13.1/fe40df58703cb7f0c98bdb6a9e2f62cdb1a9744d",
+    "0.18.0/1.18.0/1b6b7d8f02889df9a7fb17e6597bcb4b3835c8f9"
+  ],
+  "bare": {
+    "translators": ["table_translator@custom_phrase"],
+    "custom": "custom_phrase"
+  },
+  "mounted": {
+    "packs": ["zhinian"],
+    "translators": ["table_translator@custom_phrase", "table_translator@zhinian_phrase"],
+    "custom": "custom_phrase",
+    "phrase": {
+      "dictionary": "",
+      "user_dict": "zhinian_phrase",
+      "db_class": "stabledb",
+      "enable_completion": false,
+      "enable_sentence": false,
+      "initial_quality": 5
+    }
+  },
+  "unmounted": {
+    "translators": ["table_translator@custom_phrase"],
+    "custom": "custom_phrase"
+  },
+  "patched": {
+    "packs": ["ice_user"],
+    "translators": ["table_translator@custom_phrase"],
+    "custom": "my_phrases",
+    "pageSize": 7,
+    "spelling": 6
+  },
+  "merged": {
+    "packs": ["ice_user", "zhinian"],
+    "translators": ["table_translator@custom_phrase", "table_translator@zhinian_phrase"],
+    "custom": "my_phrases",
+    "pageSize": 7,
+    "spelling": 6,
+    "phrase": {
+      "dictionary": "",
+      "user_dict": "zhinian_phrase",
+      "db_class": "stabledb",
+      "enable_completion": false,
+      "enable_sentence": false,
+      "initial_quality": 5
+    }
+  },
+  "removed": {
+    "packs": ["ice_user"],
+    "translators": ["table_translator@custom_phrase"],
+    "custom": "my_phrases",
+    "pageSize": 7,
+    "spelling": 6
+  },
+  "nineKeys": {
+    "packs": ["zhinian"],
+    "phrase": {
+      "dictionary": "",
+      "user_dict": "zhinian_phrase",
+      "db_class": "stabledb",
+      "enable_completion": false,
+      "enable_sentence": false,
+      "initial_quality": 5
+    }
+  },
+  "old": {
+    "yunshanjue": "云杉珏",
+    "oldcode": "原有自定义短语",
+    "znlj": "合成旧句",
+    "znhx": "合成同码旧句"
+  }
+}

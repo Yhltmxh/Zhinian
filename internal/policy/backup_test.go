@@ -123,3 +123,15 @@ func TestManualBackupWithoutHistoryAndRevocation(t *testing.T) {
 		t.Fatal("撤销后仍允许发布", err)
 	}
 }
+
+func TestChatEvidenceDoesNotEnterLegacyBackup(t *testing.T) {
+	p := accessPolicy(t, t.TempDir())
+	session := strings.Repeat("5", 64)
+	var excluded []string
+	for i, action := range []Action{Store, Read, Collect} {
+		grant := approve(t, p, LocalCommand{Action: action, Source: "chat", Collection: "offline", Records: []string{session}, ExpectedRevision: uint64(i), RequestKey: strings.Repeat([]string{"1", "2", "3"}[i], 32)})
+		excluded = append(excluded, grant.ID)
+	}
+	revoked := approve(t, p, LocalCommand{Action: Revoke, Grant: excluded[1], RequestKey: strings.Repeat("4", 32), ExpectedRevision: 3})
+	checkIMEBackup(t, p, 4, append(excluded, revoked.ID, session, `"chat"`)...)
+}

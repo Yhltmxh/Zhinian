@@ -13,6 +13,9 @@ import { Messages } from "./messages/Messages.tsx";
 import { useMessages } from "./messages/useMessages.ts";
 import { reminderBadge } from "./messages/references.ts";
 import { useReminders } from "./settings/useReminders.ts";
+import { Chat } from "./chat/Chat.tsx";
+import type { ChatReturn } from "./chat/Daily.tsx";
+import { Workbench } from "./ime/Workbench.tsx";
 import { Settings } from "./settings/Settings.tsx";
 import { useStop } from "./settings/Stop.tsx";
 
@@ -40,7 +43,7 @@ interface PairProps {
   /** 会话失效后说明重新配对的原因。 */
   reason: string;
   /** 仅在后台返回有效会话后切换到工作台。 */
-  onPair: (token: string) => void;
+  onPair: (session: Awaited<ReturnType<typeof pair>>) => void;
 }
 
 function Pair({ reason, onPair }: PairProps) {
@@ -114,29 +117,34 @@ function Pair({ reason, onPair }: PairProps) {
 const pages = [
   ["sources", "数据源"],
   ["archive", "归档"],
+  ["chat", "对话"],
+  ["ime", "词表"],
   ["tasks", "任务"],
   ["messages", "消息中心"],
   ["settings", "设置"],
 ] as const;
 
-function currentPage() {
+function currentPage(live: boolean) {
   return (
-    pages.find(([id]) => window.location.hash === "#" + id)?.[0] ?? "sources"
+    pages.find(([id]) => window.location.hash === "#" + id)?.[0] ??
+    (live ? "chat" : "sources")
   );
 }
 
 function App() {
-  const [token, setToken] = useState("");
+  const [session, setSession] = useState<Awaited<
+    ReturnType<typeof pair>
+  > | null>(null);
   const [reason, setReason] = useState("");
   const expire = useCallback(() => {
     setReason("本次配对已过期，请获取新配对码。");
-    setToken("");
+    setSession(null);
   }, []);
-  const { stop, notice } = useStop(token, expire);
+  const { stop, notice } = useStop(session?.token ?? "", expire);
   // 从浏览器返回缓存还原时也不能展示曾经配对的内容。
   useEffect(() => {
     const clear = () => {
-      setToken("");
+      setSession(null);
       setReason("请重新配对后查看。");
     };
     window.addEventListener("pagehide", clear);
@@ -152,12 +160,13 @@ function App() {
         </section>
       </main>
     );
-  if (!token) return <Pair reason={reason} onPair={setToken} />;
-  return <Workspace token={token} expire={expire} stop={stop} />;
+  if (!session) return <Pair reason={reason} onPair={setSession} />;
+  return <Workspace {...session} expire={expire} stop={stop} />;
 }
 
 /** 只有当前配对有效时才挂载工作台。退出时一起销毁在途查询、签收选择和提醒。 */
 interface WorkspaceProps {
+  /** 配对时选择的首页。发送时另核实模式、设置和许可。 */ live: boolean;
   /** 配对取得的本机会话，不进入导航记录。 */
   token: string;
   /** 收到过期响应时卸载整个工作台。 */
@@ -166,13 +175,65 @@ interface WorkspaceProps {
   stop: () => void;
 }
 
-function Workspace({ token, expire, stop }: WorkspaceProps) {
-  const [page, setPage] = useState(currentPage);
+function Workspace({ token, expire, stop, live }: WorkspaceProps) {
+  const [page, setPage] = useState(() => currentPage(live));
+  const imeDirty = useRef(false);
+  const chatDirty = useRef(false);
+  const pause = useRef<(() => ChatReturn) | null>(null);
+  const [resume, keep] = useState<ChatReturn | null>(null);
+  const markChat = useCallback((dirty: boolean) => {
+    chatDirty.current = dirty;
+  }, []);
+  const markDirty = useCallback((dirty: boolean) => {
+    imeDirty.current = dirty;
+  }, []);
   useEffect(() => {
-    const show = () => setPage(currentPage());
+    // 对话去设置时依然可能有未发送的内容，刷新和关闭仍须提醒。
+    function closing(e: BeforeUnloadEvent) {
+      if (chatDirty.current) {
+        e.preventDefault();
+        e.returnValue = true;
+      }
+    }
+    window.addEventListener("beforeunload", closing);
+    return () => window.removeEventListener("beforeunload", closing);
+  }, []);
+  useEffect(() => {
+    // 对话只在重新挂载时接收草稿，不能让以后离开其他模块时再恢复旧副本。
+    if (page === "chat") keep(null);
+    const show = () => {
+      const next = currentPage(live);
+      if (page === next) return;
+      const saved = next === "settings" ? pause.current?.() : null;
+      if (!saved && next !== "chat" && chatDirty.current) {
+        if (
+          !window.confirm(
+            "还有未提交的对话内容。离开将丢失本页草稿，仍要离开吗？",
+          )
+        ) {
+          history.replaceState(null, "", "#" + page);
+          return;
+        }
+        chatDirty.current = false;
+      }
+      if (next !== "ime" && imeDirty.current) {
+        // 站内导航不会触发 beforeunload，返回或前进也得在卸载草稿前询问。
+        if (
+          !window.confirm(
+            "词表有未保存的内容。离开将丢失本页改动，仍要离开吗？",
+          )
+        ) {
+          history.replaceState(null, "", "#ime");
+          return;
+        }
+        imeDirty.current = false;
+      }
+      if (next !== "chat") keep(saved ?? null);
+      setPage(next);
+    };
     window.addEventListener("hashchange", show);
     return () => window.removeEventListener("hashchange", show);
-  }, []);
+  }, [live, page]);
   // 本次配对内保留待核对的签收决定。切页丢弃临时标题和原文，不自动重放。
   const [backup, setBackup] = useState<BackupCommand | null>(null);
   const [saving, setSaving] = useState<SaveCommand | null>(null);
@@ -225,19 +286,32 @@ function Workspace({ token, expire, stop }: WorkspaceProps) {
       </header>
       <LocalDecisions>
         <main className="workspace">
-          {page === "settings" ? (
+          {page === "chat" ? (
+            <Chat
+              token={token}
+              live={live}
+              expire={expire}
+              onDirty={markChat}
+              pause={pause}
+              resume={resume}
+            />
+          ) : page === "ime" ? (
+            <Workbench token={token} expire={expire} onDirty={markDirty} />
+          ) : page === "settings" ? (
             <Settings
               token={token}
               expire={expire}
               stop={stop}
               reminders={reminders}
+              returnToChat={!!resume?.setup}
             />
           ) : page === "messages" ? (
             <Messages
               inbox={inbox}
               open={(item) => {
-                if (item.kind !== "backup") return openTask(item.id);
-                history.pushState({ backup: item.id }, "", "#tasks");
+                if (item.kind !== "ime" && item.kind !== "backup")
+                  return openTask(item.id);
+                history.pushState({ [item.kind]: item.id }, "", "#tasks");
                 setPage("tasks");
               }}
             />

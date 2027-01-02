@@ -13,14 +13,35 @@ export interface Head {
 export interface Grant {
   /** 对应一次明确授权，撤销时按此编号定位。 */
   id: string;
-  /** 临时接收、永久保存或本机阅读。 */
-  action: "collect" | "store" | "read";
+  /** 临时接收、永久保存、本机阅读、单次词表导出、演示批准、离线派发或正式外发。 */
+  action:
+    | "collect"
+    | "store"
+    | "read"
+    | "export"
+    | "simulate"
+    | "offline"
+    | "outbound";
   /** 已识别的数据源。 */
-  source: "example" | "chatgpt" | "markdown";
+  source:
+    | "example"
+    | "chatgpt"
+    | "markdown"
+    | "ime"
+    | "ime-note"
+    | "ime-result"
+    | "ime-model"
+    | "chat"
+    | "model-response"
+    | "chat-model";
   /** 限定同源内的集合。 */
   collection: string;
   /** 仍被许可覆盖的版本数。整库许可仅覆盖一个根目录。 */
   count: number;
+  /** 保存和读取按词表版本授权，导出标记本次输出版本。 */
+  imeVersion?: number;
+  /** 演示批准、离线派发、正式外发与单次暂存设截止时刻，以 Unix 秒计。 */
+  expires?: number;
   /** 当初确认的时刻。 */
   time: string;
 }
@@ -73,7 +94,50 @@ export function sourceScope(source: unknown, collection: unknown) {
 }
 
 /** 许可与原话使用同一集合号，方便撤销前对照。 */
-export function sourceLabel(value: Pick<Grant, "source" | "collection">) {
+export function sourceLabel(
+  value: Pick<Grant, "source" | "collection" | "imeVersion"> &
+    Partial<Pick<Grant, "action">>,
+) {
+  if (value.source === "model-response") {
+    const step =
+      value.collection === "chat.ask"
+        ? "普通问答"
+        : value.collection === "dictionary.intent"
+          ? "词典意图理解"
+          : "词条建议";
+    return step + " · 本机暂存";
+  }
+  if (value.source === "chat") return "本机会话";
+  if (value.action === "outbound")
+    return (
+      (value.source === "ime-model"
+        ? "词典建议"
+        : value.collection === "dictionary.intent"
+          ? "词典意图理解"
+          : "普通问答") + " · 模型外发"
+    );
+  if (value.source === "chat-model")
+    return value.collection === "dictionary.intent"
+      ? "词典意图理解 · 仅本机"
+      : "普通问答 · 仅本机";
+  if (value.source === "ime-model") return "词典建议 · 仅本机";
+  if (value.source === "ime-result")
+    return (
+      (value.collection === "local"
+        ? "本地挑词"
+        : value.collection === "live"
+          ? "模型建议"
+          : value.collection === "offline"
+            ? "离线派发建议"
+            : "模拟建议") + " · 处理结果"
+    );
+  if (value.source === "ime-note")
+    return "词条用途 · " + (value.collection === "title" ? "标题" : "标签");
+  if (value.source === "ime")
+    return (
+      "输入法词表" +
+      (value.imeVersion ? " · 第 " + value.imeVersion + " 版" : "")
+    );
   if (value.source === "markdown")
     return value.collection === "vault"
       ? "主库全部 Markdown"
@@ -88,13 +152,107 @@ function grant(v: unknown): Grant {
   const { id, action, source, collection, time } = v;
   if (
     !grantID(id) ||
-    (action !== "store" && action !== "read" && action !== "collect") ||
+    (action !== "store" &&
+      action !== "read" &&
+      action !== "collect" &&
+      action !== "export" &&
+      action !== "simulate" &&
+      action !== "offline" &&
+      action !== "outbound") ||
     !instant(time) ||
     !count(v.count) ||
     v.count > 1000 ||
     (action === "collect") !== (v.count === 0)
   )
     return invalid();
+  if (
+    source === "model-response" ||
+    action === "simulate" ||
+    action === "offline" ||
+    action === "outbound"
+  ) {
+    const at = Math.floor(Date.parse(time) / 1000);
+    if (
+      Object.keys(v).length !== 7 ||
+      !(
+        (source === "model-response" &&
+          action === "store" &&
+          v.count === 1 &&
+          (collection === "chat.ask" ||
+            collection === "dictionary.intent" ||
+            collection === "dictionary.suggest")) ||
+        (source === "ime-model" && collection === "dictionary") ||
+        (source === "chat-model" &&
+          (collection === "chat.ask" || collection === "dictionary.intent") &&
+          (action === "offline" || action === "outbound") &&
+          v.count === 1)
+      ) ||
+      v.count > 65 ||
+      !count(v.expires) ||
+      v.expires <= at ||
+      v.expires > at + 900
+    )
+      return invalid();
+    return {
+      id,
+      action,
+      source,
+      collection,
+      time,
+      count: v.count,
+      expires: v.expires,
+    };
+  }
+  if ("expires" in v) return invalid();
+  if (source === "ime") {
+    if (collection !== "personal") return invalid();
+    if (action !== "collect") {
+      if (!count(v.imeVersion) || v.imeVersion === 0 || v.count !== 1)
+        return invalid();
+      return {
+        id,
+        action,
+        source,
+        collection,
+        time,
+        count: v.count,
+        imeVersion: v.imeVersion,
+      };
+    }
+    if ("imeVersion" in v) return invalid();
+    return { id, action, source, collection, time, count: v.count };
+  }
+  if (action === "export" || "imeVersion" in v) return invalid();
+  if (source === "chat") {
+    if (
+      collection !== "offline" ||
+      v.count !== (action === "collect" ? 0 : 1) ||
+      Object.keys(v).length !== 6
+    )
+      return invalid();
+    return { id, action, source, collection, count: v.count, time };
+  }
+  if (source === "ime-result") {
+    if (
+      (action !== "read" && action !== "store") ||
+      v.count !== 1 ||
+      (collection !== "local" &&
+        collection !== "sample" &&
+        collection !== "offline" &&
+        collection !== "live")
+    )
+      return invalid();
+    return { id, action, source, collection, time, count: 1 };
+  }
+  if (source === "ime-note") {
+    if (
+      action !== "read" ||
+      v.count !== 1 ||
+      (collection !== "title" && collection !== "tag")
+    )
+      return invalid();
+    return { id, action, source, collection, time, count: 1 };
+  }
   if (source === "markdown") {
     if (
       action !== "read" ||
@@ -113,15 +271,48 @@ function grant(v: unknown): Grant {
   };
 }
 
+// 单次任务的派发和暂存共用一次修订。只有用途、签收时刻和到期时间都匹配时才能合并计数。
+// 两项独立失效，重启后还可能只剩暂存。这里的计数只检查清单，不用于授权。
+function grantRevisions(grants: Grant[]) {
+  const key = (g: Grant) =>
+    [
+      g.source === "ime-model" ? "dictionary.suggest" : g.collection,
+      g.time,
+      g.expires,
+    ].join("|");
+  const sends = new Map<string, number>();
+  for (const g of grants)
+    if (g.action === "offline" || g.action === "outbound")
+      sends.set(key(g), (sends.get(key(g)) ?? 0) + 1);
+  let revisions = grants.length;
+  for (const g of grants)
+    if (g.source === "model-response") {
+      const available = sends.get(key(g)) ?? 0;
+      if (available) {
+        sends.set(key(g), available - 1);
+        revisions--;
+      }
+    }
+  return revisions;
+}
+
 /** 确认清单和策略版本相符，避免把不可识别的许可当成可撤销对象。 */
 export function permissions(value: unknown): Permissions {
   if (!record(value) || !record(value.head) || !Array.isArray(value.grants))
     return invalid();
   const { identity, revision } = value.head;
-  if (!digest(identity) || !count(revision) || value.grants.length > revision)
+  if (
+    !digest(identity) ||
+    !count(revision) ||
+    value.grants.length > 2 * revision
+  )
     return invalid();
   const grants = value.grants.map(grant);
-  if (new Set(grants.map((g) => g.id)).size !== grants.length) return invalid();
+  if (
+    grantRevisions(grants) > revision ||
+    new Set(grants.map((g) => g.id)).size !== grants.length
+  )
+    return invalid();
   const previews = value.previews;
   if (previews === undefined) return { head: { identity, revision }, grants };
   if (
@@ -139,13 +330,16 @@ export function permissions(value: unknown): Permissions {
   return { head: { identity, revision }, grants, previews };
 }
 
-/** 按后台相同的本机命名规则核对响应归属，归档任务、备份与许可有独立编号。不能凭此推断已经获准。 */
-export async function expectedID(original: Decision, kind: "G" | "J" | "B") {
+/** 按后台相同的本机命名规则核对响应归属，归档任务、备份、词表导出与许可有独立编号。不能凭此推断已经获准。 */
+export async function expectedID(
+  original: Decision,
+  kind: "G" | "J" | "B" | "E",
+) {
   const identity = kind === "G" ? original.expectedIdentity + "\0" : "";
   const input = new TextEncoder().encode(
     identity +
       "local\0" +
-      (kind === "B" ? "backup\0" : "") +
+      (kind === "B" ? "backup\0" : kind === "E" ? "ime-export\0" : "") +
       original.requestKey,
   );
   const bytes = new Uint8Array(await crypto.subtle.digest("SHA-256", input));

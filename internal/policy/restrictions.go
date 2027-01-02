@@ -120,7 +120,7 @@ func (a Action) canEnd(prior Action) bool {
 	case DropRule:
 		return prior == ArchiveOnly
 	case Revoke:
-		return prior == Collect || prior == Read || prior == Store || prior == Backup
+		return prior == Collect || prior == Read || prior == Store || prior == Backup || prior == Export || prior == Simulate || prior.dispatch()
 	}
 	return false
 }

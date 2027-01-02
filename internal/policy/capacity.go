@@ -19,6 +19,9 @@ func (d decisions) fits(size int) bool {
 			active--
 		} else if e.Command.Action != Classify {
 			active++
+			if e.Command.Simulation != nil && e.Command.Simulation.Stage {
+				active++
+			}
 		}
 	}
 	return active >= 0 && size <= local.SnapshotLimit-active*revokeBytes

@@ -1,0 +1,220 @@
+/* 设置和预览共用工作台色彩。端点只作文本，窄窗不截断接收方与字段。 */
+.model-settings > p,
+.model-edit p,
+.model-preview p,
+.model-preview h4,
+.model-preview ul {
+  margin-block: 10px;
+}
+.model-edit,
+.model-fields {
+  min-width: 0;
+  padding: 0;
+  margin: 16px 0;
+  border: none;
+}
+.model-edit legend,
+.model-fields legend {
+  padding: 0;
+  font-weight: 650;
+}
+.model-fields {
+  border-top: 1px solid var(--line);
+}
+.model-fields legend {
+  padding-right: 12px;
+}
+.model-settings,
+.model-preview,
+.trial-consent {
+  overflow-wrap: anywhere;
+}
+.provider-choice {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-block: 12px 8px;
+}
+.provider-choice button[aria-pressed="true"] {
+  color: var(--paper);
+  background: var(--ink);
+  border-color: var(--ink);
+}
+.model-endpoint + small {
+  margin-top: -8px;
+  color: var(--muted);
+}
+.model-fields > div {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  margin: 12px 0;
+}
+.model-fields input,
+.model-endpoint textarea,
+.model-fields select {
+  display: block;
+  width: 100%;
+  margin-top: 4px;
+}
+.model-endpoint {
+  grid-column: 1/-1;
+}
+.model-preview {
+  border: 1px solid var(--line);
+  padding: clamp(12px, 2vw, 20px);
+  border-radius: 12px;
+  margin-top: 12px;
+  background: var(--paper);
+}
+.model-preview ul {
+  padding-left: 18px;
+}
+.model-preview li {
+  white-space: pre-wrap;
+}
+.model-preview .model-target {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 6px 18px;
+  margin: 14px 0;
+}
+.model-target dt {
+  color: var(--muted);
+}
+.model-target dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 620px) {
+  .model-fields > div,
+  .model-preview .model-target {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .model-target dd {
+    margin-bottom: 6px;
+  }
+}
+
+.model-dispatch,
+.model-summary {
+  padding: 14px;
+  border-radius: 10px;
+  margin-block: 16px;
+  background: var(--soft);
+}
+.model-dispatch > h4 {
+  margin-top: 0;
+}
+.model-dispatch > button {
+  margin-top: 12px;
+}
+.model-jobs article,
+.model-review {
+  border-top: 1px solid var(--line);
+  margin-block: 16px 0;
+  padding-top: 16px;
+}
+.model-jobs h3 {
+  margin: 0;
+}
+.model-jobs article p,
+.model-jobs article .row + p {
+  margin-block: 6px;
+}
+.model-jobs article .row:last-child {
+  margin-top: 10px;
+}
+.model-jobs dd {
+  margin: 0 0 6px;
+  overflow-wrap: anywhere;
+}
+.model-jobs dt {
+  color: var(--muted);
+}
+.model-jobs summary {
+  cursor: pointer;
+}
+.model-usage {
+  font-variant-numeric: tabular-nums;
+}
+
+.credential-section {
+  margin-block: 18px;
+}
+.credential-slot {
+  margin: 12px 0;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.credential-slot small {
+  display: block;
+  color: var(--muted);
+  margin: 6px 0 12px;
+}
+/* 支持按内容定高时宽窗只占一行，其他浏览器保留三行以展示完整地址。 */
+.model-endpoint textarea {
+  field-sizing: content;
+  resize: none;
+  padding: 6px 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.model-endpoint textarea:read-only,
+.model-fields input:read-only {
+  background: var(--soft);
+}
+
+.trial-consent {
+  min-inline-size: 0;
+  margin: 0;
+  padding: 12px 16px 16px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--paper);
+}
+.trial-consent legend {
+  padding-inline: 6px;
+  font-weight: 650;
+}
+.trial-consent .ime-choice {
+  display: flex;
+  margin: 10px 0;
+  gap: 8px;
+  align-items: start;
+}
+.trial-consent .ime-choice input {
+  flex: none;
+}
+.trial-consent p {
+  margin: 0 0 8px;
+}
+.trial-consent button {
+  margin-top: 6px;
+}
+
+.receipt-ids code {
+  overflow-wrap: anywhere;
+  font-size: 0.9em;
+}
+
+.key-controls form {
+  display: grid;
+  gap: 10px;
+  margin-block: 12px;
+}
+.key-controls label {
+  display: grid;
+  gap: 4px;
+  font-weight: 600;
+}
+.key-controls input {
+  width: 100%;
+  min-width: 0;
+  background: var(--paper);
+}
+.key-controls small {
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}

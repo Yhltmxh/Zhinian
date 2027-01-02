@@ -89,3 +89,96 @@ test("旧修订、隔离和保存不明分别提示先核对，拒绝信息不�
   status = 503;
   await assert.rejects(call(), /先.*任务/);
 });
+
+test("词条来源和处理结果区分撤权、检查占用与过期决定，不回显原因正文", async (t) => {
+  let status = 403,
+    error = "private_marker";
+  t.mock.method(globalThis, "fetch", async () =>
+    Response.json({ error, detail: "private_marker" }, { status }),
+  );
+  for (const path of [
+    "check-sources",
+    "review",
+    "read-result",
+    "save-result",
+  ]) {
+    const call = () =>
+      request("/api/ime/" + path, "synthetic", {}, AbortSignal.timeout(1500));
+    status = 403;
+    await assert.rejects(call(), /笔记.*结果.*许可/u);
+    status = 409;
+    for (error of ["scanning", "backup_busy"])
+      await assert.rejects(call(), /检查目录或备份/u);
+    error = "conflict";
+    await assert.rejects(call(), /审阅.*变化.*核对/u);
+    status = 503;
+    await assert.rejects(call(), /无法核实.*来源/u);
+  }
+});
+
+test("离线任务区分检查占用、授权已满和普通冲突", async (t) => {
+  let error;
+  t.mock.method(globalThis, "fetch", async () =>
+    Response.json({ error, detail: "private_marker" }, { status: 409 }),
+  );
+  for (const path of ["model-jobs", "model-cancel", "model-candidates"]) {
+    const call = () =>
+      request("/api/ime/" + path, "synthetic", {}, AbortSignal.timeout(1500));
+    for (error of ["backup_busy", "scanning"])
+      await assert.rejects(call(), /检查目录或备份/u);
+    error = "capacity";
+    await assert.rejects(call(), /已达容量上限/u);
+    error = "conflict";
+    await assert.rejects(call(), /任务进度.*变化/u);
+  }
+});
+
+test("任务只读轮询的修订冲突提示正在核对，不引导重复确认", async (t) => {
+  t.mock.method(globalThis, "fetch", async () =>
+    Response.json({ error: "conflict" }, { status: 409 }),
+  );
+  await assert.rejects(
+    request(
+      "/api/ime/model-jobs",
+      "synthetic",
+      undefined,
+      AbortSignal.timeout(1500),
+    ),
+    /进度已更新.*自动核对/u,
+  );
+});
+
+test("笔记预览超出上下文时提示减少选材或调整输出上限", async (t) => {
+  t.mock.method(globalThis, "fetch", async () =>
+    Response.json({ error: "chat_length" }, { status: 413 }),
+  );
+  await assert.rejects(
+    request(
+      "/api/ime/model-preview",
+      "synthetic",
+      {},
+      AbortSignal.timeout(1000),
+    ),
+    /选材.+输出上限/u,
+  );
+});
+
+test("问答区分问题上传大小与模型容量，不回显后台内容", async (t) => {
+  const id = "1".repeat(64);
+  let reason = "too_large";
+  t.mock.method(globalThis, "fetch", async () =>
+    Response.json({ error: reason }, { status: 413 }),
+  );
+  const send = () =>
+    request(
+      "/api/chat/preview",
+      "synthetic",
+      { session: id, intake: "G" + id },
+      AbortSignal.timeout(1000),
+    );
+  await assert.rejects(send(), /请缩短本条消息/u);
+  reason = "chat_length";
+  await assert.rejects(send(), /缩小上文范围/u);
+  reason = "NEVER_KEEP_TRACE";
+  await assert.rejects(send(), (e) => !e.message.includes(reason));
+});

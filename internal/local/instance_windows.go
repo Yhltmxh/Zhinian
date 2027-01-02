@@ -19,7 +19,7 @@ func sealContact(key string) (string, error) {
 	return result, err
 }
 
-// 仅解开当前用户的临时联络凭据。拒绝错误密文，复制后清除并释放系统缓冲区。
+// 仅解开当前用户保护的内容。拒绝错误密文，复制后清除并释放系统缓冲区。
 func unsealContact(value string) (string, error) {
 	b, err := base64.StdEncoding.DecodeString(value)
 	if err != nil || len(b) == 0 {

@@ -2,8 +2,6 @@ package library
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json/v2"
 	"errors"
 	"slices"
@@ -139,6 +137,11 @@ func (l *Library) Scan(ctx context.Context, grant, selected string, via *LinkOri
 	return view, nil
 }
 
+// 目录导航与后续逐文件复核共用同一版本号。仅凭文件名、标题或字节相同都不能认领原件。
+func noteSelection(grant, root, rel string, base local.Baseline) string {
+	return wordDigest(grant, root, rel, base.Identity+base.Digest)
+}
+
 // 清单与原文共用同一批文件。选择号只能用于该目录、该次许可下的这一版本。
 func present(ctx context.Context, set local.MarkdownSet, root, grant, selected string) (View, []observation, error) {
 	view := View{Skipped: set.Skipped, Attachments: len(set.Attachments)}
@@ -149,8 +152,7 @@ func present(ctx context.Context, set local.MarkdownSet, root, grant, selected s
 		}
 		properties := metadata(f.Path, f.Text)
 		current = append(current, observation{path: f.Path, base: f.Base, meta: properties})
-		sum := sha256.Sum256([]byte(grant + "\x00" + root + "\x00" + f.Path + "\x00" + f.Base.Identity + f.Base.Digest))
-		id := hex.EncodeToString(sum[:])
+		id := noteSelection(grant, root, f.Path, f.Base)
 		view.Notes = append(view.Notes, Note{ID: id, Path: f.Path, Properties: properties})
 		if id == selected {
 			view.Page = &Page{ID: id, Text: f.Text}

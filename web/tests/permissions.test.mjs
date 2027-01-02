@@ -188,3 +188,164 @@ test("整库阅读单独标明目录类型，不能代替原文权限或上传�
     }
   }
 });
+
+test("词条结果分开确认保存和阅读，只认本地挑词与隔离模拟两类", () => {
+  for (const [collection, label] of [
+    ["local", "本地挑词"],
+    ["sample", "模拟建议"],
+  ]) {
+    for (const action of ["read", "store"]) {
+      const g = { ...grant, source: "ime-result", collection, action };
+      assert.deepEqual(permissions({ head, grants: [g] }).grants, [g]);
+      assert.equal(sourceLabel(g), label + " · 处理结果");
+      for (const bad of [
+        { action: "collect", count: 0 },
+        { action: "export" },
+        { collection: "real" },
+        { count: 2 },
+        { imeVersion: 2 },
+      ])
+        assert.throws(() => permissions({ head, grants: [{ ...g, ...bad }] }));
+    }
+  }
+});
+
+test("仅展示有界的词典模拟批准，不允许其他许可套用其限期和范围", () => {
+  const t = Math.floor(Date.parse(grant.time) / 1000);
+  const g = {
+    ...grant,
+    action: "simulate",
+    source: "ime-model",
+    collection: "dictionary",
+    count: 2,
+    expires: t + 900,
+  };
+  const read = (x) => permissions({ head, grants: [x] }).grants[0];
+  assert.deepEqual(read(g), g);
+  assert.equal(sourceLabel(g), "词典建议 · 仅本机");
+  for (const bad of [
+    { action: "read" },
+    { source: "ime-result" },
+    { collection: "personal" },
+    { imeVersion: 2 },
+    { count: 0 },
+    { count: 66 },
+    { expires: undefined },
+    { expires: t },
+    { expires: t + 2.5 },
+    { expires: t + 901 },
+    { text: "原文" },
+  ])
+    assert.throws(() => read({ ...g, ...bad }));
+  assert.throws(() => read({ ...grant, expires: g.expires }));
+});
+
+test("本机会话和问答派发的决定独立展示，不能借用笔记批准", () => {
+  const session = { ...grant, source: "chat", collection: "offline" };
+  const send = {
+    ...grant,
+    source: "chat-model",
+    collection: "chat.ask",
+    action: "offline",
+    expires: Math.floor(Date.parse(grant.time) / 1000) + 600,
+  };
+  const intent = permissions({
+    head,
+    grants: [{ ...send, collection: "dictionary.intent" }],
+  });
+  assert.match(sourceLabel(intent.grants[0]), /意图/u);
+  for (const g of [session, { ...session, action: "read" }, send]) {
+    const v = permissions({ head, grants: [g] });
+    assert.match(sourceLabel(v.grants[0]), /会话|问答/u);
+  }
+  for (const g of [
+    { ...send, action: "simulate" },
+    { ...send, collection: "dictionary" },
+    { ...session, action: "offline" },
+  ])
+    assert.throws(() => permissions({ head, grants: [g] }));
+});
+
+test("三种离线用途的暂存许可只准同一条回应，不能充作派发、保存结果或阅读", () => {
+  const at = Math.floor(Date.parse(grant.time) / 1000);
+  const read = (x) => permissions({ head, grants: [x] }).grants[0];
+  for (const collection of [
+    "chat.ask",
+    "dictionary.intent",
+    "dictionary.suggest",
+  ]) {
+    const stage = {
+      ...grant,
+      source: "model-response",
+      action: "store",
+      collection,
+      count: 1,
+      expires: at + 900,
+    };
+    assert.deepEqual(read(stage), stage);
+    assert.match(sourceLabel(stage), /暂存/u);
+    for (const patch of [
+      { expires: undefined },
+      { expires: at },
+      { expires: at + 901 },
+      { action: "offline" },
+      { action: "read" },
+      { collection: "other" },
+      { count: 2 },
+      { reply: "原文" },
+    ])
+      assert.throws(() => read({ ...stage, ...patch }));
+  }
+});
+
+test("一次签收的派发与暂存可同时展示，也可各自撤销和重开", () => {
+  const reading = {
+    ...grant,
+    source: "markdown",
+    action: "read",
+    collection: "vault",
+  };
+  const field = {
+    ...reading,
+    id: "G" + "b".repeat(64),
+    source: "ime-note",
+    collection: "title",
+  };
+  const dispatch = {
+    ...grant,
+    id: "G" + "c".repeat(64),
+    source: "ime-model",
+    action: "offline",
+    collection: "dictionary",
+    expires: Math.floor(Date.parse(grant.time) / 1000) + 600,
+  };
+  const stage = {
+    ...dispatch,
+    id: "G" + "d".repeat(64),
+    source: "model-response",
+    action: "store",
+    collection: "dictionary.suggest",
+  };
+  const read = (grants, revision = 3) =>
+    permissions({ head: { ...head, revision }, grants }).grants;
+  const outbound = { ...dispatch, action: "outbound" };
+  assert.equal(read([stage, outbound, field, reading])[1].action, "outbound");
+  assert.match(sourceLabel(outbound), /模型外发/u);
+  assert.throws(() => read([{ ...outbound, source: "ime-result" }]));
+  const all = [stage, dispatch, field, reading];
+  assert.deepEqual(read(all), all);
+  assert.deepEqual(read([stage, field, reading]), [stage, field, reading]);
+  assert.deepEqual(read([dispatch, field, reading], 4), [
+    dispatch,
+    field,
+    reading,
+  ]);
+  for (const malformed of [
+    [stage, stage, field, reading],
+    [stage, dispatch, field, reading, { ...stage, id: "G" + "e".repeat(64) }],
+    [{ ...stage, collection: "chat.ask" }, dispatch, field, reading],
+    [{ ...stage, expires: stage.expires - 1 }, dispatch, field, reading],
+  ])
+    assert.throws(() => read(malformed));
+  assert.throws(() => read(all, 2));
+});

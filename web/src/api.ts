@@ -121,6 +121,12 @@ export class RequestError extends Error {}
 /** 后台明确拒绝本次命令。可调整参数重新决定，不能将回执丢失等同于拒绝。 */
 export class Rejected extends RequestError {}
 
+/** 仅候选格式不合法，允许继续改码。来源或版本拒绝须撤下旧核对。 */
+export class InvalidCandidate extends Rejected {}
+
+/** 明确的扫描或备份占用。暂停展示，待空闲再核对同一原件。 */
+export class NoteBusy extends Rejected {}
+
 /** 每次新的明确决定生成独立键。核对丢失的回执时须复用当时的键和参数。 */
 export function requestKey() {
   return crypto.randomUUID().replaceAll("-", "");
@@ -153,7 +159,27 @@ export async function request(
     credentials: "omit",
     signal,
   };
-  if (path === "/api/imports/inspect") {
+  if (path === "/api/ime/preview") {
+    if (
+      !token ||
+      !record(body) ||
+      !grantID(body.grant) ||
+      !Array.isArray(body.rows) ||
+      Object.keys(body).length !== 2
+    )
+      return invalid();
+    // 许可单独放在请求头。服务端在接收任何原文前先核实它。
+    const data = JSON.stringify({ rows: body.rows });
+    if (
+      body.rows.length > 1000 ||
+      new TextEncoder().encode(data).length > 1 << 20
+    )
+      throw new Rejected("每批最多 1000 行、1 MiB，含排除项。请缩小范围。");
+    headers["X-Zhinian-Upload"] = body.grant;
+    headers["Content-Type"] = "application/json";
+    init.method = "POST";
+    init.body = data;
+  } else if (path === "/api/imports/inspect") {
     if (
       !token ||
       !record(body) ||
@@ -174,9 +200,38 @@ export async function request(
     // 正文只发字节，避免 multipart 表单一并传入文件名。
     init.body = body.file;
   } else if (body !== undefined) {
+    const lookup =
+      path === "/api/chat/dictionary" || path === "/api/chat/change";
+    if (lookup || path === "/api/chat/preview" || path === "/api/chat/send") {
+      if (
+        !record(body) ||
+        typeof body.intake !== "string" ||
+        (lookup
+          ? !/^[a-f0-9]{64}$/u.test(body.intake)
+          : !grantID(body.intake)) ||
+        typeof body.session !== "string" ||
+        !/^[a-f0-9]{64}$/u.test(body.session)
+      )
+        return invalid();
+      headers["X-Zhinian-Upload"] = body.intake;
+      headers["X-Zhinian-Chat"] = body.session;
+      if (path === "/api/chat/send") {
+        if (
+          !record(body.ticket) ||
+          typeof body.ticket.seal !== "string" ||
+          !/^[a-f0-9]{64}$/u.test(body.ticket.seal)
+        )
+          return invalid();
+        headers["X-Zhinian-Preview"] = body.ticket.seal;
+      }
+    }
     headers["Content-Type"] = "application/json";
     init.method = "POST";
-    init.body = JSON.stringify(body);
+    init.body = JSON.stringify(
+      path === "/api/chat/change" && record(body)
+        ? { ...body, intake: undefined }
+        : body,
+    );
   }
   const res = await fetch(path, init);
   if (res.status === 401 && token)
@@ -190,6 +245,134 @@ export async function request(
       throw new RequestError("刚刚申请过配对码，请等 5 秒再试。");
     if (res.status === 503 && path === "/api/ticket")
       throw new RequestError("无法显示新配对码，请检查知年启动窗口。");
+    if (path === "/api/chat/prepare" && res.status === 409) {
+      const reason: unknown = await res.json();
+      if (record(reason) && reason.error === "upload_busy")
+        throw new Rejected(
+          "已有整表预览或文件正在上传。请先核对原预览，或等上传结束后在待办中重新接手。",
+        );
+    }
+    if (
+      [
+        "/api/chat/local",
+        "/api/chat/dictionary",
+        "/api/chat/recheck",
+        "/api/chat/edits",
+        "/api/chat/review",
+        "/api/chat/edit",
+        "/api/chat/prepare",
+        "/api/chat/change",
+        "/api/chat/edit-input",
+      ].includes(path) &&
+      [400, 403, 409, 410, 413].includes(res.status)
+    )
+      throw new Rejected(
+        "暂时无法核对，请检查词典范围、会话和读权后重新查询。",
+      );
+    if (path.startsWith("/api/chat/")) {
+      if (res.status === 413) {
+        const reason: unknown = await res.json();
+        if (record(reason) && reason.error === "chat_length")
+          throw new Rejected(
+            "超出本轮容量。请缩短问题、缩小上文范围或降低单次输出上限。",
+          );
+        throw new Rejected("请求过大。请缩短本条消息后再试。");
+      }
+      if (res.status === 400)
+        throw new Rejected(
+          "请核对本轮输入和模型设置。请在设置中为对应服务商和账号录入本机凭据。",
+        );
+      if (res.status === 409 || res.status === 410)
+        throw new Rejected(
+          "会话或设置已变化。请核对已有轮次和发送范围后再试。",
+        );
+      if (res.status === 403)
+        throw new Rejected("许可已失效。请核对本机会话和本轮权限。");
+    }
+    if (path === "/api/ime/candidates" && res.status === 400)
+      throw new InvalidCandidate(
+        "候选不符合规则，请核对拼音或短码和选词范围。",
+      );
+    const reviewing =
+      /^\/api\/ime\/(save-result|read-result|review|check-sources)$/u.test(
+        path,
+      );
+    if (reviewing) {
+      if (res.status === 403 || res.status === 410)
+        throw new Rejected(
+          "请核对笔记用途、处理结果和词表许可，再重新选择或读取。",
+        );
+      if (res.status === 503)
+        throw new RequestError("暂时无法核实建议来源，请检查主库和本机存储。");
+    }
+    if (
+      path === "/api/settings/credentials" ||
+      path === "/api/settings/model-key"
+    ) {
+      const detail: unknown = await res.json();
+      if (record(detail) && detail.error === "key_protection")
+        throw new Rejected(
+          "Windows 当前用户保护失败，未保存新凭据。请检查本机保护和数据目录。",
+        );
+      if (record(detail) && detail.error === "key_input")
+        throw new Rejected("未完成录入。请核对凭据类型和格式，重新输入。");
+      if (res.status === 409)
+        throw new Rejected("设置或凭据已变化。请核对最新状态。");
+      throw new RequestError("暂时无法核实本机凭据。");
+    }
+    if (path === "/api/settings/models") {
+      if (res.status === 409)
+        throw new Rejected("模型设置已变化，请核对最新设置再编辑。");
+      if (res.status === 503)
+        throw new RequestError("暂时无法核实模型设置，请检查本机存储。");
+      if (res.status === 400)
+        throw new Rejected("请核对模型设置的格式、端点和输出上限。");
+    }
+    const offline = /^\/api\/ime\/model-(jobs|cancel|candidates)$/u.test(path);
+    if (offline) {
+      if (res.status === 400 || res.status === 403 || res.status === 410)
+        throw new Rejected("请重新核对模型任务、笔记和词条用途许可。");
+      if (res.status === 503)
+        throw new RequestError("暂时无法核对模型任务，请检查本机存储。");
+    }
+    if (path === "/api/ime/model-preview" && res.status === 413)
+      throw new Rejected("请求超出本轮容量。请缩小选材或降低单次输出上限。");
+    if (path === "/api/ime/model-preview" && res.status === 400)
+      throw new Rejected("请先保存模型设置，再核对本批选材。");
+    if (path === "/api/ime/model-approve") {
+      if (res.status === 400)
+        throw new Rejected("本次模拟批准信息无效，请重新预览。");
+      if (res.status === 503)
+        throw new RequestError("暂时无法核实模拟批准，请检查本机存储。");
+    }
+    const noteSelection =
+      /^\/api\/ime\/(notes|fields|allow-field|materials|model-preview|model-approve|candidates)$/u.test(
+        path,
+      );
+    if (noteSelection) {
+      if (res.status === 403 || res.status === 410)
+        throw new Rejected("笔记阅读或词条用途已失效，请核对后重新列出笔记。");
+      if (res.status === 503)
+        throw new RequestError(
+          "暂时无法核实笔记，请检查主库和本机存储后重新列出笔记。",
+        );
+    }
+    if (path === "/api/ime/prepare" || path === "/api/ime/preview") {
+      if (res.status === 403 || res.status === 410)
+        throw new Rejected(
+          "本批接收许可失效。草稿仍在，请核对权限后重新预览。",
+        );
+      if (res.status === 503)
+        throw new RequestError(
+          "暂时无法核实本次接收。草稿仍在，请检查后台和存储后重新预览。",
+        );
+    }
+    if (path.startsWith("/api/ime/")) {
+      if (res.status === 403 || res.status === 410)
+        throw new Rejected("词表许可已失效，请核对版本和读权。");
+      if (res.status === 503)
+        throw new RequestError("暂时无法核实词表版本，请检查本机存储。");
+    }
     if (res.status === 403)
       throw new Rejected("当前操作未获许可，请刷新并核对本机权限。");
     if (res.status === 410) throw new Rejected("临时选择已失效，请重新预检。");
@@ -220,6 +403,22 @@ export async function request(
       if (path === "/api/settings/reminders")
         throw new Rejected("提醒设置已变化，请核对最新状态后再决定。");
       const detail: unknown = await res.json();
+      if (path.startsWith("/api/ime/exports") && record(detail)) {
+        if (detail.error === "ime_fresh")
+          throw new Rejected(
+            "重建后须另选独立空目录。请停止后台，更换导出目录后重新预览。",
+          );
+        if (detail.error === "ime_target")
+          throw new Rejected(
+            "请核对导出目录、已有文件和待核对任务，暂勿复制或重发。",
+          );
+      }
+      if (
+        (noteSelection || reviewing || offline) &&
+        record(detail) &&
+        (detail.error === "scanning" || detail.error === "backup_busy")
+      )
+        throw new NoteBusy("正在检查目录或备份，请稍后重试。");
       if (record(detail) && detail.error === "backup_busy")
         throw new Rejected("正在备份，请稍后再试。可在任务页查看进度。");
       if (
@@ -234,6 +433,14 @@ export async function request(
         throw new Rejected("文件、位置或权限已变化，请重新检查。");
       }
       if (record(detail) && detail.error === "upload_busy") {
+        if (path === "/api/ime/prepare")
+          throw new Rejected(
+            "草稿仍在。若词典待办正在预览整表，请回原待办完成或取消，也可等预览到期。若正在上传文件，请稍后重试。",
+          );
+        if (path === "/api/ime/preview")
+          throw new Rejected(
+            "后台正在接收另一批内容。草稿仍在，请稍后重新预览。",
+          );
         if (path === "/api/imports/inspect")
           throw new Rejected(
             "已有上传正在处理或临时清单已满，本次未接收。请稍后重选，或在归档页撤销不用的接收许可。",
@@ -244,6 +451,31 @@ export async function request(
         throw new Rejected(
           "本机授权记录已达容量上限，仍可查看和撤销原有许可。",
         );
+      if (path === "/api/ime/model-jobs" && body === undefined)
+        throw new Rejected("任务进度已更新，稍后自动核对最新清单。");
+      if (offline)
+        throw new Rejected(
+          "任务进度、许可或原预览已变化，请核对最新状态后再决定。",
+        );
+      if (reviewing)
+        throw new Rejected("审阅决定、来源或版本已变化，请重新核对本批。");
+      if (
+        path === "/api/ime/model-preview" ||
+        path === "/api/ime/model-approve"
+      )
+        throw new Rejected(
+          "预览已过期，或笔记、模型设置、许可已变化，请核对后重新预览。",
+        );
+      if (noteSelection)
+        throw new Rejected(
+          "笔记、位置或许可已变化，或其他检查仍在进行。请稍后重新列出笔记。",
+        );
+      if (
+        path.startsWith("/api/ime/") &&
+        record(detail) &&
+        detail.error === "conflict"
+      )
+        throw new Rejected("词表版本或权限已变化，请核对历史后再决定。");
       if (record(detail) && detail.error === "isolated")
         throw new Rejected("这项任务的进度无法核实，已隔离并停止处理。");
       throw new Rejected(
@@ -263,15 +495,16 @@ export async function request(
 }
 
 /** 配对只交换短码，令牌不写入 URL、浏览器存储或日志。 */
-export async function pair(code: string, signal: AbortSignal): Promise<string> {
+export async function pair(code: string, signal: AbortSignal) {
   const data = await request("/api/pair", "", { code }, signal);
   if (
     !record(data) ||
+    ("home" in data && data.home !== "chat") ||
     typeof data.token !== "string" ||
     !/^[A-Z2-7]{26,}$/.test(data.token)
   )
     return invalid();
-  return data.token;
+  return { token: data.token, live: data.home === "chat" };
 }
 
 /** 新码只在启动窗口展示，页面仅得到显示回执。 */
