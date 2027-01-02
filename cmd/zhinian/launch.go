@@ -21,6 +21,20 @@ import (
 
 // 只有拿到数据根独占权的进程才拥有监听器。启动器不能代替用户确认任何业务动作。
 func launch(ctx context.Context, args []string, out io.Writer, browse func(string) error) (result error) {
+	if len(args) > 0 && args[0] == "-api-test" {
+		if !validAPITest(args[1:]) || runtime.GOOS != "windows" {
+			return os.ErrInvalid
+		}
+		dir, err := apiTestDirectory(os.Getenv("LOCALAPPDATA"), args[1] == "setup")
+		if err != nil {
+			return err
+		}
+		if args[1] != "setup" {
+			return runAPITest(ctx, dir, args[1:], out)
+		}
+		// 只有配置时启动原工作台，不接受附加目录或改变模型出口的开关。
+		args = []string{"-data", dir}
+	}
 	flags := flag.NewFlagSet("zhinian", flag.ContinueOnError)
 	// 解析器默认会回显错误参数，启动失败统一只显示安全提示。
 	flags.SetOutput(io.Discard)

@@ -117,8 +117,12 @@ export function ChatTasks({
           <div key={t.id} className="chat-activity">
             <div>
               <strong>
-                {j.step === "chat.ask" ? "普通问答" : "词典意图理解"} ·{" "}
-                {t.label}
+                {j.tools
+                  ? "词典工具"
+                  : j.step === "chat.ask"
+                    ? "普通问答"
+                    : "词典意图理解"}{" "}
+                · {t.label}
               </strong>
               <p>
                 {t.model} · {new Date(t.created).toLocaleString()} · 许可 #
@@ -138,7 +142,10 @@ export function ChatTasks({
               <div className="row">
                 <button
                   onClick={() =>
-                    open(j.session, data.live && j.step === "chat.ask")
+                    open(
+                      j.session,
+                      data.live && (j.step === "chat.ask" || j.tools),
+                    )
                   }
                 >
                   打开原会话

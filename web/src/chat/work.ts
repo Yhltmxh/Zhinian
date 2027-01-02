@@ -31,7 +31,8 @@ export type Target = {
   /** 纠正或取消会改变修订。 */ revision: number;
 };
 
-function status(value: unknown, session: string) {
+/** 只接受原会话的待办状态，已保存必须有下一版的回执。 */
+export function editStatus(value: unknown, session: string) {
   if (
     !record(value) ||
     value.session !== session ||
@@ -69,7 +70,7 @@ export function workList(v: unknown, id: string) {
     (v.preview !== undefined && !grantID(v.preview))
   )
     return invalid();
-  const items = v.items.map((item: unknown) => status(item, id));
+  const items = v.items.map((item: unknown) => editStatus(item, id));
   if (new Set(items.map((i) => i.target.id)).size !== items.length)
     return invalid();
   return { head: checkedHead(v.head), items, preview: v.preview ?? "" };
@@ -148,7 +149,7 @@ function describe(raw: unknown) {
 /** 失效或已保存的待办不带词条。可确认状态还须核对原行、来源、选用差异和全部重码。 */
 export function editDetail(v: unknown, wanted: Target) {
   if (!record(v)) return invalid();
-  const s = status(v, wanted.session);
+  const s = editStatus(v, wanted.session);
   if (
     s.target.id !== wanted.id ||
     s.target.revision !== wanted.revision ||

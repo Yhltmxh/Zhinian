@@ -177,10 +177,11 @@ export function History({
         </nav>
         <button
           disabled={pending}
+          title="手动选择上文、查改词典和核对待办"
           className="quiet chat-advanced"
           onClick={advanced}
         >
-          词典与逐条预览
+          逐条预览
         </button>
       </aside>
     </>

@@ -90,6 +90,8 @@ type LocalCommand struct {
 	Collection string `json:"collection,omitzero"`
 	// Records 绑定原文版本、库根身份、单项字段依据或整批词条结果指纹。采集与撤销时为空。
 	Records []string `json:"records,omitzero"`
+	// LegacyChatKind 只用于核对旧版签收的原始字节，不再用于建会话或判定权限。
+	LegacyChatKind string `json:"chatKind,omitzero"`
 	// ChatMode 只在建立会话时固定运行模式。空值沿用原演示。
 	ChatMode string `json:"chatMode,omitzero"`
 	// WordInput 仅在批准词条结果时，另绑定这次选择和各个用途许可。不得混入稳定结果键。
@@ -188,6 +190,9 @@ func KnownSource(source, collection string) bool {
 }
 
 func (c LocalCommand) valid() bool {
+	if c.LegacyChatKind != "" && (c.LegacyChatKind != "dictionary" || c.Source != "chat" || c.Action != Store) {
+		return false
+	}
 	if c.ChatMode != "" && (c.Source != "chat" || c.Action != Store || c.ChatMode != "local" && c.ChatMode != "isolated" && c.ChatMode != "live") {
 		return false
 	}
@@ -462,7 +467,7 @@ func (p *Policy) head(d decisions) Head {
 // 保存不明时重交原键原参，返回原修订与最新撤销状态。身份缺失或变更须重新查看并决定，不能换身份重交。
 func (p *Policy) Decide(ctx context.Context, c LocalCommand) (Receipt, bool, error) {
 	// 模型决定只能在持有原件且复核本进程预览的专门入口建立。
-	if c.Action == Simulate || c.Action.dispatch() || c.Simulation != nil {
+	if c.LegacyChatKind != "" || c.Action == Simulate || c.Action.dispatch() || c.Simulation != nil {
 		return Receipt{}, false, ErrDenied
 	}
 	return p.decide(ctx, c, nil)

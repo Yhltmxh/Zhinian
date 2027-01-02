@@ -19,15 +19,15 @@ export function ReminderControl({
   }, [pending, data, error]);
   return (
     <section className="panel reminder-settings" aria-label="工作台提醒">
-      <h2>工作台提醒</h2>
-      {pending ? (
-        <p role="status">正在保存提醒设置…</p>
-      ) : error ? (
-        <p role="alert">{error} 请刷新设置。</p>
-      ) : !data ? (
-        <p role="status">正在核对提醒设置…</p>
-      ) : (
-        <>
+      <div className="row spread">
+        <h2>工作台提醒</h2>
+        {pending ? (
+          <p role="status">正在保存提醒设置…</p>
+        ) : error ? (
+          <p role="alert">{error} 请刷新设置。</p>
+        ) : !data ? (
+          <p role="status">正在核对提醒设置…</p>
+        ) : (
           <button
             ref={button}
             className="reminder-switch"
@@ -49,9 +49,9 @@ export function ReminderControl({
             <span aria-hidden="true" />
             {data.enabled ? "已开启" : "已关闭"}
           </button>
-          {notice && <p role="status">{notice}</p>}
-        </>
-      )}
+        )}
+      </div>
+      {data && !pending && !error && notice && <p role="status">{notice}</p>}
       <p id="reminder-hint">在「消息中心」旁显示待办数。关闭后仍可查看消息。</p>
       <a href="#messages">查看消息中心</a>
       <small>仅此数据目录 · 重启后沿用</small>

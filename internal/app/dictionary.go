@@ -16,6 +16,10 @@ import (
 
 // DictionaryQuestion 明确发起一次本机查询。新输入与引用本会话的意图任务互斥。
 type DictionaryQuestion struct {
+	// Previous 仅在继续补充当前临时修改时指定上次本机查询号。
+	Previous string `json:"previous,omitzero"`
+	// Selected 在对话里只接受本次查找列出的候选之一。
+	Selected string `json:"selected,omitzero"`
 	// After 只在明确按本会话刚保存的待办核对当前行时给出。
 	After string `json:"after,omitzero"`
 	// Session 不能从当前页面或上次查询推断。
@@ -82,6 +86,8 @@ type DictionaryCandidate struct {
 
 // DictionaryView 在当前读权范围内返回本机事实，不含修改、保存或导出许可。
 type DictionaryView struct {
+	// Proposal 仅在对话查改时返回限时差异，未确认时不产生待办或词典版本。
+	Proposal *DictionaryEdit `json:"proposal,omitzero"`
 	// Change 只为首次核对回显本句提出的值。重读时只剩动作和类型。
 	Change chat.Change `json:"change,omitzero"`
 	// Head 是读取时的权限依据。
@@ -183,11 +189,15 @@ func (a *App) ReceiveDictionary(ctx context.Context, id, intake string, read fun
 	if err != nil {
 		return DictionaryView{}, err
 	}
+	maintenance := q.Mode == "maintenance"
+	if q.Previous != "" && (!maintenance || !digestID.MatchString(q.Previous) || q.Hint != "") || q.Selected != "" && (!maintenance || !digestID.MatchString(q.Selected)) {
+		return DictionaryView{}, ErrInvalid
+	}
 	original := q.Mode == "original"
 	if q.Session != id || q.Intake != intake || q.Focus != "" && !digestID.MatchString(q.Focus) {
 		return DictionaryView{}, ErrInvalid
 	}
-	if original && q.Hint == "" || q.Hint != "" && (q.Text != "" || q.Mode != "" && !original) {
+	if original && q.Hint == "" || q.Hint != "" && (q.Text != "" || q.Mode != "" && !original && !maintenance) {
 		return DictionaryView{}, ErrInvalid
 	}
 	a.mu.Lock()
@@ -202,6 +212,24 @@ func (a *App) ReceiveDictionary(ctx context.Context, id, intake string, read fun
 	}
 	if q.Hint != "" {
 		p.op, err = a.checkedHint(ctx, p, q.Hint)
+	} else if maintenance {
+		p.op, err = chat.Maintenance(q.Text)
+		if q.Previous != "" {
+			old := a.maintenance[id]
+			if old.intake != q.Previous || a.policy.CheckLookup(id, q.Previous, false) != nil {
+				return DictionaryView{}, ErrConflict
+			}
+			if change, ok := chat.CompleteCode(q.Text, old.command.Change); ok {
+				if old.command.Target != q.Focus {
+					return DictionaryView{}, ErrConflict
+				}
+				action := "add"
+				if change.Action == "code" {
+					action = "focus"
+				}
+				p.op = chat.Operation{Action: action, Change: change}
+			}
+		}
 	} else {
 		p.op, err = chat.Recognize(q.Text, q.Mode)
 	}
@@ -216,13 +244,20 @@ func (a *App) ReceiveDictionary(ctx context.Context, id, intake string, read fun
 	if p.op.Action == "clarify" && (p.hint == "" || p.original) {
 		p.focus = ""
 	}
+	if maintenance && p.op.Action != "focus" {
+		p.focus = ""
+	}
 	if p.op.Action != "focus" && p.focus != "" {
 		return DictionaryView{}, ErrInvalid
 	}
 	if p.op.Term != "" {
 		p.op.Term = a.queryTerm(p, p.op.Term)
 	}
-	return a.dictionaryView(ctx, p)
+	v, err := a.dictionaryView(ctx, p)
+	if err != nil || !maintenance {
+		return v, err
+	}
+	return a.offerMaintenance(ctx, v, q.Selected)
 }
 
 func (a *App) checkedHint(ctx context.Context, p dictionaryPlan, job string) (chat.Operation, error) {
@@ -236,6 +271,16 @@ func (a *App) checkedHint(ctx context.Context, p dictionaryPlan, job string) (ch
 	t, err := a.openTurn(ctx, r, p.read)
 	if err != nil {
 		return chat.Operation{}, err
+	}
+	if policy.DictionaryTools(r.IntentTemplate) {
+		if p.original {
+			return chat.Operation{}, ErrInvalid
+		}
+		op, err := chat.VerifyTool(t.Question, t.Answer)
+		if op.Action == "focus" && p.focus != r.Subject {
+			return chat.Operation{}, ErrConflict
+		}
+		return op, err
 	}
 	h, err := r.intent(t)
 	if err != nil {

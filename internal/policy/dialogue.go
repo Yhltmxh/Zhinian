@@ -42,6 +42,17 @@ const Understand = "dictionary.intent"
 // IntentV2 仅用于核对升级前已签收的协议意图，原指令和批准摘要必须一致。
 const IntentV2 = "intent-v2"
 
+// ToolsV1 仅用于重建旧版签收的工具请求，不改变原任务的正文和结果键。
+const ToolsV1 = "dictionary-tools-v1"
+
+// ToolsV2 只为本轮词典请求提供两个受限工具。模型也可返回纯文本澄清。
+const ToolsV2 = "dictionary-tools-v2"
+
+// DictionaryTools 只识别已发布的单句工具模板，不能由返回内容猜测工具权限。
+func DictionaryTools(template string) bool {
+	return template == ToolsV1 || template == ToolsV2
+}
+
 // IntentV3 在协议意图中分开本句取值和本机对象定位。
 const IntentV3 = "intent-v3"
 
@@ -67,11 +78,15 @@ type Dialogue struct {
 
 type dialogueProof struct {
 	session, store, read, record, question string
+	tools                                  string
 }
 
 // Bind 绑定消息角色、顺序、引用、用途与接收方。仅保留摘要，禁止调用者修改底层切片影响原清单。
 func (q Dialogue) Bind(recipient string) (ModelPlan, error) {
-	if q.Step == Understand && (len(q.History) != 0 || q.Template != "intent-v1" && q.Template != IntentV2 && q.Template != IntentV3) {
+	if q.Step == Understand && (len(q.History) != 0 || q.Template != "intent-v1" && q.Template != IntentV2 && q.Template != IntentV3 && !DictionaryTools(q.Template)) {
+		return ModelPlan{}, ErrDenied
+	}
+	if DictionaryTools(q.Template) && q.Step != Understand {
 		return ModelPlan{}, ErrDenied
 	}
 	if (q.Step != Ask && q.Step != Understand) || q.Template == "" || !versionPattern.MatchString(q.Version) || !versionPattern.MatchString(q.Session) || !versionPattern.MatchString(recipient) || q.Store == "" || q.Read == "" || len(q.History) > 32 || len(q.Messages) != 2+2*len(q.History) {
@@ -101,7 +116,11 @@ func (q Dialogue) Bind(recipient string) (ModelPlan, error) {
 	}
 	template := sum([]byte(q.Step + "\x00" + q.Template + "\x00" + q.Messages[0].Content))
 	// 送达不明时，换会话或更换模型仍不能绕过同一问题的未决检查。
-	proof := &dialogueProof{q.Session, q.Store, q.Read, sum(b), sum([]byte(q.Messages[len(q.Messages)-1].Content))}
+	tools := ""
+	if DictionaryTools(q.Template) {
+		tools = q.Template
+	}
+	proof := &dialogueProof{q.Session, q.Store, q.Read, sum(b), sum([]byte(q.Messages[len(q.Messages)-1].Content)), tools}
 	return ModelPlan{dialogue: proof, step: q.Step, template: template, recipient: recipient}, nil
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -221,18 +222,24 @@ func (a *App) chatSession(s policy.Status, id string) ChatSession {
 type ChatEntry struct {
 	// Turn 只交付本会话的消息，失败的轮次不附回答。
 	chat.Turn
+	// Tools 根据本轮签收的模板标示工具范围，其他轮次和会话不继承。
+	Tools bool `json:"tools,omitzero"`
 	// Hint 只在意图理解完成后展示，不作为普通回答或自动执行依据。
 	Hint *chat.Intent `json:"hint,omitzero"`
 	// Task 是当前签收与停止依据。
 	Task ModelJob `json:"task"`
 	// Step 区分普通问答和不能用作上文的记录。
 	Step string `json:"step"`
+	// Streaming 只提示页面当前轮次可以另查临时进度，消息本身不含残篇。
+	Streaming bool `json:"streaming,omitzero"`
 	// Recipient 是 ForHistory 生成的展示副本。旧演示的服务商、账号或模型名可能隐藏，不能据此还原批准指纹。
 	Recipient model.Recipient `json:"recipient"`
 }
 
 // ChatView 按会话重建。版本仅计算已签收输入，用量从当前尝试另查。
 type ChatView struct {
+	// Edits 仅提示页面按本会话另查已签收的待办，缺省不预取词典。
+	Edits bool `json:"edits,omitzero"`
 	// Head 在交付时与当前权限核对。
 	Head policy.Head `json:"head"`
 	// Session 与选择会话时一致。
@@ -273,6 +280,9 @@ func (a *App) chatTurns(ctx context.Context, id string) (ChatView, error) {
 		return ChatView{}, err
 	}
 	out := ChatView{Head: s.Head, Session: session, Revision: uint64(len(jobs))}
+	// 只查当前会话的签收标记，不读词典正文。标记异常时留给待办入口按原规则核对。
+	_, marker := a.data.ReadSnapshot("identity", "edit-"+id)
+	out.Edits = !errors.Is(marker, os.ErrNotExist)
 	selected := make(map[string]bool, len(jobs))
 	for _, r := range jobs {
 		if r.Recipient.Mode != a.mode() {
@@ -286,7 +296,8 @@ func (a *App) chatTurns(ctx context.Context, id string) (ChatView, error) {
 		if r.Job.State != "completed" {
 			turn.Answer = ""
 		}
-		entry := ChatEntry{Turn: turn, Task: r.Job.forView(), Step: r.Step, Recipient: r.Recipient.ForHistory()}
+		entry := ChatEntry{Tools: policy.DictionaryTools(r.IntentTemplate), Turn: turn, Task: r.Job.forView(), Step: r.Step, Recipient: r.Recipient.ForHistory()}
+		entry.Streaming = r.Stream && r.Job.State == "running" && !r.Job.Cancelled
 		if r.Step == policy.Understand && r.Job.State == "completed" {
 			proposal, e := r.intent(turn)
 			if e != nil {
@@ -305,6 +316,22 @@ func (a *App) chatTurns(ctx context.Context, id string) (ChatView, error) {
 func (r chatRecord) intent(t chat.Turn) (chat.Intent, error) {
 	if r.Step != policy.Understand || t.Job != r.Job.ID {
 		return chat.Intent{}, ErrInvalid
+	}
+	if policy.DictionaryTools(r.IntentTemplate) {
+		if r.IntentTemplate == policy.ToolsV2 {
+			if text, ok := chat.ToolExplanation(t.Answer); ok {
+				return chat.Intent{Action: "message", Value: text}, nil
+			}
+		}
+		op, err := chat.VerifyTool(t.Question, t.Answer)
+		if err != nil {
+			return chat.Intent{}, err
+		}
+		name := "dictionary_query"
+		if op.Change.Action != "" {
+			name = "dictionary_update"
+		}
+		return chat.Intent{Action: "tool", Value: name}, nil
 	}
 	if r.Recipient.Stages() {
 		return chat.VerifyObjectIntent(t.Question, t.Answer)

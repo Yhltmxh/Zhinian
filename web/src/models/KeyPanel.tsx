@@ -36,18 +36,17 @@ export function PlatformNotice({
     !profiles?.global.custom ||
     (profiles.dictionary && !profiles.dictionary.custom);
   return (
-    <>
+    <div className="model-privacy">
       <p>
         {live
-          ? "保存设置和录入 Key 不会连接平台。发送时会把本轮内容交给所选服务商，平台可能计费。"
+          ? "保存不会连接平台。发送时所选服务商会收到本轮内容，平台可能计费。"
           : "当前仅用合成资料，尚未连接服务。真实服务由平台计费。"}
-        {custom &&
-          "自定义服务请先核对下方实际地址、服务商的数据用途、隐私政策和计费。"}
+        {custom && "请核对自定义服务的地址、数据用途、隐私政策和费用。"}
       </p>
       {preset && (
         <p>
-          DeepSeek
-          预设使用官方接口。除另有书面约定，平台可能将加密、去标识化后的输入和输出用于模型训练、评估和改进。请核对
+          除另有书面约定，DeepSeek
+          可能将加密、去标识化后的输入和输出用于模型训练、评估和改进。
           <a
             href="https://cdn.deepseek.com/policies/zh-CN/deepseek-open-platform-terms-of-service.html"
             target="_blank"
@@ -71,10 +70,10 @@ export function PlatformNotice({
           >
             计费说明
           </a>
-          。不配置也可以在对话中查词、改词。
+          。
         </p>
       )}
-    </>
+    </div>
   );
 }
 
@@ -246,6 +245,14 @@ function SlotEditor({
   const ready = isService(profile) && !(isolated && profile?.custom);
   return (
     <div className="key-controls">
+      {configured && operation && (
+        <p>
+          更换或移除会使未派发的旧请求失效。已接管的请求只能尽力取消。
+          {slot === "global" &&
+            !settings.profiles?.dictionary &&
+            "词典也在沿用这份凭据。"}
+        </p>
+      )}
       {operation === "remove" ? (
         <>
           <p>
@@ -253,7 +260,11 @@ function SlotEditor({
             需另行撤销。
           </p>
           <div className="row">
-            <button disabled={pending} onClick={() => commit("remove")}>
+            <button
+              className="remove-key"
+              disabled={pending}
+              onClick={() => commit("remove")}
+            >
               移除本机 Key
             </button>
             <button disabled={pending} onClick={cancel}>
@@ -289,8 +300,9 @@ function SlotEditor({
           </label>
           <small>
             {operation === "protect"
-              ? "由 Windows 当前用户保护，重启后在此数据目录继续使用。"
+              ? "由 Windows 为当前用户加密保存，重启后可用，无法查看原值。"
               : "合成凭据仅供这次离线预览。"}
+            {first && "首次保存含默认设置。"}
           </small>
           {live && returnToChat && slot === "global" && (
             <small>保存成功后回到原对话，消息由你发送。</small>
@@ -344,7 +356,11 @@ function SlotEditor({
               </>
             ))}
           {configured && (
-            <button disabled={pending} onClick={() => edit("remove")}>
+            <button
+              className="remove-key"
+              disabled={pending}
+              onClick={() => edit("remove")}
+            >
               移除
             </button>
           )}
@@ -399,14 +415,13 @@ function CredentialSlots(props: Props) {
   const heading = live ? "模型服务凭据" : "本机合成凭据";
   return (
     <section className="credential-section" aria-label={heading}>
-      <h3>{heading}</h3>
-      <p>
-        {live
-          ? "仅在下方的 API Key 密码框中录入。当前 Windows 用户可在本目录长期使用，已保存的密钥不能查看。"
-          : current.mode === "isolated"
+      {!live && (
+        <p>
+          {current.mode === "isolated"
             ? "点击后由隔离后台生成合成值，仅供本机 HTTPS 接收端使用。"
             : "只输入合成值，不能使用真实密钥。"}
-      </p>
+        </p>
+      )}
       {(["global", "dictionary"] as const).map((slot) => {
         const p =
           defaults && slot === "global"
@@ -419,26 +434,39 @@ function CredentialSlots(props: Props) {
         if (!p && k.state === "missing") return null;
         return (
           <section className="credential-slot" aria-label={title} key={slot}>
-            <div className="row spread">
-              <strong>
-                {title}
+            <div className="row spread credential-heading">
+              <h3>
                 {p ? (
                   <>
-                    {" "}
-                    · <bdi>{p.provider}</bdi> · <bdi>{p.account}</bdi> ·{" "}
-                    <bdi>{p.name}</bdi>
+                    <bdi>{p.provider}</bdi> · <bdi>{p.name}</bdi>
                   </>
                 ) : (
-                  " · 已停用"
+                  title + " · 已停用"
                 )}
-              </strong>
-              <span className="tag">{stateText[k.state]}</span>
+              </h3>
+              <span className="tag" data-state={k.state}>
+                {live && "Key "}
+                <span>{stateText[k.state]}</span>
+              </span>
             </div>
             {p && (
-              <small>
-                <bdi>{p.endpoint}</bdi> · 上下文 {p.contextTokens} · 输出上限{" "}
-                {p.outputTokens} Token
-              </small>
+              <>
+                <small>
+                  {title} · <bdi>{p.account}</bdi>
+                  {slot === "global" &&
+                    !settings.profiles?.dictionary &&
+                    " · 词典共用"}
+                </small>
+                <bdi className="model-address">{p.endpoint}</bdi>
+                <details className="model-summary-params">
+                  <summary>模型参数</summary>
+                  <small>
+                    {p.protocol} · 上下文 {p.contextTokens} · 输出上限{" "}
+                    {p.outputTokens} Token
+                    {!defaults && " · 修订 " + settings.revision}
+                  </small>
+                </details>
+              </>
             )}
             {k.state === "different" && p && (
               <p>
@@ -457,9 +485,6 @@ function CredentialSlots(props: Props) {
           </section>
         );
       })}
-      <small>
-        更换或移除会使未派发的旧请求失效，已接管的请求只能尽力取消。词典沿用全局时也受全局凭据变更影响。
-      </small>
     </section>
   );
 }

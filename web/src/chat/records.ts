@@ -1,4 +1,4 @@
-/** 对话页只展示同一会话的原始纯文本。历史用轮次标识，正文由后台重读。 */
+/** 会话历史用轮次标识，完整正文由后台重读。临时进度独立核对，不能成为历史。 */
 import { count, grantID, instant, invalid, nonempty, record } from "../api.ts";
 import { digest, type Head } from "../permissions.ts";
 import {
@@ -146,8 +146,24 @@ function matches(task: ReturnType<typeof chatTask>, state: string | undefined) {
   }
 }
 
-function hint(v: unknown, text: string) {
+function hint(v: unknown, text: string, tools: boolean) {
   if (!record(v)) return invalid();
+  if (tools) {
+    if (
+      Object.keys(v).length === 2 &&
+      v.action === "message" &&
+      nonempty(v.value)
+    ) {
+      return { action: v.action, value: v.value };
+    }
+    if (
+      Object.keys(v).length !== 2 ||
+      v.action !== "tool" ||
+      (v.value !== "dictionary_query" && v.value !== "dictionary_update")
+    )
+      return invalid();
+    return { action: v.action, value: v.value };
+  }
   if (
     Object.keys(v).length === 1 &&
     (v.action === "clarify" || v.action === "summary")
@@ -169,10 +185,15 @@ function turn(v: unknown, completed: string[], mode: Mode) {
     !nonempty(v.question) ||
     !Array.isArray(v.history) ||
     (v.step !== "chat.ask" && v.step !== "dictionary.intent") ||
-    Object.keys(v).length !== ("answer" in v || "hint" in v ? 7 : 6)
+    Object.keys(v).length !==
+      ("answer" in v || "hint" in v ? 7 : 6) +
+        Number("streaming" in v) +
+        Number("tools" in v)
   )
     return invalid();
   const intent = v.step === "dictionary.intent";
+  const tools = "tools" in v;
+  if (tools && v.tools !== true) return invalid();
   const target = recipient(v.recipient, intent, mode);
   const task = chatTask(
     v.task,
@@ -183,12 +204,21 @@ function turn(v: unknown, completed: string[], mode: Mode) {
   const answer = v.answer;
   const done = task.state === "completed";
   if (
+    ("streaming" in v &&
+      (v.streaming !== true ||
+        mode !== "live" ||
+        intent ||
+        target.profile.custom ||
+        task.state !== "running" ||
+        task.cancelled)) ||
     (done && !intent ? !nonempty(answer) : answer !== undefined) ||
     (intent && v.history.length) ||
     "hint" in v !== (done && intent)
   )
     return invalid();
-  const proposal = intent && done ? hint(v.hint, v.question) : null;
+  if (tools && (!intent || mode !== "live" || target.profile.custom))
+    return invalid();
+  const proposal = intent && done ? hint(v.hint, v.question, tools) : null;
   let last = -1;
   const history = v.history.map((id: unknown) => {
     if (!digest(id)) return invalid();
@@ -199,9 +229,11 @@ function turn(v: unknown, completed: string[], mode: Mode) {
   });
   if (nonempty(answer)) completed.push(v.job);
   return {
+    tools,
     hint: proposal,
     job: v.job,
     question: v.question,
+    streaming: v.streaming === true,
     answer: nonempty(answer) ? answer : "",
     history,
     step: v.step,
@@ -210,11 +242,33 @@ function turn(v: unknown, completed: string[], mode: Mode) {
   };
 }
 
+/** 只显示同一轮的片段或接替它的正式原文。复制与上文仍等整轮核对完成。 */
+export function chatProgress(v: unknown, session: string, job: string) {
+  if (
+    !record(v) ||
+    Object.keys(v).length !== 4 + Number("answer" in v) ||
+    !digest(session) ||
+    !digest(job) ||
+    v.session !== session ||
+    v.job !== job ||
+    typeof v.active !== "boolean" ||
+    typeof v.text !== "string" ||
+    (!v.active && v.text !== "") ||
+    ("answer" in v && (v.active || !nonempty(v.answer)))
+  )
+    return invalid();
+  const text = nonempty(v.answer) ? v.answer : v.text;
+  if (text.includes("\0") || new TextEncoder().encode(text).length > 64 * 1024)
+    return invalid();
+  return { job, active: v.active, text };
+}
+
 /** 已签收轮次、可见回答和本会话的用量必须一一对应。 */
 export function conversation(v: unknown, id: string, mode: Mode = "") {
   if (
     !record(v) ||
     !count(v.revision) ||
+    ("edits" in v && v.edits !== true) ||
     !Array.isArray(v.turns) ||
     v.revision !== v.turns.length
   )
@@ -234,6 +288,7 @@ export function conversation(v: unknown, id: string, mode: Mode = "") {
   );
   return {
     session: current,
+    edits: v.edits === true,
     mode,
     head: head(v.head),
     revision: v.revision,
@@ -263,14 +318,26 @@ export function verifyPreview(
   selected: Pick<ReturnType<typeof turn>, "question" | "answer">[],
   step: "chat.ask" | "dictionary.intent" = "chat.ask",
   mode: Mode = "",
+  stream = false,
+  tools = false,
 ) {
-  const template =
-    step === "chat.ask" ? "ask-v1" : mode ? "intent-v3" : "intent-v1";
+  if (tools && (step !== "dictionary.intent" || mode !== "live" || stream))
+    return invalid();
+  const template = tools
+    ? "dictionary-tools-v2"
+    : step === "chat.ask"
+      ? "ask-v1"
+      : mode
+        ? "intent-v3"
+        : "intent-v1";
   if (
     !record(v) ||
     v.step !== step ||
     v.template !== template ||
-    Object.keys(v).length !== ("retry" in v ? 9 : 8) ||
+    Object.keys(v).length !== ("retry" in v ? 9 : 8) + Number(stream) ||
+    (stream
+      ? v.stream !== true || mode !== "live" || step !== "chat.ask"
+      : "stream" in v) ||
     (step === "dictionary.intent" && selected.length > 0) ||
     !sameHead(v.head, expected) ||
     !digest(v.scope) ||
@@ -302,8 +369,11 @@ export function verifyPreview(
       return invalid();
     return { role, content: m.content };
   });
+  const target = recipient(v.recipient, step === "dictionary.intent", mode);
+  if ((stream || tools) && target.profile.custom) return invalid();
   return {
     step,
+    stream,
     template,
     head: expected,
     scope: v.scope,
@@ -311,14 +381,18 @@ export function verifyPreview(
     retry: digest(v.retry) ? v.retry : undefined,
     ticket: { seal: v.ticket.seal, expires: v.ticket.expires },
     messages,
-    recipient: recipient(v.recipient, step === "dictionary.intent", mode),
+    recipient: target,
   };
 }
 
 function activity(v: unknown) {
   if (
     !record(v) ||
-    Object.keys(v).length !== 3 ||
+    Object.keys(v).length !== 3 + Number("tools" in v) ||
+    ("tools" in v &&
+      (v.tools !== true ||
+        !digest(v.session) ||
+        v.step !== "dictionary.intent")) ||
     !record(v.task) ||
     !modelName(v.task.model) ||
     (!digest(v.session) && v.session !== "") ||
@@ -327,6 +401,7 @@ function activity(v: unknown) {
     return invalid();
   return {
     task: chatTask(v.task, v.task.model),
+    tools: v.tools === true,
     session: v.session,
     step: v.step,
   };

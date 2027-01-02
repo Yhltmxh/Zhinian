@@ -28,6 +28,10 @@ type Request struct {
 	Fields []policy.Fragment
 	// Dialogue 非空时只核对有序会话输入，不能同时提供笔记模板或字段。
 	Dialogue *policy.Dialogue
+	// Stream 仅允许正式 DeepSeek 普通问答，随请求字节一并批准。
+	Stream bool
+	// Progress 在提交锁外接收截至当前的临时正文，不能作为完整回执使用。
+	Progress func(string) `json:"-"`
 	// CheckTurn 由已有本机消息的会话绑定。接管和交付时持提交锁复核原输入与选中上文。
 	// 只核实本机原件，不代替模型入口对批准字节、许可或尝试的核对。
 	CheckTurn func() bool `json:"-"`
@@ -50,12 +54,18 @@ func (q Request) freeze() (policy.ModelPlan, string, error) {
 	if !q.Recipient.Valid() || q.loopback && q.Recipient.Mode != "" {
 		return policy.ModelPlan{}, "", ErrInvalid
 	}
+	if q.Stream && (q.Dialogue == nil || q.Dialogue.Step != policy.Ask || q.Recipient.Mode != "live" || !q.Recipient.Profile.DeepSeek()) || q.Progress != nil && !q.Stream {
+		return policy.ModelPlan{}, "", ErrInvalid
+	}
 	if q.Dialogue != nil {
 		if q.Fields != nil || q.Template != (policy.WordTemplate{}) || !q.Proof.Empty() {
 			return policy.ModelPlan{}, "", ErrInvalid
 		}
 		x := *q.Dialogue
-		if q.Recipient.Mode != "" && (x.Step == policy.Ask && x.Template != "ask-v1" || x.Step == policy.Understand && x.Template != policy.IntentV2 && x.Template != policy.IntentV3) {
+		if policy.DictionaryTools(x.Template) && (!q.Recipient.Stages() || !q.Recipient.Profile.DeepSeek() || x.Step != policy.Understand) {
+			return policy.ModelPlan{}, "", ErrInvalid
+		}
+		if q.Recipient.Mode != "" && (x.Step == policy.Ask && x.Template != "ask-v1" || x.Step == policy.Understand && x.Template != policy.IntentV2 && x.Template != policy.IntentV3 && !policy.DictionaryTools(x.Template)) {
 			return policy.ModelPlan{}, "", ErrInvalid
 		}
 		if x.Step == policy.Ask && q.Recipient.Override {
@@ -155,6 +165,9 @@ type delivery struct {
 	credential string
 	recipient  Recipient
 	body       string
+	stream     bool
+	tools      bool
+	progress   func(string)
 	late       func(string) error
 }
 
@@ -311,7 +324,7 @@ func (q Request) handoff(ctx context.Context, d *local.Data, p *policy.Policy, p
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	msg := delivery{recipient: r, body: body, late: func(raw string) error { return supplementReceipt(ctx, d, p, plan, c, []byte(raw)) }}
+	msg := delivery{recipient: r, body: body, stream: q.Stream, tools: q.Dialogue != nil && policy.DictionaryTools(q.Dialogue.Template), progress: q.Progress, late: func(raw string) error { return supplementReceipt(ctx, d, p, plan, c, []byte(raw)) }}
 	if r.Stages() {
 		// 登记后到接管前，旧结果可能失联或已恢复。按同一批准重核风险，不能沿用预览结论。
 		_, previous, e := q.scan(ctx, d, c)

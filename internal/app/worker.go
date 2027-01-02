@@ -103,6 +103,9 @@ func (a *App) RequestStop(ctx context.Context) error {
 
 func (a *App) stopLocked() {
 	a.stopped = true
+	for id := range a.maintenance {
+		a.dismissMaintenance(id)
+	}
 	if a.scan != nil {
 		a.scan()
 	}

@@ -29,6 +29,7 @@ const titledList = {
   ...list,
   path: "/api/chat/history",
   parse: (value: unknown) => sessions(value, true),
+  recoverAfter: 600,
 };
 
 function title(s: { id: string; created: string }) {
@@ -63,7 +64,7 @@ export function Chat({ token, expire, onDirty, live, pause, resume }: Props) {
     warn(feedback(err) + " 请核对最新会话列表。");
     refresh();
   }
-  const { data, error, refresh } = useVisibleQuery(
+  const { data, error, refresh, poll, notify } = useVisibleQuery(
     token,
     expire,
     live && !manual ? titledList : list,
@@ -85,7 +86,9 @@ export function Chat({ token, expire, onDirty, live, pause, resume }: Props) {
       path: "/api/chat/turns",
       lookup: { session: id },
       parse: (v: unknown) => conversation(v, id, data?.mode),
-      channel: list.channel,
+      // 列表订阅改权通知。列表失效会同时撤下详情、停掉本轮查询。
+      channel: null,
+      recoverAfter: 600,
       interval: (v: ReturnType<typeof conversation> | null) =>
         v?.turns.some(
           (t) => t.task.state === "queued" || t.task.state === "running",
@@ -104,13 +107,18 @@ export function Chat({ token, expire, onDirty, live, pause, resume }: Props) {
       : null;
   function changed() {
     refresh();
-    if (typeof BroadcastChannel !== "undefined") {
-      const bus = new BroadcastChannel(list.channel);
-      bus.postMessage("refresh");
-      bus.close();
-    }
+    notify();
+  }
+  function accepted() {
+    // 追问签收不改变会话读权。先查本轮，避免等待标题列表并重新排版整段历史。
+    if (!id) return changed();
+    result.poll();
+    poll();
+    notify();
   }
   function choose(next: string) {
+    if (live && !manual)
+      history.replaceState({ chat: next, conversation: true }, "", "#chat");
     mark(false);
     publish(0);
     select(next);
@@ -183,6 +191,8 @@ export function Chat({ token, expire, onDirty, live, pause, resume }: Props) {
         view={view?.mode === "live" ? view : null}
         error={error || result.error}
         refresh={changed}
+        readAnswer={result.poll}
+        accepted={accepted}
         choose={choose}
         advanced={() => {
           if (discard()) {

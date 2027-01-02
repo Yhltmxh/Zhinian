@@ -40,7 +40,8 @@ const (
 	goReply       = "已记下这两种交通方式。"
 	goNext        = "乙是怎么走的？"
 	goLast        = "乙乘缆车。"
-	// 测试接收端独立固定三条指令的字节指纹。生产模板变更须重新核对。
+	// 测试接收端独立固定各用途指令的字节指纹。生产模板变更须重新核对。
+	toolsSystem  = "abe8252baca3f6498cbc6be13ba4b69f3a8b5aad9d826bad77b7a6d62d44d18e"
 	askSystem    = "f4e2fd0508a5e008918b7663f31e5ac4a190147ac99e6802e1256cb0bc0d25fe"
 	intentSystem = "1cc8b490dd7d44ec8a919b9b53e762fac63e52bd5d80faf880a086af161337a1"
 	wordsSystem  = "6aa09861bcb30fdf89c0320490783bbe08c041d41055a00abf5a28f13207c960"
@@ -78,6 +79,20 @@ func dailyAnswers() []localAnswer {
 	}
 }
 
+// 同一会话交替接收流式问答和非流式工具请求。最后一次正文只允许带入首轮问答。
+func inlineAnswers() []localAnswer {
+	const ask, reply = "Go 的 goroutine 是什么？", "它是 Go 的轻量级并发执行单元。"
+	return []localAnswer{
+		{14, 74, 13, askSystem, []string{ask}, reply},
+		{15, 103, 18, toolsSystem, []string{"顺便把 goroutine 加到我的词典里"}, `{"action":"add","kind":"phrase","text":"goroutine"}`},
+		{16, 105, 14, toolsSystem, []string{"查短码 gor"}, `{"action":"find","term":"gor"}`},
+		{17, 110, 12, toolsSystem, []string{"太长了，以后敲 gr 就出这句吧"}, `{"action":"change_code","target":"current","code":"gr"}`},
+		{18, 107, 16, toolsSystem, []string{"排除它"}, `{"action":"exclude","target":"current"}`},
+		{19, 110, 18, toolsSystem, []string{"帮我整理一下个人词典"}, "想查哪个**词条**？"},
+		{20, 99, 12, askSystem, []string{ask, reply, "接着讲讲 Go 的 channel。"}, "channel 用于传递数据。"},
+	}
+}
+
 type receiver struct {
 	// sequence 仅给同一进程的多轮样本，按实收顺序逐条比对。
 	sequence []localAnswer
@@ -87,6 +102,7 @@ type receiver struct {
 	service        bool
 	// custom 在测试启动前由合成样本指定，不采信来自工作台的接收方信息。
 	custom  bool
+	stream  bool
 	release chan struct{}
 }
 
@@ -118,12 +134,18 @@ func (f *receiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(400)
 		return
 	}
-	name, ok := expected.match(body, f.service, f.custom)
+	stream := f.stream && expected.system == askSystem
+	name, ok := expected.match(body, f.service, f.custom, stream)
 	if !ok {
 		w.WriteHeader(400)
 		return
 	}
 	f.valid.Add(1)
+	w.Header().Set("X-Request-ID", fmt.Sprintf("trial-request-%d", expected.number))
+	if stream {
+		f.writeStream(w, r, expected, name)
+		return
+	}
 	if f.release != nil {
 		select {
 		case <-f.release:
@@ -134,13 +156,57 @@ func (f *receiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if expected.system == toolsSystem && expected.number != 19 {
+		w.Header().Set("Content-Type", "application/json")
+		fn := "dictionary_update"
+		if expected.number == 16 {
+			fn = "dictionary_query"
+		}
+		_, _ = fmt.Fprintf(w, `{"id":"trial-%d","object":"chat.completion","model":"deepseek-flash","choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":%q,"arguments":%q}}]}}],"usage":{"prompt_tokens":%d,"completion_tokens":%d,"total_tokens":%d}}`, expected.number, fn, expected.answer, expected.input, expected.output, expected.input+expected.output)
+		return
+	}
 	content, _ := json.Marshal(expected.answer)
 	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("X-Request-ID", fmt.Sprintf("trial-request-%d", expected.number))
 	_, _ = fmt.Fprintf(w, "\n\n"+`{"id":"trial-%d","object":"chat.completion","model":"%s","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":%s,"reasoning_content":"NEVER_KEEP_TRACE"}}],"usage":{"prompt_tokens":%d,"completion_tokens":%d,"total_tokens":%d}}`, expected.number, name, content, expected.input, expected.output, expected.input+expected.output)
 }
 
-func (f localAnswer) match(raw []byte, service, custom bool) (string, bool) {
+// 首问按浏览器看到的两段正文分别放行，最后才发用量。停止样本则始终停在半截代码块。
+func (f *receiver) writeStream(w http.ResponseWriter, r *http.Request, sample localAnswer, name string) {
+	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+	_, _ = io.WriteString(w, ": keep-alive\n\n")
+	parts := []string{sample.answer}
+	if sample.number == 1 {
+		parts = []string{"收", "到"}
+	} else if f.release != nil && len(f.sequence) == 0 {
+		parts = []string{
+			"**已记下**\n\n```go\nfunc main() {\n" + strings.Repeat("    // 合成样本\n", 52),
+			"    // 继续追加\n",
+		}
+	}
+	for _, part := range parts {
+		raw, _ := json.Marshal(part)
+		_, _ = fmt.Fprintf(w, `data: {"id":"trial-%d","object":"chat.completion.chunk","model":"%s","choices":[{"index":0,"delta":{"content":%s,"reasoning_content":"NEVER_KEEP_TRACE"},"finish_reason":null}]}
+
+`, sample.number, name, raw)
+		w.(http.Flusher).Flush()
+		if f.release != nil && (sample.number == 1 || len(f.sequence) == 0) {
+			select {
+			case <-f.release:
+			case <-r.Context().Done():
+				return
+			case <-time.After(30 * time.Second):
+				return
+			}
+		}
+	}
+	_, _ = fmt.Fprintf(w, `data: {"id":"trial-%d","object":"chat.completion.chunk","model":"%s","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":%d,"completion_tokens":%d,"total_tokens":%d}}
+
+data: [DONE]
+
+`, sample.number, name, sample.input, sample.output, sample.input+sample.output)
+}
+
+func (f localAnswer) match(raw []byte, service, custom, stream bool) (string, bool) {
 	var body struct {
 		Messages []struct {
 			Content string `json:"content"`
@@ -152,6 +218,22 @@ func (f localAnswer) match(raw []byte, service, custom bool) (string, bool) {
 	instruction := body.Messages[0].Content
 	if fmt.Sprintf("%x", sha256.Sum256([]byte(instruction))) != f.system {
 		return "", false
+	}
+	if f.system == toolsSystem {
+		var packet struct {
+			Tools []struct {
+				Function struct {
+					Name string `json:"name"`
+				} `json:"function"`
+			} `json:"tools"`
+		}
+		text := string(raw)
+		ok := service && !custom && !stream && json.Unmarshal(raw, &packet) == nil && len(packet.Tools) == 2 &&
+			packet.Tools[0].Function.Name == "dictionary_query" && packet.Tools[1].Function.Name == "dictionary_update" &&
+			body.Messages[1].Content == f.turns[0] && !strings.Contains(text, "轻量级并发") &&
+			(f.number == 15 || !strings.Contains(text, "goroutine")) && !strings.Contains(text, "subject") &&
+			!strings.Contains(text, "response_format") && !strings.Contains(text, `"stream":true`)
+		return "deepseek-flash", ok
 	}
 	name := "deepseek-flash"
 	if custom {
@@ -169,7 +251,7 @@ func (f localAnswer) match(raw []byte, service, custom bool) (string, bool) {
 		}
 		expected += `,{"role":"` + role + `","content":` + quote(s) + `}`
 	}
-	expected += `],"max_tokens":2048,"stream":false`
+	expected += fmt.Sprintf(`],"max_tokens":2048,"stream":%t`, stream)
 	if !custom {
 		expected += `,"thinking":{"type":"disabled"}`
 	}
@@ -184,6 +266,9 @@ func newReceiver(t *testing.T, d *local.Data, sample string) (*app.App, *receive
 	sample, service := strings.CutPrefix(sample, "service-")
 	sample, custom := strings.CutPrefix(sample, "custom-")
 	f := &receiver{localAnswer: sampleResponse(sample), service: service, custom: custom}
+	if sample == "maintenance" {
+		f.sequence = inlineAnswers()
+	}
 	if sample == "daily" {
 		f.sequence = dailyAnswers()[:4]
 	}

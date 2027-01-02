@@ -73,7 +73,11 @@ func (a *App) ReadDictionary(ctx context.Context, session, check string) (Dictio
 	defer a.mu.Unlock()
 	proof := newIMEProof()
 	defer proof.close()
-	return a.recheckDictionary(ctx, session, check, proof)
+	v, err := a.recheckDictionary(ctx, session, check, proof)
+	if err != nil {
+		return DictionaryView{}, err
+	}
+	return a.attachMaintenance(ctx, v, proof)
 }
 func (a *App) recheckDictionary(ctx context.Context, session, check string, proof *imeProof) (DictionaryView, error) {
 	sig, body, ok := strings.Cut(check, ".")

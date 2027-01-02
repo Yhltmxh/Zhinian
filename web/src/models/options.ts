@@ -5,7 +5,7 @@ import { sameHead } from "../ime/versions.ts";
 import { currentKey, type Access, type Mode } from "./credentials.ts";
 import type { Available } from "../ime/notes.ts";
 
-/** 仅支持一个完整的非流式 HTTPS 接收方。 */
+/** 每项配置只指定一个 HTTPS 接收方。流式由普通问答按服务选择。 */
 export interface Profile {
   /** 用户核对的服务商。 */ provider: string;
   /** 不可填密钥的账号别名。 */ account: string;

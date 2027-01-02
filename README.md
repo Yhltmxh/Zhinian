@@ -2,13 +2,17 @@
 
 知年是一款本地优先的个人知识助手。它的目标是帮你在本机管理任务和重要消息，维护个人词库，把资料中的决定和经验整理成能追溯原文的 Markdown 笔记。
 
-**现在可试用**　本机设置与权限、后台任务、消息中心、[Windows 单页连续对话](docs/deepseek-windows.md#日常聊天)、模型请求预览、[多轮离线问答与对话查改词典](docs/chat-trial.md)、离线词条任务与模拟 Token 用量、从笔记挑词、审阅候选、管理个人词与快捷短语、独立导出两表、离线归档、双库阅读、本地选样和手动备份。请先用合成样本与测试目录。模型提炼、主库写入和备份恢复尚未开放。[阶段 A 进度](docs/phase-a-plan.md)记录了归档相关的实测范围。
+**现在可试用**　本机设置与权限、后台任务、消息中心、[Windows 单页连续对话](docs/deepseek-windows.md#日常聊天)、[在日常对话中查改词典](docs/dictionary-chat-plan.md)、模型请求预览、[多轮离线问答与对话查改词典](docs/chat-trial.md)、离线词条任务与模拟 Token 用量、从笔记挑词、审阅候选、管理个人词与快捷短语、独立导出两表、离线归档、双库阅读、本地选样和手动备份。请先用合成样本与测试目录。模型提炼、主库写入和备份恢复尚未开放。[阶段 A 进度](docs/phase-a-plan.md)记录了归档相关的实测范围。
 
 ## 开发计划
 
 现在可以[从空白实例试用离线词条任务](docs/ime-trial.md)，也可以[在对话中接手暂缓项](docs/chat-trial.md#从对话接手暂缓项)。离线预览 DeepSeek 请用 [`-preview-only` 和合成凭据](docs/deepseek-trial.md)。要收取变化的合成回答，请用[本机 HTTPS 试用程序](docs/deepseek-trial.md#在工作台完成四次请求)。两者均无需真实密钥。
 
-**Windows 支持 DeepSeek 预设和[自定义服务商](docs/chat-design.md#选择服务商)。** 配对后点「前往设置」。使用其他平台时，先在「模型 API 设置」点「自定义服务商」，填完整 HTTPS 接口地址、模型等选项并保存。核对接收方后在「全局默认」录入 API Key，点「保存到本机」。回到「对话」后按 Enter 发送并连续追问。平台可能计费。[3C 三种用途的实连验收](docs/deepseek-windows.md#人工操作)单独记录。不要为离线试用录入真实密钥。邮箱仍在计划中。
+**Windows 支持 DeepSeek 预设和[自定义服务商](docs/chat-design.md#选择服务商)。** 配对后点「前往设置」。使用其他平台时，先在「模型 API 设置」点「自定义服务商」，填完整 HTTPS 接口地址、模型等选项并保存。核对接收方后在「全局默认」录入 API Key，点「保存到本机」。回到「对话」后按 Enter 发送并连续追问。平台可能计费。[3C 三种用途的实连验收](docs/roadmap.md#首次真实-api-交付怎样验收)尚未全部通过。不要为离线试用录入真实密钥。邮箱仍在计划中。
+
+**读回答**　[等待时](docs/chat-design.md#等待回答时)可以先写下一条。进度变化时页面自动查回本轮，不会重发问题。新回答和历史回答自动按 [Markdown 排版](docs/chat-design.md#阅读和复制回答)。标明语言的代码块会在本机按语法着色。点「复制」得到原文。链接只显示文字，图片不加载。
+
+**要查词或改词？** 在当前[对话](docs/dictionary-chat-plan.md)直接说“把知年加到词典，拼音 zhi nian”。看见「词典工具」时，按 Enter 让 DeepSeek 按需查词或提出修改，也可以点「只在本机处理」。先看变化，点一次「确认保存」才写入。没有 Key 也能在本机查改，改完接着聊。
 
 1. [本机基础能力](docs/roadmap.md#基础能力)　从设置查看和撤销权限，关页后找回任务，在消息中心处理待办。
 2. [小狼毫与雾凇拼音](docs/ime-plan.md)　可[手填两表](#整理输入法词表)、[独立导出和回退](#独立导出和回退)。实际输入的验证范围见[兼容记录](docs/ime-compatibility.md)。
@@ -28,14 +32,14 @@
 
 ### 设置与权限
 
-配对后可从顶栏打开「设置」，无需导入对话。这里显示本机后台状态、各项本机许可和仍可撤销的外发、暂存和模拟批准记录。没有许可时清单为空。无法核对时清单会隐藏，检查启动窗口后点「刷新设置」。
+配对后可从顶栏打开「设置」，无需导入对话。先看模型和 Key 状态，提醒与后台操作另列。页面下方的「本机权限」列出各项本机许可和仍可撤销的外发、暂存和模拟批准记录。没有许可时清单为空。无法核对时清单会隐藏，检查启动窗口后点「刷新设置」。
 
 在「本机权限」核对用途、范围和编号，点「撤销」查看影响。按 Escape 可返回，点「确认撤销」只撤销该项，已保存的文件会保留。单次备份许可在「任务」的「本地备份」里管理。
 
-**模型 API 设置**　账号只填别名。只在「设置 → 模型 API 设置」的密码框中录入或更换 API Key，也在这里移除。默认使用全局选项，勾选「词典使用专用设置」可整组替换。核对模式后再配置。保存和预览均不探测服务。
+**模型 API 设置**　使用 DeepSeek 默认模型时只需录入 Key。点「模型参数」查看当前上限，点「编辑模型设置 → 高级参数」调整。账号只填别名。只在「设置 → 模型 API 设置」的密码框中录入或更换 API Key，也在这里移除。默认使用全局选项，勾选「词典使用专用设置」可整组替换。核对模式后再配置。保存和预览均不探测服务。
 
 - 「离线验证 · 仅预览」可[录入合成凭据](docs/deepseek-trial.md#配置和移除)。试用模拟批准时，点「编辑模型设置 → 填入离线示例 → 保存模型设置」。
-- 「模型服务 · 本机配置」支持使用 Bearer 认证的非流式 Chat Completions。全局和词典可以选择不同平台。保存 Key 后，同一 Windows 用户和数据目录可长期使用。更换厂商、端点或别名后须核对凭据。[对话页](docs/chat-design.md)使用全局默认，缺配置时只提供「前往设置」。普通问答一次发送只批准本轮。词典意图、笔记建议仍分别预览，逐项确认发送、费用和暂存。知年只统计 Token，用量缺失请到平台核对。
+- 「模型服务 · 本机配置」支持 Bearer 认证的 Chat Completions。DeepSeek 官方预设在日常问答中边生成边显示回答，保存后可复制或追问。自定义服务、词典和逐条预览仍一次显示完整结果。全局和词典可以选择不同平台。保存 Key 后，同一 Windows 用户和数据目录可长期使用。更换厂商、端点或别名后须核对凭据。[日常问答](docs/chat-design.md)使用全局默认，缺配置时「发送」改为「前往设置」，仍可在本机查改词典。按「发送」只批准眼前一轮。词典工具只收本句、固定指令和工具定义，不带问答历史。逐条预览和笔记建议各自核准。知年只统计 Token，用量缺失请到平台核对。
 
 「工作台提醒」默认关闭。开启后，工作台会在「消息中心」旁显示待办数。这个开关只影响当前数据目录，重启后沿用。其他页面已改过开关时，先核对最新状态再决定。若未收到回执，点「刷新设置」查看保存结果。若提示设置已回退，工作台会隐藏开关和待办数，请先保留数据并检查存储。
 
@@ -183,19 +187,24 @@ tags:
 
 ## 工程规范
 
-开发前请阅读 [AGENTS.md](AGENTS.md) 和[工程规范](docs/engineering/standards.md)。按[开发流程](docs/engineering/workflow.md)逐项实施、独立评审。改动行为或修复缺陷时采用测试驱动开发（TDD），同步更新[注释](docs/engineering/COMMENT-STANDARD.md)和文档。
+开发前请阅读 [AGENTS.md](AGENTS.md) 和[工程规范](docs/engineering/standards.md)。按[开发流程](docs/engineering/workflow.md)逐项实施、独立评审。通用能力优先复用成熟可靠的开源工具和代码。改动行为或修复缺陷时采用测试驱动开发（TDD），同步更新[注释](docs/engineering/COMMENT-STANDARD.md)和文档。
 
-本地与 [CI](.github/workflows/ci.yml) 共用[检查入口](docs/engineering/checks.md#统一检查入口)。准备 Python 3.9+、[指定版本的 Go](go.mod) 和 [Node.js](.node-version)，在仓库根目录安装锁定依赖、检查和构建。
+开发和单项交付只跑[改动相关的检查和测试](docs/engineering/checks.md#统一检查入口)。功能完善且用户明确授权本次全量测试后，再用与 [CI](.github/workflows/ci.yml) 相同的仓库级命令统一验证。
+
+要让开发 Agent 复用测试服务，可用 [Windows 测试工作台](docs/deepseek-windows.md#给开发-agent-配置一次测试服务)保存专用 Key 和模型参数。运行 `-api-test check` 只核对本机配置。实连另获本次授权，全量测试也不包含实连。
+
+从源码构建时，准备[指定版本的 Go](go.mod) 和 [Node.js](.node-version)，在仓库根目录安装锁定依赖，先打包 Web 再构建 Go。以下命令只用于构建。
 
 ```bash
 go mod download
 go mod verify
 npm --prefix web ci --ignore-scripts
-python3 -B scripts/check.py ci
+npm --prefix web run typecheck
+npm --prefix web run build
 go build -trimpath -o build/zhinian ./cmd/zhinian
 ```
 
-Windows 本机构建可用 `python -B scripts/check.py ci` 或 `py -3 -B scripts/check.py ci`（须为 Python 3.9+）。在 PowerShell 里用 `npm.cmd`，最后一行的输出名改为 `build/zhinian.exe`。在 Linux 或 WSL 为 Windows x64 构建可用以下命令。
+在 PowerShell 里用 `npm.cmd`，最后一行的输出名改为 `build/zhinian.exe`。在 Linux 或 WSL 为 Windows x64 构建可用以下命令替换最后一行。
 
 ```bash
 GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -o build/zhinian.exe ./cmd/zhinian

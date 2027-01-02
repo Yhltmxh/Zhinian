@@ -20,6 +20,8 @@ type modelFlight struct {
 	cancel              context.CancelFunc
 	// stopTransport 仅中止网络等待，完整交给本机的回执仍按任务与暂存权限处理。
 	stopTransport context.CancelFunc
+	// stream 只在正式问答流式传输期间持有，结束时随本轮清除。
+	stream *chatStream
 }
 
 // 调用方持任务锁。原任务取消时会一并结束等待，单独撤派发只中止尚未完成的传输。

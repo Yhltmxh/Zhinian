@@ -12,7 +12,7 @@ import (
 // ErrInvalid 表示设置或参数不完整、不支持。错误不包含用户填写的值。
 var ErrInvalid = errors.New("模型参数不完整或格式不受支持")
 
-// Profile 指明一项非流式 API 的接收方与技术参数，不接受密钥或计费字段。
+// Profile 指明模型 API 的接收方与技术参数，不接受密钥或计费字段。
 type Profile struct {
 	// Provider 是用户核对服务商时看到的名称。
 	Provider string `json:"provider"`
@@ -20,7 +20,7 @@ type Profile struct {
 	Account string `json:"account"`
 	// Endpoint 是完整 HTTPS 地址，不含认证信息、查询或片段。
 	Endpoint string `json:"endpoint"`
-	// Protocol 当前只支持 chat-completions 的非流式文本格式。
+	// Protocol 只支持 chat-completions，是否流式由本次问答决定。
 	Protocol string `json:"protocol"`
 	// Name 是接收方使用的模型标识。
 	Name string `json:"name"`

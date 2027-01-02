@@ -11,7 +11,7 @@ import (
 	"github.com/Yhltmxh/Zhinian/internal/policy"
 )
 
-// 只有 Run 管理此计时器，退出前等它收回。它不能领取任务、读原件或派发请求。
+// 常规后台或独占试调在退出前收回此计时器。它不能领取任务、读原件或派发请求。
 // 网络等待和备份都可能超过保留期限，故本机清理只与本批提交串行，不等待任务队列。
 func (a *App) watchResponses(parent context.Context) func() {
 	ctx, stop := context.WithCancel(parent)
@@ -148,7 +148,11 @@ func (a *App) turnAnswerLocked(r chatRecord, active bool) (string, error) {
 			return e == nil && model.ConfirmAnswerLocked(a.data, job, prev.Job.Approval, prev.Result, digest)
 		}
 	}
-	return chat.AnswerDigest(a.data, r.Session, r.Job.ID, r.Input, r.Step, verify)
+	step := r.Step
+	if policy.DictionaryTools(r.IntentTemplate) {
+		step = r.IntentTemplate
+	}
+	return chat.AnswerDigest(a.data, r.Session, r.Job.ID, r.Input, step, verify)
 }
 
 // 由 model 在提交锁内查重。正式结果和暂存各按原任务核实，不能把等待清理的正文算作可用回答。

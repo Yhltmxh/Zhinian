@@ -16,13 +16,13 @@ var serviceID = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9._:-]{0,127}$`)
 // 只有本机试验约定的序号可原样展示，普通字符串即使符合服务标识语法也不能回显。
 var trialNumber = regexp.MustCompile(`^trial-request-[1-9][0-9]{0,17}$`)
 
-// 只接收一种非流式文本回执。服务元数据不参与任务归属，工具与扩展字段不透传。
+// 完整回执与流式分片共用外层结构，分别核验类型和选项。服务元数据不参与任务归属。
 type completionEnvelope struct {
 	// ID 核对长度和字符，不能用服务指定的值查找本机任务。
 	ID jsontext.Value `json:"id"`
 	// Model 应当与本次批准的模型一致。
 	Model string `json:"model"`
-	// Object 不接受流式分片。
+	// Object 必须与本次批准的返回格式一致。
 	Object jsontext.Value `json:"object"`
 	// Created 为服务可能返回的时间，不作为本机送达证据。
 	Created jsontext.Value `json:"created"`
@@ -45,7 +45,7 @@ type completionChoice struct {
 	Finish string `json:"finish_reason"`
 	// Logprobs 仅接受可空的对象，内容不交给调用者。
 	Logprobs jsontext.Value `json:"logprobs"`
-	// Message 禁止工具、函数及未知的结构化返回。
+	// Message 按批准模板分别验证文本和词典工具请求，拒绝未知字段。
 	Message struct {
 		// Role 不能由模型冒充用户或系统。
 		Role string `json:"role"`
@@ -53,7 +53,7 @@ type completionChoice struct {
 		Content string `json:"content"`
 		// Reasoning 只在解码时识别并丢弃，永不作为正文或历史的一部分。
 		Reasoning *string `json:"reasoning_content"`
-		// Tools 仅允许自定义服务显式返回空占位，实际的工具调用不能作为文本回执。
+		// Tools 仅本轮批准了词典工具时允许返回一次调用。自定义文本服务只允许空占位。
 		Tools jsontext.Value `json:"tool_calls"`
 		// Function 只允许缺省或 null。
 		Function jsontext.Value `json:"function_call"`
@@ -68,6 +68,10 @@ type completionChoice struct {
 // 错误只返回本机状态，不暴露服务错误页、凭据或模型输出。
 // 只按批准的接收方选择解析选项，响应本身不能放宽预设的校验。
 func (p Profile) readReply(status int, media string, raw []byte) Reply {
+	return p.readCompletion(status, media, raw, false)
+}
+
+func (p Profile) readCompletion(status int, media string, raw []byte, tools bool) Reply {
 	bad := Reply{Finish: "malformed"}
 	switch status {
 	case 429:
@@ -114,14 +118,7 @@ func (p Profile) readReply(status int, media string, raw []byte) Reply {
 		return bad
 	}
 	// 可选元数据不参与归属。结构不合法时仍保留同一回执中可信的三项用量。
-	if k := value.Fingerprint.Kind(); k != 0 && k != 'n' && k != '"' {
-		return bad
-	}
-	if k := value.Tier.Kind(); k != 0 && (!p.Custom || k != 'n' && k != '"') {
-		return bad
-	}
-	var created int64
-	if len(value.Unknown) != 0 || len(value.Created) != 0 && json.Unmarshal(value.Created, &created) != nil {
+	if !value.validMetadata(p.Custom) {
 		return bad
 	}
 	var choices []completionChoice
@@ -130,7 +127,7 @@ func (p Profile) readReply(status int, media string, raw []byte) Reply {
 	}
 	c := choices[0]
 	m := c.Message
-	if !emptyExtension(m.Tools, p.Custom) || !emptyExtension(m.Annotations, p.Custom) || len(m.Function) != 0 && (!p.Custom || m.Function.Kind() != 'n') {
+	if !tools && !emptyExtension(m.Tools, p.Custom) || !emptyExtension(m.Annotations, p.Custom) || len(m.Function) != 0 && (!p.Custom || m.Function.Kind() != 'n') {
 		return bad
 	}
 	if c.Logprobs.Kind() != 0 && c.Logprobs.Kind() != 'n' && c.Logprobs.Kind() != '{' || c.Index == nil || *c.Index != 0 || c.Message.Role != "assistant" {
@@ -141,10 +138,33 @@ func (p Profile) readReply(status int, media string, raw []byte) Reply {
 		bad.Finish = "refused"
 	case c.Finish == "length":
 		bad.Finish = "length"
+	case tools:
+		// 纯文本即便恰好长得像函数回执，也只能作为说明展示。不得把原文交给工具执行器。
+		if p.DeepSeek() && c.Finish == "stop" && len(m.Tools) == 0 && len(m.Content) <= 64<<10 && strings.TrimSpace(m.Content) != "" && !strings.ContainsRune(m.Content, 0) {
+			if text, err := json.Marshal(map[string]string{"text": m.Content}); err == nil && len(text) <= 64<<10 {
+				bad.Finish, bad.Content = "stop", string(text)
+			}
+		}
+		if p.DeepSeek() && c.Finish == "tool_calls" && m.Content == "" {
+			if content := toolReply(m.Tools); content != "" {
+				bad.Finish, bad.Content = "stop", content
+			}
+		}
 	case c.Finish == "stop" && len(c.Message.Content) <= 64<<10 && strings.TrimSpace(c.Message.Content) != "" && !strings.ContainsRune(c.Message.Content, 0):
 		bad.Finish, bad.Content = "stop", c.Message.Content
 	}
 	return bad
+}
+
+func (value completionEnvelope) validMetadata(custom bool) bool {
+	if k := value.Fingerprint.Kind(); k != 0 && k != 'n' && k != '"' {
+		return false
+	}
+	if k := value.Tier.Kind(); k != 0 && (!custom || k != 'n' && k != '"') {
+		return false
+	}
+	var created int64
+	return len(value.Unknown) == 0 && (len(value.Created) == 0 || json.Unmarshal(value.Created, &created) == nil)
 }
 
 // 仅兼容显式的空列表或 null。按 JSON 类型判断，不能吞掉非空工具、批注和其他结构化内容。

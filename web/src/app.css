@@ -4,6 +4,7 @@
 @import "./models/models.css";
 @import "./chat/chat.css";
 @import "./chat/daily.css";
+@import "./chat/answer.css";
 
 /* 本机工作台使用系统中文字体，窄窗内容自然折行。 */
 :root {
@@ -777,35 +778,56 @@ small {
   user-select: all;
   font-size: 0.89rem;
 }
+.workspace:has(> .settings) {
+  padding-block-start: clamp(16px, 3vh, 32px);
+}
+.settings .section-title {
+  margin-bottom: 16px;
+}
+.settings .section-title h1 {
+  margin: 0;
+}
 .settings-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) minmax(268px, 32%);
   gap: 16px;
   align-items: start;
 }
 .settings-grid .panel {
   margin: 0;
+  padding: clamp(16px, 2.3vw, 22px);
+}
+.settings-grid .grants {
+  grid-column: 1/-1;
 }
 .settings-local {
   min-width: 0;
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-column: 2;
   gap: 16px;
 }
-.reminder-settings > small {
-  display: flex;
-  align-items: center;
-  min-height: 55px;
+@media (min-width: 881px) {
+  .settings-grid .model-settings[hidden] + .settings-local {
+    grid-column: 1/-1;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
-.reminder-settings p {
-  margin-top: 10px;
+.reminder-settings > small {
+  display: block;
+  margin-top: 5px;
+}
+.settings-local p {
+  margin-top: 8px;
+  font-size: 0.93rem;
 }
 .reminder-switch {
   display: inline-flex;
   align-items: center;
-  gap: 10px;
-  padding: 5px 12px 5px 7px;
-  margin-top: 12px;
+  gap: 7px;
+  padding: 4px;
+  border: none;
+  color: var(--muted);
+  font-size: 0.87rem;
 }
 .reminder-switch span {
   position: relative;
@@ -825,9 +847,7 @@ small {
   background: white;
 }
 .reminder-switch[aria-checked="true"] {
-  border-color: var(--accent);
   color: var(--accent);
-  background: var(--soft);
 }
 .reminder-switch[aria-checked="true"] span {
   background: var(--accent);
@@ -835,32 +855,46 @@ small {
 .reminder-switch[aria-checked="true"] span::after {
   left: 21px;
 }
-.local-status .tag {
+.settings a {
   display: inline-block;
-  margin-block: 18px 16px;
+  color: var(--accent);
+  font-size: 0.93rem;
+  text-underline-offset: 4px;
 }
 .settings-local a {
-  display: inline-block;
-  margin-top: 14px;
-  color: var(--accent);
-  text-underline-offset: 4px;
+  margin-top: 8px;
 }
 .settings-help {
   margin-top: 16px;
   font-size: 0.93rem;
 }
-.runtime-stop,
-.reminder-settings > small {
+.runtime-stop {
   border-top: 1px solid var(--line);
-  margin-top: 20px;
-  padding-top: 16px;
+  margin-top: 14px;
+  padding-top: 14px;
+}
+.runtime-stop > button {
+  font-size: 0.93rem;
+  width: 100%;
 }
 .runtime-stop .confirm-revoke {
   margin: 0;
 }
-@media (max-width: 760px) {
+@media (max-width: 880px) {
+  .settings-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .settings-local {
+    grid-column: auto;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 620px) {
   .settings-local {
     grid-template-columns: minmax(0, 1fr);
+  }
+  .settings .section-title h1 {
+    font-size: 1.42rem;
   }
 }
 .grants ul {

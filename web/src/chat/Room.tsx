@@ -15,6 +15,7 @@ import { preview, submitChat, cancelTurn } from "./send.ts";
 import { lookup, useLookup } from "./Lookup.tsx";
 import { Work, type Correction } from "./DictionaryWork.tsx";
 import { localQuestion } from "./dictionary.ts";
+import { AnswerMarkdown } from "./AnswerMarkdown.ts";
 type View = ReturnType<typeof conversation>;
 type Turn = View["turns"][number];
 type Preview = ReturnType<typeof verifyPreview>;
@@ -33,7 +34,16 @@ interface Props {
   /** 变更后只重读状态。 */ refresh: () => void;
 }
 
-function Message({ role, body }: { role: string; body: string }) {
+function Message({
+  role,
+  body,
+  answer,
+}: {
+  role: string;
+  body: string;
+  /** 仅完整的助手回答使用阅读排版，用户原句始终显示原文。 */
+  answer?: boolean;
+}) {
   const [status, setStatus] = useState("");
   async function copy() {
     try {
@@ -52,7 +62,7 @@ function Message({ role, body }: { role: string; body: string }) {
         </button>
         <small role="status">{status}</small>
       </div>
-      <p dir="auto">{body}</p>
+      {answer ? <AnswerMarkdown text={body} /> : <p dir="auto">{body}</p>}
     </div>
   );
 }
@@ -444,7 +454,24 @@ export function Room({
                 role={t.step === "chat.ask" ? "问题" : "意图理解原句"}
                 body={t.question}
               />
-              {t.hint && (
+              {t.tools &&
+                t.hint &&
+                (t.hint.action === "message" ? (
+                  <Message
+                    answer
+                    role="模型说明 · 未调用工具"
+                    body={t.hint.value}
+                  />
+                ) : (
+                  <p>
+                    本轮在连续对话中提出了
+                    {t.hint.value === "dictionary_query"
+                      ? "词典查询"
+                      : "词典修改"}
+                    。变更以本机保存记录为准。
+                  </p>
+                ))}
+              {!t.tools && t.hint && (
                 <div className="chat-message">
                   <strong>
                     {v.mode === "live"
@@ -483,6 +510,7 @@ export function Room({
               )}
               {t.answer && (
                 <Message
+                  answer
                   role={
                     v.mode === "live"
                       ? `${t.recipient.profile.provider} 回答`

@@ -1,0 +1,181 @@
+/* 两个问答入口共用阅读样式。长代码和宽表只在自己的区域内横向滚动。 */
+.answer-text {
+  min-width: 0;
+  color: var(--ink);
+  line-height: 1.75;
+  overflow-wrap: anywhere;
+  unicode-bidi: plaintext;
+  white-space: pre-wrap;
+}
+.chat-message,
+.chat-history article {
+  min-width: 0;
+}
+.chat-history article {
+  grid-template-columns: minmax(0, 1fr);
+}
+.chat-message .answer-text {
+  margin-top: 8px;
+}
+.answer-text
+  :is(p, h1, h2, h3, h4, h5, h6, blockquote, ul, ol, pre, hr, .answer-table) {
+  margin: 0;
+  color: inherit;
+}
+.answer-text
+  :is(
+    p,
+    h1,
+    h2,
+    h3,
+    h4,
+    h5,
+    h6,
+    blockquote,
+    ul,
+    ol,
+    pre,
+    hr,
+    .answer-table
+  ):not(:first-child) {
+  margin-block-start: 0.8em;
+}
+.answer-text :is(h1, h2, h3, h4, h5, h6) {
+  font-size: 1.05em;
+  line-height: 1.45;
+  font-weight: 650;
+}
+.answer-text h1 {
+  font-size: 1.35em;
+}
+.answer-text h2 {
+  font-size: 1.2em;
+}
+.answer-text :is(ul, ol) {
+  padding-inline-start: 1.55em;
+}
+.answer-text li + li,
+.answer-text li :is(ul, ol):not(:first-child) {
+  margin-block-start: 0.22em;
+}
+.answer-text li::marker {
+  color: var(--accent);
+}
+.answer-text .task-item {
+  list-style: none;
+  margin-inline-start: -1.3em;
+}
+.answer-text blockquote {
+  padding-inline-start: 1em;
+  border-inline-start: 3px solid #93bbb1;
+  color: var(--muted);
+}
+.answer-text hr {
+  border: 0;
+  border-top: 1px solid var(--line);
+}
+.answer-text code {
+  font-family: Consolas, "SFMono-Regular", monospace;
+  font-size: 0.91em;
+  border-radius: 4px;
+  background: #12655712;
+  padding: 0.1em 0.3em;
+}
+.answer-text pre,
+.answer-table {
+  overflow-x: auto;
+  max-width: 100%;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: #f7faf9;
+}
+.answer-text pre {
+  padding: 12px 16px;
+  line-height: 1.5;
+  white-space: pre;
+  tab-size: 4;
+}
+.answer-text pre code {
+  padding: 0;
+  background: transparent;
+}
+.answer-text pre[data-language]::before {
+  content: attr(data-language);
+  display: block;
+  position: sticky;
+  left: 0;
+  margin-bottom: 7px;
+  font:
+    600 0.77rem/1.5 "Segoe UI",
+    sans-serif;
+  letter-spacing: 0.045em;
+  color: var(--muted);
+}
+.answer-text
+  pre
+  :is(.hljs-keyword, .hljs-selector-tag, .hljs-meta, .hljs-doctag) {
+  color: #9b2652;
+}
+.answer-text
+  pre
+  :is(.hljs-string, .hljs-regexp, .hljs-addition, .hljs-attribute) {
+  color: #066646;
+}
+.answer-text
+  pre
+  :is(
+    .hljs-number,
+    .hljs-literal,
+    .hljs-variable,
+    .hljs-symbol,
+    .hljs-deletion
+  ) {
+  color: #a43b09;
+}
+.answer-text pre :is(.hljs-built_in, .hljs-title, .hljs-type, .hljs-section) {
+  color: #6041a7;
+}
+.answer-text
+  pre
+  :is(
+    .hljs-attr,
+    .hljs-property,
+    .hljs-name,
+    .hljs-selector-class,
+    .hljs-selector-id
+  ) {
+  color: #145b9c;
+}
+.answer-text pre :is(.hljs-comment, .hljs-quote) {
+  color: #596f73;
+  font-style: italic;
+}
+.answer-table table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.95em;
+  background: var(--paper);
+  text-align: start;
+  white-space: normal;
+}
+.answer-table :is(th, td) {
+  padding: 7px 12px;
+  min-width: 5em;
+  text-align: start;
+  vertical-align: top;
+}
+.answer-table th {
+  background: #edf5f2;
+}
+.answer-table td {
+  border-top: 1px solid var(--line);
+}
+.answer-table [data-align="right"] {
+  text-align: right;
+}
+.answer-table [data-align="center"] {
+  text-align: center;
+}
+.answer-text .answer-reference {
+  color: var(--dark);
+}

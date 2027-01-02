@@ -148,6 +148,88 @@ test("任务只读轮询的修订冲突提示正在核对，不引导重复确�
   );
 });
 
+test("本机会话重查碰到进度变化时只补查一次，沿用原会话与截止信号", async (t) => {
+  const calls = [];
+  const signal = AbortSignal.timeout(1000);
+  const body = { session: "a".repeat(64) };
+  t.mock.method(globalThis, "fetch", async (path, init) => {
+    calls.push({ path, init });
+    return calls.length === 1
+      ? Response.json({ error: "conflict" }, { status: 409 })
+      : Response.json({ revision: 2 });
+  });
+  for (const path of [
+    "/api/chat/history",
+    "/api/chat/turns",
+    "/api/chat/progress",
+  ]) {
+    calls.length = 0;
+    const query = path.endsWith("/progress")
+      ? { ...body, job: "b".repeat(64) }
+      : path.endsWith("/turns")
+        ? body
+        : undefined;
+    const result = await request(path, "synthetic", query, signal);
+    assert.deepEqual(result, { revision: 2 });
+    assert.equal(calls.length, 2);
+    assert.deepEqual(calls[0], calls[1]);
+    assert.equal(calls[1].init.signal, signal);
+  }
+});
+
+test("持续冲突停在第二次读取，拒绝、过期、取消和提交都不能触发补查或重发", async (t) => {
+  const session = "a".repeat(64);
+  // 通过发送前的请求头校验，确保断言覆盖已经交给传输的命令。
+  const submission = {
+    session,
+    intake: "G" + "b".repeat(64),
+    ticket: { seal: "c".repeat(64) },
+  };
+  for (const [action, status, error, expected] of [
+    ["turns", 409, "conflict", 2],
+    ["turns", 409, "backup_busy", 1],
+    ["turns", 403, "denied", 1],
+    ["progress", 409, "conflict", 2],
+    ["progress", 403, "denied", 1],
+    ["history", 401, "session_expired", 1],
+    ["input", 409, "conflict", 1],
+    ["preview", 409, "conflict", 1],
+    ["send", 409, "conflict", 1],
+    ["cancel", 409, "conflict", 1],
+  ]) {
+    const fetch = t.mock.method(globalThis, "fetch", async () =>
+      Response.json({ error }, { status }),
+    );
+    await assert.rejects(
+      request(
+        "/api/chat/" + action,
+        "synthetic",
+        action === "history"
+          ? undefined
+          : action === "turns"
+            ? { session }
+            : submission,
+        AbortSignal.timeout(1000),
+      ),
+    );
+    assert.equal(fetch.mock.callCount(), expected, action);
+    fetch.mock.restore();
+  }
+});
+
+test("切出页面时中止的查询即使迟到冲突也不能继续", async (t) => {
+  const control = new AbortController();
+  const fetch = t.mock.method(globalThis, "fetch", async () => {
+    control.abort();
+    return Response.json({ error: "conflict" }, { status: 409 });
+  });
+  await assert.rejects(
+    request("/api/chat/history", "synthetic", undefined, control.signal),
+    { name: "AbortError" },
+  );
+  assert.equal(fetch.mock.callCount(), 1);
+});
+
 test("笔记预览超出上下文时提示减少选材或调整输出上限", async (t) => {
   t.mock.method(globalThis, "fetch", async () =>
     Response.json({ error: "chat_length" }, { status: 413 }),

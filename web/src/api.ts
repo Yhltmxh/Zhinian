@@ -233,7 +233,21 @@ export async function request(
         : body,
     );
   }
-  const res = await fetch(path, init);
+  let res = await fetch(path, init);
+  // 回答可能恰好在读取和交付复核之间落盘。只补查同一份只读内容一次，沿用原超时。
+  // turns 与 progress 虽用 POST 传编号，和 history 一样只读。发送、停止和预览都不能重放。
+  if (
+    res.status === 409 &&
+    (path === "/api/chat/turns" ||
+      path === "/api/chat/history" ||
+      path === "/api/chat/progress")
+  ) {
+    const reason: unknown = await res.json();
+    if (record(reason) && reason.error === "conflict") {
+      signal.throwIfAborted();
+      res = await fetch(path, init);
+    }
+  }
   if (res.status === 401 && token)
     throw new SessionExpired("本次配对已过期，请重新配对。");
   if (!res.ok) {
@@ -245,7 +259,10 @@ export async function request(
       throw new RequestError("刚刚申请过配对码，请等 5 秒再试。");
     if (res.status === 503 && path === "/api/ticket")
       throw new RequestError("无法显示新配对码，请检查知年启动窗口。");
-    if (path === "/api/chat/prepare" && res.status === 409) {
+    if (
+      (path === "/api/chat/prepare" || path === "/api/chat/maintenance") &&
+      res.status === 409
+    ) {
       const reason: unknown = await res.json();
       if (record(reason) && reason.error === "upload_busy")
         throw new Rejected(
@@ -261,6 +278,7 @@ export async function request(
         "/api/chat/review",
         "/api/chat/edit",
         "/api/chat/prepare",
+        "/api/chat/maintenance",
         "/api/chat/change",
         "/api/chat/edit-input",
       ].includes(path) &&
