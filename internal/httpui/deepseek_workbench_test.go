@@ -29,6 +29,10 @@ var workbenchCase = flag.String("offline-sample", "", "隔离工作台合成样�
 func TestDeepSeekWorkbench(t *testing.T) {
 	sample, service := strings.CutPrefix(*workbenchCase, "service-")
 	sample, custom := strings.CutPrefix(sample, "custom-")
+	edge := sample == "daily-lost" || sample == "daily-cancel"
+	if edge && service && !custom {
+		sample = strings.TrimPrefix(sample, "daily-")
+	}
 	if custom && (!service || (sample != "first" && sample != "second" && sample != "intent" && sample != "visibility")) {
 		t.Fatal("未知自定义服务样本")
 	}
@@ -77,6 +81,10 @@ func TestDeepSeekWorkbench(t *testing.T) {
 		name = "service-" + name
 	}
 	a, receiver := newReceiver(t, d, name)
+	receiver.stream = service && !custom && (edge || sample == "daily" || sample == "resume")
+	if sample == "daily" {
+		receiver.release = make(chan struct{}, 1)
+	}
 	startOfflineWorker(t, &Server{App: a})
 	switch sample {
 	case "start-go":

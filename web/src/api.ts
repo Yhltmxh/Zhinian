@@ -233,7 +233,21 @@ export async function request(
         : body,
     );
   }
-  const res = await fetch(path, init);
+  let res = await fetch(path, init);
+  // 回答可能恰好在读取和交付复核之间落盘。只补查同一份只读内容一次，沿用原超时。
+  // turns 与 progress 虽用 POST 传编号，和 history 一样只读。发送、停止和预览都不能重放。
+  if (
+    res.status === 409 &&
+    (path === "/api/chat/turns" ||
+      path === "/api/chat/history" ||
+      path === "/api/chat/progress")
+  ) {
+    const reason: unknown = await res.json();
+    if (record(reason) && reason.error === "conflict") {
+      signal.throwIfAborted();
+      res = await fetch(path, init);
+    }
+  }
   if (res.status === 401 && token)
     throw new SessionExpired("本次配对已过期，请重新配对。");
   if (!res.ok) {

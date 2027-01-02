@@ -1240,18 +1240,111 @@ async function interrupt(c, how) {
       await session(next, true);
       await answer(next, goReply).waitFor();
     } else {
-      step("已送达后停止，只记录一次用量不明");
       await onWire(c);
       const turns = region(page, direct ? "连续对话" : "当前会话");
+      if (direct) await dailyRecovery(c, turns);
+      step("已送达后停止，只记录一次用量不明");
       await button(turns, "停止").click();
       await turns.getByText("送达不明，已阻止重发", { exact: true }).waitFor();
       c.release();
       assert.equal(await turns.getByText(goReply, { exact: true }).count(), 0);
+      if (direct) assert.equal(await turns.locator(".answer-text").count(), 0);
       assert.equal(posts.filter((p) => p === "/api/chat/cancel").length, 1);
     }
   }
   assert.equal(posts.filter((p) => p === sendPath).length, 1);
   await count(1);
+}
+
+// 接收端仍持有回答。只改变本机查询结果，不碰模型接管和停止命令。
+async function dailyRecovery({ page, step, base, posts, release }, room) {
+  const turns = base + "/api/chat/turns";
+  const current = room
+    .locator(".chat-log")
+    .getByText(goQuestion, { exact: true });
+  const editor = label(room, "消息");
+  await button(room, "停止").waitFor();
+  step("结束前渲染 Markdown 和未闭合的 Go 代码，不能复制或选为上文");
+  await room.locator(".answer-text pre .hljs-keyword").first().waitFor();
+  assert.equal(await room.locator(".answer-text strong").innerText(), "已记下");
+  assert.equal(await button(room, "复制回答").count(), 0);
+  assert.ok(await button(room, "不含上文").isVisible());
+  await editor.fill("正在写下一条");
+  step("长回答默认跟随，向上阅读后不因追加内容滚回底部");
+  const log = room.locator(".chat-log");
+  assert.ok(
+    await log.evaluate(
+      (el) =>
+        el.scrollTop > 0 &&
+        el.scrollHeight - el.scrollTop - el.clientHeight < 3,
+    ),
+  );
+  await log.evaluate(
+    (el) =>
+      new Promise((resolve) => {
+        el.addEventListener(
+          "scroll",
+          () => requestAnimationFrame(() => resolve()),
+          { once: true },
+        );
+        el.scrollTop = 0;
+      }),
+  );
+  release();
+  await log
+    .getByText("// 继续追加", { exact: true })
+    .waitFor({ timeout: 3500 });
+  assert.equal(await log.evaluate((el) => el.scrollTop), 0);
+  assert.equal(await editor.inputValue(), "正在写下一条");
+  step("交付时进度改变，立即重查原会话，不要求重新发送");
+  await page.route(
+    turns,
+    (r) => r.fulfill({ status: 409, json: { error: "conflict" } }),
+    { times: 1 },
+  );
+  const conflict = await page.waitForResponse(
+    (r) => r.url() === turns && r.status() === 409,
+  );
+  const next = await page.waitForResponse(turns, { timeout: 2000 });
+  assert.equal(next.status(), 200);
+  assert.ok(next.request().postData() === conflict.request().postData());
+  assert.ok(await current.isVisible());
+  step("本机查询暂不可用，隐藏旧正文，保留草稿并自动恢复停止按钮");
+  await page.route(
+    turns,
+    (r) => r.fulfill({ status: 503, json: { error: "unavailable" } }),
+    { times: 1 },
+  );
+  await page.waitForResponse((r) => r.url() === turns && r.status() === 503);
+  await room.getByText(/正在自动重查/u).waitFor({ timeout: 1500 });
+  assert.equal(await current.count(), 0);
+  assert.equal(await room.locator(".answer-text").count(), 0);
+  assert.equal(await button(room, "刷新").count(), 0);
+  await button(room, "停止").waitFor({ timeout: 2000 });
+  assert.equal(await editor.inputValue(), "正在写下一条");
+  step("跨页通知后读权被拒，立即撤下正文和标题，重新核实后再开放操作");
+  await page.route(
+    base + "/api/chat/history",
+    (r) => r.fulfill({ status: 403, json: { error: "denied" } }),
+    { times: 1 },
+  );
+  await page.evaluate(() => {
+    const bus = new BroadcastChannel("zhinian-permissions");
+    bus.postMessage("refresh");
+    bus.close();
+  });
+  await room
+    .getByRole("alert")
+    .filter({ hasText: /许可已失效/u })
+    .waitFor({ timeout: 2000 });
+  assert.equal(await room.getByText(goQuestion, { exact: true }).count(), 0);
+  assert.ok(await button(room, "发送").isDisabled());
+  await button(room, "刷新").click();
+  await button(room, "停止").waitFor();
+  await room.locator(".answer-text strong").waitFor();
+  assert.ok(await current.isVisible());
+  assert.equal(await editor.inputValue(), "正在写下一条");
+  assert.equal(posts.filter((p) => p === sendPath).length, 1);
 }
 
 // 让第一页的旧提交真正到达后端。两页均独立确认，只有当前修订可以签收。
@@ -1396,11 +1489,11 @@ export async function checkDeepSeek(browser, part = "all") {
     }
     if (["all", "service", "daily", "daily-edges"].includes(part)) {
       await withSample(exe, (launch) =>
-        workbench(browser, launch, "service-lost", dailyKeys),
+        workbench(browser, launch, "service-daily-lost", dailyKeys),
       );
       for (const how of ["lost", "cancel"])
         await withSample(exe, (launch) =>
-          workbench(browser, launch, "service-" + how, (c) =>
+          workbench(browser, launch, "service-daily-" + how, (c) =>
             interrupt(c, "daily-" + how),
           ),
         );
@@ -1717,6 +1810,7 @@ async function customChat(c, resume) {
   await button(global, "DeepSeek 预设").click();
   await label(global, "账号标识").fill("原预设");
   await role(global, "combobox", "模型标识").selectOption("deepseek-v4-pro");
+  await global.getByText("高级参数", { exact: true }).click();
   await global.getByLabel("上下文容量").fill("32768");
   await button(s, "保存模型设置").click();
   await slot.getByText("原预设", { exact: true }).waitFor();
@@ -1772,6 +1866,43 @@ async function daily(c, resume) {
     const field = label(key, "API Key");
     await field.waitFor();
     if (!resume) {
+      step("窄窗先看到默认接收方和密钥操作，高级参数按需展开");
+      await page.setViewportSize({ width: 360, height: 740 });
+      await page.evaluate(() => window.scrollTo(0, 0));
+      const save = button(key, "保存到本机");
+      assert.ok(
+        await save.evaluate(
+          (b) => b.getBoundingClientRect().bottom <= innerHeight,
+        ),
+      );
+      assert.ok(
+        await page.evaluate(() => document.body.scrollWidth <= innerWidth),
+      );
+      const settings = region(page, "模型 API 设置");
+      await key
+        .getByText("https://api.deepseek.com/chat/completions", { exact: true })
+        .waitFor();
+      await button(settings, "编辑模型设置").click();
+      const global = role(settings, "group", "全局默认");
+      const limit = label(global, "单次输出上限（Token）");
+      assert.equal(await field.count(), 0);
+      assert.equal(await limit.count(), 1);
+      assert.equal(await limit.isVisible(), false);
+      await global.getByText("高级参数", { exact: true }).press("Enter");
+      assert.equal(await limit.inputValue(), "2048");
+      assert.ok(await limit.isVisible());
+      step("错误的输出上限会重新展开定位，不得把无效参数交给后台");
+      await limit.fill("65536");
+      await global.getByText("高级参数", { exact: true }).click();
+      assert.equal(await limit.isVisible(), false);
+      await button(settings, "保存模型设置").click();
+      assert.ok(await limit.isVisible());
+      await limit.fill("1536");
+      await button(settings, "退出编辑").click();
+      await field.waitFor();
+      assert.ok(!posts.includes("/api/settings/models"));
+      await count(0);
+      await page.setViewportSize({ width: 1100, height: 800 });
       step("切出和取消均销毁旧输入");
       await field.fill(testKey);
       await page.evaluate(() => window.dispatchEvent(new Event("blur")));
@@ -1800,8 +1931,48 @@ async function daily(c, resume) {
   await count(0);
   async function send(q, reply, n) {
     await editor.fill(q);
-    await enter.waitFor();
+    await enter.and(room.locator("button:enabled")).waitFor();
     await editor.press("Enter");
+    if (!resume && n === 1) {
+      step("先见首字，再见完整文字，收到结束回执前不可复制");
+      for (const part of ["收", "收到"]) {
+        await room
+          .locator(".answer-text")
+          .getByText(part, { exact: true })
+          .waitFor({ timeout: 5000 });
+        await room.getByText("正在回答", { exact: true }).waitFor();
+        assert.equal(await button(room, "复制回答").count(), 0);
+        assert.ok(await button(room, "停止").isVisible());
+        if (part === "收到") {
+          // 让整段会话晚于终态进度返回，观察交接过程中是否丢失回答。
+          await room.evaluate((el) => {
+            window.lostAnswer = false;
+            const original = window.fetch;
+            window.fetch = async (...args) => {
+              const res = await original(...args);
+              if (args[0] === "/api/chat/turns")
+                await new Promise((resolve) => setTimeout(resolve, 350));
+              return res;
+            };
+            const observer = new MutationObserver(() => {
+              if (!el.querySelector(".answer-text")) window.lostAnswer = true;
+              if (el.querySelector(".copy-answer")) {
+                window.fetch = original;
+                observer.disconnect();
+              }
+            });
+            observer.observe(el, { subtree: true, childList: true });
+          });
+        }
+        c.release();
+      }
+      await button(room, "复制回答").waitFor();
+      assert.equal(await page.evaluate(() => window.lostAnswer), false);
+      assert.equal(
+        await room.getByText("正在回答", { exact: true }).count(),
+        0,
+      );
+    }
     await room.getByText(reply, { exact: true }).waitFor({ timeout: 15000 });
     assert.equal(posts.filter((p) => p === "/api/chat/send").length, n);
     assert.equal(await editor.inputValue(), "");
@@ -1816,7 +1987,8 @@ async function daily(c, resume) {
   }
   step("首问发送前可选看本轮范围、接收方与输出上限");
   const empty = button(room, "不含上文");
-  assert.ok(await empty.isEnabled());
+  // Windows 保存后自动返回，输入框可能先于全局设置和凭据状态恢复。
+  await empty.and(room.locator("button:enabled")).waitFor();
   await empty.click();
   const summary = region(room, "本条消息的上文");
   await summary.getByText(/DeepSeek 官方.*deepseek-flash.*2048/u).waitFor();
@@ -1883,7 +2055,33 @@ async function daily(c, resume) {
   });
   await room.getByText("带上文 1 轮", { exact: true }).waitFor();
   assert.equal(await editor.inputValue(), askB);
-  await send(askB, ride, 2);
+  step("追问签收后慢读本轮，历史和刚发的问题都不闪退");
+  const path = c.base + "/api/chat/turns";
+  // 只拦签收后的首次查询，使测试不依赖本机模型的回答速度。
+  const held = Promise.withResolvers();
+  const waitForTurn = async (route) => {
+    if (posts.filter((p) => p === sendPath).length < 2) return route.fallback();
+    held.resolve(route);
+  };
+  await page.route(path, waitForTurn);
+  const accepted = page.waitForResponse(c.base + sendPath);
+  await editor.press("Enter");
+  assert.equal((await accepted).status(), 202);
+  const limit = setTimeout(() => held.reject(new Error("未重查本轮")), 5000);
+  const route = await held.promise.finally(() => clearTimeout(limit));
+  try {
+    assert.equal(await room.getByText("收到", { exact: true }).count(), 1);
+    assert.equal(await room.getByText(askB, { exact: true }).count(), 1);
+    await editor.fill("下一条草稿");
+    assert.ok(!(await enter.isEnabled()));
+  } finally {
+    await route.continue();
+    await page.unroute(path, waitForTurn);
+  }
+  await room.getByText(ride, { exact: true }).waitFor();
+  assert.equal(await editor.inputValue(), "下一条草稿");
+  assert.equal(posts.filter((p) => p === sendPath).length, 2);
+  await count(2);
   step("仅本条在一次提交后恢复自动上文");
   await button(room, "带上文 2 轮").click();
   await button(room, "仅本条").click();

@@ -138,6 +138,14 @@ func (r httpsRoute) wait(v delivery) func(context.Context) Reply {
 			_ = res.Body.Close()
 			return unknownReply
 		}
+		if v.stream && res.StatusCode == http.StatusOK {
+			reply := v.recipient.Profile.readStream(res.Header.Get("Content-Type"), res.Body, v.progress)
+			if err := res.Body.Close(); err != nil || work.Err() == context.DeadlineExceeded {
+				reply.Content, reply.Finish = "", "timeout"
+			}
+			reply.requestID = unknownReply.requestID
+			return reply
+		}
 		raw, readErr := io.ReadAll(io.LimitReader(res.Body, maxCompletion+1))
 		closeErr := res.Body.Close()
 		// 读满并正常关闭后到达的派发撤销不丢弃响应。连接超时、截断或超限仍按不明处理。

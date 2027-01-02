@@ -184,7 +184,6 @@
   font-size: 1.04rem;
 }
 .question-text,
-.answer-text,
 .context-range div p {
   white-space: pre-wrap;
   unicode-bidi: plaintext;
@@ -208,6 +207,30 @@
 }
 .answer-content {
   padding-top: 2px;
+}
+.stream-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--accent);
+  line-height: 26px;
+}
+.stream-status::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .stream-status::before {
+    animation: stream-pulse 0.9s ease-in-out infinite alternate;
+  }
+}
+@keyframes stream-pulse {
+  to {
+    opacity: 0.35;
+  }
 }
 .answer-tools {
   align-items: flex-start;

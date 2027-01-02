@@ -163,7 +163,7 @@ func (a *App) restoreChat(ctx context.Context, r chatRecord) (model.Request, cha
 	if err != nil {
 		return model.Request{}, chat.Turn{}, err
 	}
-	q := ChatQuery{Step: r.Step, Intake: r.Intake, Session: s.ID, Revision: r.Seq - 1, Input: t.Input}
+	q := ChatQuery{Step: r.Step, Stream: r.Stream, Intake: r.Intake, Session: s.ID, Revision: r.Seq - 1, Input: t.Input}
 	// 缺版本的旧协议任务只按原指令重建，不能用当前预览重算后覆盖原批准。
 	template := r.IntentTemplate
 	if r.Step == policy.Understand && r.Recipient.Stages() && template == "" {
@@ -253,14 +253,27 @@ func (a *App) processChat(ctx context.Context, want chatRecord) error {
 			work, cancel = context.WithTimeout(ctx, 30*time.Second)
 		}
 		transport := a.startFlight(work, modelFlight{recipient: r.Recipient, approval: r.Job.Approval, chatRead: r.Read, chatStore: r.Store, cancel: cancel})
+		if r.Stream {
+			// 临时正文只属于这次传输。接管与最终保存仍按原请求独立复核。
+			stream := &chatStream{done: transport.Done(), record: r}
+			a.inFlight.stream = stream
+			req.Progress = func(text string) {
+				a.mu.Lock()
+				defer a.mu.Unlock()
+				if a.inFlight.stream == stream && transport.Err() == nil {
+					stream.text = text
+				}
+			}
+		}
 		a.mu.Unlock()
 		wait, e := model.Call(work, a.data, a.policy, req, send)
 		before = e != nil
 		if e == nil {
 			_, e = wait(transport)
 		}
-		cancel()
 		a.mu.Lock()
+		// 结束等待、撤下临时文字与结算本轮共用任务锁，查询不能看到中间的空窗。
+		cancel()
 		a.inFlight = modelFlight{}
 		if a.protocol() {
 			a.notifyCleanup()

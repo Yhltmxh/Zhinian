@@ -57,6 +57,18 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 		}
 		v, err := allow(ctx, c)
 		businessReply(w, 200, v, err)
+	case "/api/chat/progress":
+		var q struct {
+			// Session 和 Job 仅定位原会话的在途问答，不能触发发送。
+			Session string `json:"session"`
+			// Job 为页面已核对的签收号。
+			Job string `json:"job"`
+		}
+		if !s.command(w, r, &q) {
+			return
+		}
+		v, err := s.App.ChatProgress(ctx, q.Session, q.Job)
+		s.sendReading(w, r, v, err)
 	case "/api/chat/turns":
 		var q struct {
 			// Session 只取本次选中的会话。

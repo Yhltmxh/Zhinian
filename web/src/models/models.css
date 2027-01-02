@@ -21,6 +21,56 @@
 .model-fields {
   border-top: 1px solid var(--line);
 }
+.model-edit > legend {
+  color: var(--accent);
+}
+.model-edit p,
+.model-privacy,
+.model-address {
+  font-size: 0.89rem;
+  color: var(--muted);
+}
+.model-address {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.model-actions {
+  margin-block: 14px;
+  font-size: 0.93rem;
+}
+.model-actions a {
+  margin-inline-start: auto;
+}
+.model-privacy {
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+  margin-top: 16px;
+}
+.model-privacy p + p {
+  margin-top: 4px;
+}
+.settings .model-privacy a {
+  font-size: inherit;
+}
+.model-limits summary,
+.model-summary-params summary {
+  color: var(--accent);
+  cursor: pointer;
+  width: fit-content;
+  font-size: 0.9rem;
+  padding-block: 4px;
+}
+.model-limits {
+  padding-block: 6px;
+  border-block: 1px solid var(--line);
+}
+.model-edit input[type="checkbox"] {
+  min-height: 0;
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent);
+  margin: 0;
+}
 .model-fields legend {
   padding-right: 12px;
 }
@@ -44,7 +94,7 @@
   margin-top: -8px;
   color: var(--muted);
 }
-.model-fields > div {
+.model-inputs {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 14px;
@@ -87,7 +137,7 @@
   overflow-wrap: anywhere;
 }
 @media (max-width: 620px) {
-  .model-fields > div,
+  .model-inputs,
   .model-preview .model-target {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -140,20 +190,49 @@
 }
 
 .credential-section {
-  margin-block: 18px;
+  margin-top: 14px;
 }
 .credential-slot {
-  margin: 12px 0;
-  padding: 14px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+.credential-slot + .credential-slot {
+  margin-top: 16px;
+}
+.credential-heading h3 {
+  font-size: 1.1rem;
+}
+@media (max-width: 480px) {
+  .credential-heading {
+    gap: 4px;
+  }
+  .credential-heading h3 {
+    font-size: 1rem;
+  }
 }
 .credential-slot small {
   display: block;
   color: var(--muted);
-  margin: 6px 0 12px;
+  margin: 3px 0;
 }
-/* 支持按内容定高时宽窗只占一行，其他浏览器保留三行以展示完整地址。 */
+.credential-heading .tag[data-state="missing"] {
+  background: #f1f3f4;
+  color: var(--muted);
+}
+.credential-heading .tag[data-state="different"] {
+  background: #fcf4ee;
+  color: var(--warn);
+}
+.key-controls {
+  margin-top: 10px;
+}
+.key-controls p {
+  margin-bottom: 8px;
+}
+.key-controls .remove-key {
+  color: var(--warn);
+}
+/* 支持按内容定高时宽窗只占一行，其他浏览器可在输入框内滚动核对完整地址。 */
 .model-endpoint textarea {
   field-sizing: content;
   resize: none;
@@ -201,8 +280,7 @@
 
 .key-controls form {
   display: grid;
-  gap: 10px;
-  margin-block: 12px;
+  gap: 6px;
 }
 .key-controls label {
   display: grid;

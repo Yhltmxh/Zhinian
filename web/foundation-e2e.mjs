@@ -35,31 +35,32 @@ export async function checkSettings(page) {
   await empty.waitFor();
   await running.waitFor();
 
-  // 故意让先查的一份清单晚返回。新查询已失败，旧成功不能重新点亮运行状态。
-  const ready = Promise.withResolvers();
-  const release = Promise.withResolvers();
-  const sent = Promise.withResolvers();
-  const limit = setTimeout(
-    () => ready.reject(new Error("未取得待延迟的清单")),
-    4000,
-  );
-  await page.route(
-    "**/api/permissions",
-    async (route) => {
-      const response = await route.fetch();
-      ready.resolve();
-      await release.promise;
-      try {
-        await route.fulfill({ response });
-      } finally {
-        sent.resolve();
-      }
-    },
-    { times: 1 },
-  );
+  // 刷新会中止网络请求。在浏览器已经收到成功响应后再延迟交付，
+  // 避免向已取消的路由回包，确保旧成功确实晚于新失败抵达页面。
+  await page.evaluate(() => {
+    const send = window.fetch;
+    const hold = Promise.withResolvers();
+    window.fetch = async (path, init) => {
+      if (path !== "/api/permissions") return send(path, init);
+      window.fetch = send;
+      const response = await send(path, init);
+      const copy = new Response(await response.arrayBuffer(), response);
+      window.heldPermissions = copy.ok;
+      await hold.promise;
+      return copy;
+    };
+    window.releasePermissions = () => {
+      window.fetch = send;
+      hold.resolve();
+      delete window.heldPermissions;
+      delete window.releasePermissions;
+    };
+  });
   try {
     await refresh.click();
-    await ready.promise;
+    await page.waitForFunction(() => window.heldPermissions, null, {
+      timeout: 4000,
+    });
     await page.route(
       "**/api/permissions",
       (route) => route.fulfill({ status: 503 }),
@@ -73,10 +74,8 @@ export async function checkSettings(page) {
       .filter({ hasText: /无法核实本机权限/ })
       .waitFor();
   } finally {
-    clearTimeout(limit);
-    release.resolve();
+    await page.evaluate(() => window.releasePermissions());
   }
-  await sent.promise;
   await page.evaluate(
     () =>
       new Promise((resolve) =>

@@ -29,9 +29,9 @@
 
 | 官方依据 | 知年的取舍与代价 |
 |---|---|
-| [首次调用](https://api-docs.deepseek.com/zh-cn/)列出官方端点和可选模型。[思考模式](https://api-docs.deepseek.com/zh-cn/guides/thinking_mode/)默认开启 | **调整采用**　按[设置方案](../ai-agent-design.md#首次配置-deepseek)显式选模型和关闭思考。只交付完整文本，简化恢复，代价是用户需等待回答完成。模型名称可能沿用而服务版本已变，记录实测日期和可核实的模型信息 |
-| [Chat Completions](https://api-docs.deepseek.com/zh-cn/api/create-chat-completion/)定义完成标识、结束原因、元数据及用量。[JSON Output](https://api-docs.deepseek.com/zh-cn/guides/json_mode/)要求指明 JSON 并给出样例，正常结束也可能只有空格 | **调整采用**　按[请求和回执](../architecture.md#deepseek-请求与回执)区分文本和两种结构化建议。补充服务专用样本，仍由业务模块核实原句、出处及修改值。空白不当空列表，不自动重发 |
-| [限速与隔离](https://api-docs.deepseek.com/zh-cn/quick_start/rate_limit/)说明排队时非流式连接可能持续收到空行。[错误码](https://api-docs.deepseek.com/zh-cn/quick_start/error_codes/)区分认证、余额、限流与服务故障 | **调整采用**　等待有上限并显示可停止的进度。只据可信回执判断送达，故障时可能须用户稍后核对。账户问题到平台处理，知年不查余额 |
+| [首次调用](https://api-docs.deepseek.com/zh-cn/)列出官方端点和可选模型。[思考模式](https://api-docs.deepseek.com/zh-cn/guides/thinking_mode/)默认开启 | **调整采用**　按[设置方案](../ai-agent-design.md#首次配置-deepseek)显式选模型和关闭思考。DeepSeek 预设的连续问答逐段显示，完整文本才进入历史。其他入口仍等完整结果。模型名称可能沿用而服务版本已变，记录实测日期和可核实的模型信息 |
+| [Chat Completions](https://api-docs.deepseek.com/zh-cn/api/create-chat-completion/)定义结束原因、元数据及用量。流式正文取自 `delta.content`，最后一个分片附带整轮用量，以 `[DONE]` 结束。[JSON Output](https://api-docs.deepseek.com/zh-cn/guides/json_mode/)要求指明 JSON 并给出样例，正常结束也可能只有空格 | **调整采用**　按[请求和回执](../architecture.md#deepseek-请求与回执)区分文本和两种结构化建议。补充服务专用样本，仍由业务模块核实原句、出处及修改值。空白不当空列表，不自动重发 |
+| [限速与隔离](https://api-docs.deepseek.com/zh-cn/quick_start/rate_limit/)说明排队时非流式连接可能持续收到空行，流式连接会收到 SSE 心跳注释。[错误码](https://api-docs.deepseek.com/zh-cn/quick_start/error_codes/)区分认证、余额、限流与服务故障 | **调整采用**　等待有上限并显示可停止的进度。只据可信回执判断送达，故障时可能须用户稍后核对。账户问题到平台处理，知年不查余额 |
 | [开放平台服务协议第 2.4 条](https://cdn.deepseek.com/policies/zh-CN/deepseek-open-platform-terms-of-service.html)要求妥善保管密钥。[中国大陆开放平台隐私政策第七节](https://cdn.deepseek.com/policies/zh-CN/deepseek-open-platform-privacy-policy.html)说明，除另有书面约定外，平台可能将加密处理、去标识化后的输入与输出用于模型训练、评估和改进 | **直接采用**　密钥留在本机后台，配置时说明平台的数据用途。首次实连只用获准的合成材料。不能承诺平台不留存或不训练，也不能用本机撤权代替平台处理 |
 
 ## 暂存回答的文件交接
@@ -42,6 +42,14 @@
 |---|---|
 | Windows 的 [FILE_DISPOSITION_INFORMATION_EX](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddk/ns-ntddk-_file_disposition_information_ex) 可控制句柄关闭时是否删除 | [Windows 实现](../../internal/local/response_file_windows.go)创建时即设关闭删除。写完同步后，用同一句柄改名并解除关闭删除。发布前复开核验，再由核准句柄轮换旧槽位。须在原生 NTFS 验证 |
 | Linux 的 [open(2)](https://man7.org/linux/man-pages/man2/open.2.html) 提供 `O_TMPFILE`，可在同一卷上为无名文件添加目录项 | [开发环境](../../internal/local/response_file_linux.go)在私有目录写完、同步后才加名。需要卷支持无名文件、稳定身份和按句柄加名。开发卷的相对改名不能证明 Windows 的独占效果 |
+
+## 对话排版怎样复用开源实现
+
+**直接采用**　按 [DEV-02](standards.md#dev-02) 复用 [marked 的词法分析](https://marked.js.org/using_pro#lexer)。它负责识别嵌套列表、表格、代码和引用等 Markdown 结构。知年只把允许的结构映射到 [React 元素](../../web/src/chat/AnswerMarkdown.ts)，按本机阅读规则处理链接、图片和原始 HTML。这样既能复用成熟语法解析，也能保持复制原文、阅读授权和零外连的约束。
+
+**语法高亮**　[lowlight](https://github.com/wooorm/lowlight#api) 将 highlight.js 的结果交给 React。[代码块](../../web/src/chat/codeBlock.ts)只取文字与着色类别，避免将代码作为网页插入。用常用语法集，另从 [highlight.js](https://github.com/highlightjs/highlight.js) 单独导入 PowerShell，避免打包所有语法。注册范围、语言别名和边界见[回答阅读](../chat-design.md#阅读和复制回答)。
+
+**代价与复查**　[前端清单](../../web/package.json)和[锁文件](../../web/package-lock.json)用于核对版本及传递依赖。升级时核对类型和词法结果、运行[回答测试](../../web/tests/answer-markdown.test.mjs)，并检查[构建出的脚本](../../web/build.mjs)包含许可。版本与打包取舍见[依赖预算](../architecture.md#93-a-的依赖预算)。
 
 ## DeepSeek Harness
 

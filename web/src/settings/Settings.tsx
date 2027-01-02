@@ -49,13 +49,11 @@ export function Settings({
   return (
     <section className="settings">
       <div className="section-title row spread">
-        <div>
-          <h1 ref={title} tabIndex={-1}>
-            设置与权限
-          </h1>
-          <p>查看后台状态，管理提醒和权限。</p>
-        </div>
+        <h1 ref={title} tabIndex={-1}>
+          设置与权限
+        </h1>
         <button
+          className="quiet"
           onClick={() => {
             setNotice("");
             refresh();
@@ -71,13 +69,23 @@ export function Settings({
         </p>
       )}
       <div className="settings-grid">
+        <ModelSettings
+          token={token}
+          expire={expire}
+          verified={!!status}
+          watchStatus={watchStatus}
+          returnToChat={returnToChat}
+        />
         <div className="settings-local">
+          <ReminderControl state={reminders} />
           <section className="panel local-status" aria-label="本机后台">
-            <h2>本机后台</h2>
+            <div className="row spread">
+              <h2>本机后台</h2>
+              {status && <span className="online">后台运行中</span>}
+            </div>
             {status ? (
               <>
-                <span className="tag">后台运行中</span>
-                <p>关闭网页后，已签收的任务会继续。重新打开时需要配对。</p>
+                <p>关闭网页后，已签收的任务会继续。重开网页时需要配对。</p>
                 <a href="#tasks">查看后台任务</a>
               </>
             ) : error ? (
@@ -87,15 +95,7 @@ export function Settings({
             )}
             <StopControl stop={stop} />
           </section>
-          <ReminderControl state={reminders} />
         </div>
-        <ModelSettings
-          token={token}
-          expire={expire}
-          verified={!!status}
-          watchStatus={watchStatus}
-          returnToChat={returnToChat}
-        />
         {status && (
           <Grants
             key={status.head.identity + "-" + status.head.revision}
@@ -106,7 +106,7 @@ export function Settings({
           />
         )}
       </div>
-      {status && (
+      {status && status.grants.length > 0 && (
         <p className="settings-help">
           接收、保存和阅读分别授权。单次备份许可请到「任务」中的「本地备份」查看或撤销。
         </p>

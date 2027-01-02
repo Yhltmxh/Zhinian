@@ -87,6 +87,7 @@ type receiver struct {
 	service        bool
 	// custom 在测试启动前由合成样本指定，不采信来自工作台的接收方信息。
 	custom  bool
+	stream  bool
 	release chan struct{}
 }
 
@@ -118,12 +119,17 @@ func (f *receiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(400)
 		return
 	}
-	name, ok := expected.match(body, f.service, f.custom)
+	name, ok := expected.match(body, f.service, f.custom, f.stream)
 	if !ok {
 		w.WriteHeader(400)
 		return
 	}
 	f.valid.Add(1)
+	w.Header().Set("X-Request-ID", fmt.Sprintf("trial-request-%d", expected.number))
+	if f.stream {
+		f.writeStream(w, r, expected, name)
+		return
+	}
 	if f.release != nil {
 		select {
 		case <-f.release:
@@ -136,11 +142,46 @@ func (f *receiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	content, _ := json.Marshal(expected.answer)
 	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("X-Request-ID", fmt.Sprintf("trial-request-%d", expected.number))
 	_, _ = fmt.Fprintf(w, "\n\n"+`{"id":"trial-%d","object":"chat.completion","model":"%s","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":%s,"reasoning_content":"NEVER_KEEP_TRACE"}}],"usage":{"prompt_tokens":%d,"completion_tokens":%d,"total_tokens":%d}}`, expected.number, name, content, expected.input, expected.output, expected.input+expected.output)
 }
 
-func (f localAnswer) match(raw []byte, service, custom bool) (string, bool) {
+// 首问按浏览器看到的两段正文分别放行，最后才发用量。停止样本则始终停在半截代码块。
+func (f *receiver) writeStream(w http.ResponseWriter, r *http.Request, sample localAnswer, name string) {
+	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+	_, _ = io.WriteString(w, ": keep-alive\n\n")
+	parts := []string{sample.answer}
+	if sample.number == 1 {
+		parts = []string{"收", "到"}
+	} else if f.release != nil && len(f.sequence) == 0 {
+		parts = []string{
+			"**已记下**\n\n```go\nfunc main() {\n" + strings.Repeat("    // 合成样本\n", 52),
+			"    // 继续追加\n",
+		}
+	}
+	for _, part := range parts {
+		raw, _ := json.Marshal(part)
+		_, _ = fmt.Fprintf(w, `data: {"id":"trial-%d","object":"chat.completion.chunk","model":"%s","choices":[{"index":0,"delta":{"content":%s,"reasoning_content":"NEVER_KEEP_TRACE"},"finish_reason":null}]}
+
+`, sample.number, name, raw)
+		w.(http.Flusher).Flush()
+		if f.release != nil && (sample.number == 1 || len(f.sequence) == 0) {
+			select {
+			case <-f.release:
+			case <-r.Context().Done():
+				return
+			case <-time.After(30 * time.Second):
+				return
+			}
+		}
+	}
+	_, _ = fmt.Fprintf(w, `data: {"id":"trial-%d","object":"chat.completion.chunk","model":"%s","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":%d,"completion_tokens":%d,"total_tokens":%d}}
+
+data: [DONE]
+
+`, sample.number, name, sample.input, sample.output, sample.input+sample.output)
+}
+
+func (f localAnswer) match(raw []byte, service, custom, stream bool) (string, bool) {
 	var body struct {
 		Messages []struct {
 			Content string `json:"content"`
@@ -169,7 +210,7 @@ func (f localAnswer) match(raw []byte, service, custom bool) (string, bool) {
 		}
 		expected += `,{"role":"` + role + `","content":` + quote(s) + `}`
 	}
-	expected += `],"max_tokens":2048,"stream":false`
+	expected += fmt.Sprintf(`],"max_tokens":2048,"stream":%t`, stream)
 	if !custom {
 		expected += `,"thinking":{"type":"disabled"}`
 	}

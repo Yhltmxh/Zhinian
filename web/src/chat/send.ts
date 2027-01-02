@@ -24,6 +24,7 @@ export async function preview(
   selected: Turn[],
   step: "chat.ask" | "dictionary.intent",
   active: () => boolean,
+  stream = false,
 ) {
   const session = v.session.id;
   const c = { ...decision(basis), session };
@@ -41,6 +42,7 @@ export async function preview(
   const q = {
     session,
     step,
+    ...(stream ? { stream: true } : {}),
     intake: permit.id,
     revision: v.revision,
     question,
@@ -54,6 +56,7 @@ export async function preview(
     selected,
     step,
     v.mode,
+    stream,
   );
   return { q, value };
 }
@@ -77,6 +80,7 @@ export function directDispatch(
     );
   if (
     value.step !== "chat.ask" ||
+    value.stream !== !profile.custom ||
     value.template !== "ask-v1" ||
     !("mode" in target) ||
     target.mode !== "live" ||

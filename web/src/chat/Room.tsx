@@ -15,6 +15,7 @@ import { preview, submitChat, cancelTurn } from "./send.ts";
 import { lookup, useLookup } from "./Lookup.tsx";
 import { Work, type Correction } from "./DictionaryWork.tsx";
 import { localQuestion } from "./dictionary.ts";
+import { AnswerMarkdown } from "./AnswerMarkdown.ts";
 type View = ReturnType<typeof conversation>;
 type Turn = View["turns"][number];
 type Preview = ReturnType<typeof verifyPreview>;
@@ -33,7 +34,16 @@ interface Props {
   /** 变更后只重读状态。 */ refresh: () => void;
 }
 
-function Message({ role, body }: { role: string; body: string }) {
+function Message({
+  role,
+  body,
+  answer,
+}: {
+  role: string;
+  body: string;
+  /** 仅完整的助手回答使用阅读排版，用户原句始终显示原文。 */
+  answer?: boolean;
+}) {
   const [status, setStatus] = useState("");
   async function copy() {
     try {
@@ -52,7 +62,7 @@ function Message({ role, body }: { role: string; body: string }) {
         </button>
         <small role="status">{status}</small>
       </div>
-      <p dir="auto">{body}</p>
+      {answer ? <AnswerMarkdown text={body} /> : <p dir="auto">{body}</p>}
     </div>
   );
 }
@@ -483,6 +493,7 @@ export function Room({
               )}
               {t.answer && (
                 <Message
+                  answer
                   role={
                     v.mode === "live"
                       ? `${t.recipient.profile.provider} 回答`

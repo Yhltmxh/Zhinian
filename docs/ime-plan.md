@@ -20,7 +20,7 @@
 
 ## 逐项任务
 
-每项按[开发流程](engineering/workflow.md#从计划到评审)独立交接。范围是起点，新增权限、写入能力和依赖仍按 [DEV-02](engineering/standards.md#dev-02) 核对授权。行为变更按 [DEV-06](engineering/standards.md#dev-06) 先写会失败的测试，逐个验证成功、拒绝和恢复。先从同一 Go 入口验证，再验本机页面。每步复核调用者、注释和文档，交付前跑 [`ci`](engineering/checks.md#统一检查入口)，用独立上下文只读复审。
+每项按[开发流程](engineering/workflow.md#从计划到评审)独立交接。范围是起点，新增权限、写入能力和依赖仍按 [DEV-02](engineering/standards.md#dev-02) 核对授权。行为变更按 [DEV-06](engineering/standards.md#dev-06) 先写会失败的测试，逐个验证成功、拒绝和恢复。按[检查范围](engineering/checks.md#统一检查入口)定向验证受影响的 Go 入口与页面，复核调用者、注释和文档，用独立上下文只读复审。
 
 ### IME-01 固定雾凇共存样本
 

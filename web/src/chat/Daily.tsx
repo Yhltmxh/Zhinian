@@ -2,6 +2,7 @@
 import {
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type RefObject,
@@ -16,7 +17,7 @@ import {
   serviceHost,
   modelQuery,
 } from "../models/options.ts";
-import { recentAnswers, type sessions } from "./records.ts";
+import { chatProgress, recentAnswers, type sessions } from "./records.ts";
 import {
   cancelTurn,
   directDispatch,
@@ -40,6 +41,8 @@ interface Props extends Detour {
   /** 仅在会话读写状态与列表相符时展示。 */ view: View | null;
   /** 无法重查时给出处理入口。 */ error: string;
   /** 变更后重读会话并通知同源页面。 */ refresh: () => void;
+  /** 流结束后立即查回这次签收的正式结果。 */ readAnswer: () => void;
+  /** 签收成功后立即查询进度，保留同一会话已核实的上文。 */ accepted: () => void;
   /** 只选择已有会话或空白输入，不写入授权。 */ choose: (id: string) => void;
   /** 导航前保护尚未提交的草稿。 */ mark: (dirty: boolean) => void;
   /** 转到独立的词典操作和手动核对。 */ advanced: () => void;
@@ -83,6 +86,8 @@ export function Daily({
   view,
   error,
   refresh,
+  readAnswer,
+  accepted,
   choose,
   mark,
   advanced,
@@ -121,10 +126,31 @@ export function Daily({
   const busy = turns.find(
     (t) => t.task.state === "queued" || t.task.state === "running",
   );
+  // 仅订阅正在阅读的这一轮。会话失效或切走时，查询钩子撤下旧文字并丢弃迟到响应。
+  const job = busy?.streaming ? busy.job : "";
+  const source = useMemo(
+    () => ({
+      path: "/api/chat/progress",
+      lookup: { session: id, job },
+      parse: (data: unknown) => chatProgress(data, id, job),
+      channel: null,
+      interval: (v: ReturnType<typeof chatProgress> | null) =>
+        v?.active ? (v.text ? 100 : 200) : 600,
+      timeout: "暂时无法读取回答进度。",
+    }),
+    [id, job],
+  );
+  const partial = useVisibleQuery(token, expire, source, !!job).data;
+  // 末段文字不代表回答已保存。结束后立即读回任务，普通进度查询也能独立恢复。
+  const ended = partial?.active === false;
+  useEffect(() => {
+    if (ended) readAnswer();
+  }, [ended, readAnswer]);
   const visible = turns.some((t) => t.job === waiting?.job);
   // 只在读回同号任务后释放未决输入。未到达后台的请求也不由页面猜测或重放。
   useEffect(() => {
     if (!visible || !waiting) return;
+    stage("");
     if (waiting.lost) {
       type("");
       select(32);
@@ -203,6 +229,7 @@ export function Daily({
     if (pending) return;
     // 回到同一草稿不得悄悄扩大范围，尤其是已明确选择的「仅本条」。
     if (next !== id) {
+      stage("");
       if (draft || limit !== 32 || waiting)
         drafts.current.set(id, { text: draft, limit, waiting });
       else drafts.current.delete(id);
@@ -258,6 +285,7 @@ export function Daily({
           selected,
           "chat.ask",
           unchanged,
+          !profile.custom,
         );
         const decision = directDispatch(
           checked.value,
@@ -277,12 +305,11 @@ export function Daily({
         );
       },
       (task) => {
-        stage("");
         type("");
         select(32);
         wait({ job: task.id, lost: false });
         choose(session);
-        refresh();
+        accepted();
         focus();
       },
       (reason) => {
@@ -340,8 +367,22 @@ export function Daily({
             </small>
           )}
         </div>
-        <Transcript id={id} view={view} pending={sending} advanced={advanced} />
+        <Transcript
+          id={id}
+          view={view}
+          partial={partial}
+          pending={waiting && (!view || visible) ? "" : sending}
+          accepted={!!waiting}
+          advanced={advanced}
+        />
         <div className="chat-column daily-bottom">
+          {id && !view && !error && (!list || active?.read) && (
+            <p role="status">
+              {waiting && !waiting.lost
+                ? "已签收，正在读取本轮进度…"
+                : "正在自动重查对话…"}
+            </p>
+          )}
           {hint && (
             <p role="alert">
               {hint}{" "}
@@ -395,9 +436,9 @@ export function Daily({
               dir="auto"
               autoComplete="off"
               spellCheck={false}
-              readOnly={!!sending || !!waiting?.lost}
+              readOnly={(!!sending && !waiting) || !!waiting?.lost}
               placeholder={busy ? "等待回答时可以先写下一条…" : "给知年发消息…"}
-              value={sending ? "" : draft}
+              value={sending && !waiting ? "" : draft}
               onChange={(e) => type(e.target.value)}
               onCompositionStart={() => {
                 composing.current = true;

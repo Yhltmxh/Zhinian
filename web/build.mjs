@@ -3,10 +3,22 @@ import { build } from "esbuild";
 import { copyFile, readFile } from "node:fs/promises";
 
 const outdir = "../internal/httpui/dist";
-// 一并嵌入实际分发的 MIT 声明，构建依赖不随安装包发布。
-const libraries = ["react", "react-dom", "scheduler"];
+// 一并嵌入运行库的 MIT 和 BSD 声明，构建依赖不随安装包发布。
+const libraries = [
+  "react",
+  "react-dom",
+  "scheduler",
+  "marked",
+  "lowlight",
+  "highlight.js",
+];
 const licenses = await Promise.all(
-  libraries.map((pkg) => readFile("node_modules/" + pkg + "/LICENSE", "utf8")),
+  libraries.map((pkg) =>
+    readFile(
+      "node_modules/" + pkg + (pkg === "lowlight" ? "/license" : "/LICENSE"),
+      "utf8",
+    ),
+  ),
 );
 await build({
   banner: {

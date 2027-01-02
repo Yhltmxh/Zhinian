@@ -16,13 +16,13 @@ var serviceID = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9._:-]{0,127}$`)
 // 只有本机试验约定的序号可原样展示，普通字符串即使符合服务标识语法也不能回显。
 var trialNumber = regexp.MustCompile(`^trial-request-[1-9][0-9]{0,17}$`)
 
-// 只接收一种非流式文本回执。服务元数据不参与任务归属，工具与扩展字段不透传。
+// 完整回执与流式分片共用外层结构，分别核验类型和选项。服务元数据不参与任务归属。
 type completionEnvelope struct {
 	// ID 核对长度和字符，不能用服务指定的值查找本机任务。
 	ID jsontext.Value `json:"id"`
 	// Model 应当与本次批准的模型一致。
 	Model string `json:"model"`
-	// Object 不接受流式分片。
+	// Object 必须与本次批准的返回格式一致。
 	Object jsontext.Value `json:"object"`
 	// Created 为服务可能返回的时间，不作为本机送达证据。
 	Created jsontext.Value `json:"created"`
@@ -114,14 +114,7 @@ func (p Profile) readReply(status int, media string, raw []byte) Reply {
 		return bad
 	}
 	// 可选元数据不参与归属。结构不合法时仍保留同一回执中可信的三项用量。
-	if k := value.Fingerprint.Kind(); k != 0 && k != 'n' && k != '"' {
-		return bad
-	}
-	if k := value.Tier.Kind(); k != 0 && (!p.Custom || k != 'n' && k != '"') {
-		return bad
-	}
-	var created int64
-	if len(value.Unknown) != 0 || len(value.Created) != 0 && json.Unmarshal(value.Created, &created) != nil {
+	if !value.validMetadata(p.Custom) {
 		return bad
 	}
 	var choices []completionChoice
@@ -145,6 +138,17 @@ func (p Profile) readReply(status int, media string, raw []byte) Reply {
 		bad.Finish, bad.Content = "stop", c.Message.Content
 	}
 	return bad
+}
+
+func (value completionEnvelope) validMetadata(custom bool) bool {
+	if k := value.Fingerprint.Kind(); k != 0 && k != 'n' && k != '"' {
+		return false
+	}
+	if k := value.Tier.Kind(); k != 0 && (!custom || k != 'n' && k != '"') {
+		return false
+	}
+	var created int64
+	return len(value.Unknown) == 0 && (len(value.Created) == 0 || json.Unmarshal(value.Created, &created) == nil)
 }
 
 // 仅兼容显式的空列表或 null。按 JSON 类型判断，不能吞掉非空工具、批注和其他结构化内容。

@@ -1,18 +1,28 @@
-/** 只呈现已核实的普通问答。原始文本不交给 HTML 解析器，模型输出不能执行动作。 */
+/** 普通问答的临时片段与已保存回答共用安全排版。模型输出不交给 HTML 解析器，不能执行动作。 */
 import { useLayoutEffect, useRef, useState } from "react";
 import { ReceiptIDs, Usage } from "../models/Usage.tsx";
 import { refusalText } from "../models/jobs.ts";
 import type { View, Turn } from "./send.ts";
+import type { chatProgress } from "./records.ts";
+import { AnswerMarkdown } from "./AnswerMarkdown.ts";
 
 /** 内容区无权改变轮次或启动请求。 */
 interface Props {
   /** 空值在重查期间隐藏上个会话内容。 */ view: View | null;
   /** 当前选择的会话号，新对话为空。 */ id: string;
-  /** 提交后未取得本机回执的原句。 */ pending: string;
+  /** 临时正文只可展示在同号的在途轮次。 */ partial: ReturnType<
+    typeof chatProgress
+  > | null;
+  /** 正在提交或已签收、尚未读回同号任务的原句。 */ pending: string;
+  /** 已签收时保留占位，直到后台轮次接替。 */ accepted: boolean;
   /** 操作页可以接手独立的意图建议。 */ advanced: () => void;
 }
 
-function CopyAnswer({ text }: { /** 当前可见的纯文本回答。 */ text: string }) {
+function CopyAnswer({
+  text,
+}: {
+  /** 当前回答的 Markdown 原文。 */ text: string;
+}) {
   const [notice, note] = useState("");
   return (
     <button
@@ -40,9 +50,11 @@ function CopyAnswer({ text }: { /** 当前可见的纯文本回答。 */ text: s
 function Exchange({
   turn,
   view,
+  partial,
 }: {
   /** 同会话原轮次。 */ turn: Turn;
   /** 与轮次同一次读取的账目。 */ view: View;
+  /** 尚未转为正式回答的文字，不允许复制或作为追问上文。 */ partial: string;
 }) {
   const attempt = view.usage.tasks.find((v) => v.job === turn.job);
   return (
@@ -68,9 +80,11 @@ function Exchange({
           <path d="M16 10c.1-3.3 2-5 5-5-.2 2.9-2 4.6-5 5" fill="#e6c87f" />
         </svg>
         <div className="answer-content">
-          {turn.answer ? (
-            <p className="answer-text" dir="auto">
-              {turn.answer}
+          {turn.answer || partial ? (
+            <AnswerMarkdown text={turn.answer || partial} />
+          ) : turn.streaming ? (
+            <p className="stream-status" role="status">
+              正在回答
             </p>
           ) : (
             <p role="status">
@@ -83,6 +97,11 @@ function Exchange({
           )}
           <div className="answer-tools">
             {turn.answer && <CopyAnswer text={turn.answer} />}
+            {partial && (
+              <span className="stream-status" role="status">
+                正在回答
+              </span>
+            )}
             <details>
               <summary>本轮详情</summary>
               <p>
@@ -121,7 +140,14 @@ function Exchange({
 }
 
 /** 新回答在阅读末尾时跟随，向上阅读时不抢滚动位置。 */
-export function Transcript({ id, view, pending, advanced }: Props) {
+export function Transcript({
+  id,
+  view,
+  partial,
+  pending,
+  accepted,
+  advanced,
+}: Props) {
   const list = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
   const last = view?.turns.at(-1);
@@ -131,7 +157,7 @@ export function Transcript({ id, view, pending, advanced }: Props) {
   useLayoutEffect(() => {
     const el = list.current;
     if (el && (follow.current || pending)) el.scrollTop = el.scrollHeight;
-  }, [id, last?.job, last?.task.revision, pending]);
+  }, [id, last?.job, last?.task.revision, pending, partial?.text]);
   return (
     <div
       className="chat-log"
@@ -150,7 +176,14 @@ export function Transcript({ id, view, pending, advanced }: Props) {
         )}
         {view?.turns.map((t) =>
           t.step === "chat.ask" ? (
-            <Exchange key={t.job} turn={t} view={view} />
+            <Exchange
+              key={t.job}
+              turn={t}
+              view={view}
+              partial={
+                t.streaming && partial?.job === t.job ? partial.text : ""
+              }
+            />
           ) : (
             <button key={t.job} className="quiet" onClick={advanced}>
               查看词典操作 · 不参与问答上文
@@ -165,7 +198,9 @@ export function Transcript({ id, view, pending, advanced }: Props) {
             <p className="question-text" dir="auto">
               {pending}
             </p>
-            <p role="status">正在提交…</p>
+            <p role="status">
+              {accepted ? "已签收，正在查询进度…" : "正在提交…"}
+            </p>
           </article>
         )}
       </div>

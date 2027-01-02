@@ -1,4 +1,4 @@
-/** 对话页只展示同一会话的原始纯文本。历史用轮次标识，正文由后台重读。 */
+/** 会话历史用轮次标识，完整正文由后台重读。临时进度独立核对，不能成为历史。 */
 import { count, grantID, instant, invalid, nonempty, record } from "../api.ts";
 import { digest, type Head } from "../permissions.ts";
 import {
@@ -169,7 +169,8 @@ function turn(v: unknown, completed: string[], mode: Mode) {
     !nonempty(v.question) ||
     !Array.isArray(v.history) ||
     (v.step !== "chat.ask" && v.step !== "dictionary.intent") ||
-    Object.keys(v).length !== ("answer" in v || "hint" in v ? 7 : 6)
+    Object.keys(v).length !==
+      ("answer" in v || "hint" in v ? 7 : 6) + Number("streaming" in v)
   )
     return invalid();
   const intent = v.step === "dictionary.intent";
@@ -183,6 +184,13 @@ function turn(v: unknown, completed: string[], mode: Mode) {
   const answer = v.answer;
   const done = task.state === "completed";
   if (
+    ("streaming" in v &&
+      (v.streaming !== true ||
+        mode !== "live" ||
+        intent ||
+        target.profile.custom ||
+        task.state !== "running" ||
+        task.cancelled)) ||
     (done && !intent ? !nonempty(answer) : answer !== undefined) ||
     (intent && v.history.length) ||
     "hint" in v !== (done && intent)
@@ -202,12 +210,34 @@ function turn(v: unknown, completed: string[], mode: Mode) {
     hint: proposal,
     job: v.job,
     question: v.question,
+    streaming: v.streaming === true,
     answer: nonempty(answer) ? answer : "",
     history,
     step: v.step,
     recipient: target,
     task,
   };
+}
+
+/** 只显示同一轮的片段或接替它的正式原文。复制与上文仍等整轮核对完成。 */
+export function chatProgress(v: unknown, session: string, job: string) {
+  if (
+    !record(v) ||
+    Object.keys(v).length !== 4 + Number("answer" in v) ||
+    !digest(session) ||
+    !digest(job) ||
+    v.session !== session ||
+    v.job !== job ||
+    typeof v.active !== "boolean" ||
+    typeof v.text !== "string" ||
+    (!v.active && v.text !== "") ||
+    ("answer" in v && (v.active || !nonempty(v.answer)))
+  )
+    return invalid();
+  const text = nonempty(v.answer) ? v.answer : v.text;
+  if (text.includes("\0") || new TextEncoder().encode(text).length > 64 * 1024)
+    return invalid();
+  return { job, active: v.active, text };
 }
 
 /** 已签收轮次、可见回答和本会话的用量必须一一对应。 */
@@ -263,6 +293,7 @@ export function verifyPreview(
   selected: Pick<ReturnType<typeof turn>, "question" | "answer">[],
   step: "chat.ask" | "dictionary.intent" = "chat.ask",
   mode: Mode = "",
+  stream = false,
 ) {
   const template =
     step === "chat.ask" ? "ask-v1" : mode ? "intent-v3" : "intent-v1";
@@ -270,7 +301,10 @@ export function verifyPreview(
     !record(v) ||
     v.step !== step ||
     v.template !== template ||
-    Object.keys(v).length !== ("retry" in v ? 9 : 8) ||
+    Object.keys(v).length !== ("retry" in v ? 9 : 8) + Number(stream) ||
+    (stream
+      ? v.stream !== true || mode !== "live" || step !== "chat.ask"
+      : "stream" in v) ||
     (step === "dictionary.intent" && selected.length > 0) ||
     !sameHead(v.head, expected) ||
     !digest(v.scope) ||
@@ -302,8 +336,11 @@ export function verifyPreview(
       return invalid();
     return { role, content: m.content };
   });
+  const target = recipient(v.recipient, step === "dictionary.intent", mode);
+  if (stream && target.profile.custom) return invalid();
   return {
     step,
+    stream,
     template,
     head: expected,
     scope: v.scope,
@@ -311,7 +348,7 @@ export function verifyPreview(
     retry: digest(v.retry) ? v.retry : undefined,
     ticket: { seal: v.ticket.seal, expires: v.ticket.expires },
     messages,
-    recipient: recipient(v.recipient, step === "dictionary.intent", mode),
+    recipient: target,
   };
 }
 

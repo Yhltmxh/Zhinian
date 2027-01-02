@@ -24,7 +24,7 @@ type completion struct {
 	Messages []policy.Message `json:"messages"`
 	// MaxTokens 为本次批准的输出上限。
 	MaxTokens int `json:"max_tokens"`
-	// Stream 固定关闭，只接收一次完整回执。
+	// Stream 仅由通过用途与接收方校验的普通问答开启。
 	Stream bool `json:"stream"`
 	// Thinking 在 DeepSeek 必须显式关闭。自定义和旧模拟协议不含此键。
 	Thinking *responseOption `json:"thinking,omitzero"`
@@ -38,7 +38,7 @@ func (q Request) completionBody(step string, m []policy.Message) (string, error)
 	if !policy.MessagesFit(m, p.ContextTokens-p.OutputTokens) {
 		return "", ErrLength
 	}
-	packet := completion{Model: p.Name, Messages: m, MaxTokens: p.OutputTokens}
+	packet := completion{Model: p.Name, Messages: m, MaxTokens: p.OutputTokens, Stream: q.Stream}
 	if q.Recipient.Mode != "" {
 		if p.DeepSeek() {
 			packet.Thinking = &responseOption{"disabled"}

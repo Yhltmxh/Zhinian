@@ -227,6 +227,8 @@ type ChatEntry struct {
 	Task ModelJob `json:"task"`
 	// Step 区分普通问答和不能用作上文的记录。
 	Step string `json:"step"`
+	// Streaming 只提示页面当前轮次可以另查临时进度，消息本身不含残篇。
+	Streaming bool `json:"streaming,omitzero"`
 	// Recipient 是 ForHistory 生成的展示副本。旧演示的服务商、账号或模型名可能隐藏，不能据此还原批准指纹。
 	Recipient model.Recipient `json:"recipient"`
 }
@@ -287,6 +289,7 @@ func (a *App) chatTurns(ctx context.Context, id string) (ChatView, error) {
 			turn.Answer = ""
 		}
 		entry := ChatEntry{Turn: turn, Task: r.Job.forView(), Step: r.Step, Recipient: r.Recipient.ForHistory()}
+		entry.Streaming = r.Stream && r.Job.State == "running" && !r.Job.Cancelled
 		if r.Step == policy.Understand && r.Job.State == "completed" {
 			proposal, e := r.intent(turn)
 			if e != nil {

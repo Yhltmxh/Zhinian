@@ -11,7 +11,7 @@ import (
 	"github.com/Yhltmxh/Zhinian/internal/policy"
 )
 
-// 只有 Run 管理此计时器，退出前等它收回。它不能领取任务、读原件或派发请求。
+// 常规后台或独占试调在退出前收回此计时器。它不能领取任务、读原件或派发请求。
 // 网络等待和备份都可能超过保留期限，故本机清理只与本批提交串行，不等待任务队列。
 func (a *App) watchResponses(parent context.Context) func() {
 	ctx, stop := context.WithCancel(parent)

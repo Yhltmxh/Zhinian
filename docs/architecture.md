@@ -121,13 +121,19 @@ D 和后续客户端沿用任务协议。任务意图、计划草稿与产物版
 | 交接点 | 责任与恢复依据 |
 |---|---|
 | 新建与预览 | 正式首问才为新会话分别签发保存和阅读许可。`app` 核对本机接收、保存和阅读。单页入口默认取最近 32 轮完整问答，提交有序轮次号。`chat` 在本会话内重读原文并确定角色。意图理解仅取明确选定的原句。页面不能指定系统指令或拼装历史 |
-| 批准与签收 | 普通问答的[一次发送](../web/src/chat/send.ts)按当时的消息、上文、全局配置和凭据版本核对本机预览。`policy` 逐项检查外发、计费和暂存，固定[本次清单](#51-每次执行都要经过的检查)。`chat` 固定输入及有序引用。`app` 按命令键和会话修订签收。签收落稳前不得派发。未收回执先查原任务，孤立输入不能当成任务 |
+| 批准与签收 | 普通问答的[一次发送](../web/src/chat/send.ts)按当时的消息、上文、返回方式、全局配置和凭据版本核对本机预览。`policy` 逐项检查外发、计费和暂存，固定[本次清单](#51-每次执行都要经过的检查)。`chat` 固定输入及有序引用。`app` 按命令键和会话修订签收。签收落稳前不得派发。未收回执先查原任务，孤立输入不能当成任务 |
 | 派发与返回 | `app` 出队时重查输入版本、状态和许可。`model` 核清单、查未决、登记尝试并在接管前复核。完整响应获准暂存后可按原尝试在本机续验。`chat` 再验保存权限，按用途和原操作、尝试号只落一次合格回答或意图建议。已存结果只补缺失回执 |
 | 查询与续谈 | `app` 按权组合会话、原任务和尝试。会话修订防止双页分叉。读权失效时不交付关联正文，撤外发阻止后续发送。停止、关页与迟到回执沿用[任务规则](#42-任务结果与决定各记一份)。故障示例见[每轮恢复](ai-agent-design.md#一轮对话怎样恢复) |
 
+**进度更新。** 连续问答签收后，[对话页](../web/src/chat/Chat.tsx)并行重查本轮和标题列表。列表统一接收跨页失效通知，失效时同时撤下关联正文。若交付复核发现变化，后台丢弃过时结果。[请求端](../web/src/api.ts)仅对 `/chat/history`、`/chat/turns` 和 `/chat/progress` 的 `409 conflict` 在原时限内补查一次，仍核对配对和读权。标题或会话的首次查询中断时，[页面](../web/src/useVisibleQuery.ts)隐藏旧结果，600 毫秒后重查。连续失败时显示错误并恢复常规轮询。明确拒绝直接提示，配对过期结束会话。以上操作不重放用户命令。
+
+**逐段显示。** `model` 接收 [DeepSeek 事件流](#deepseek-请求与回执)，在提交锁外把已核对的累积文字交给 `app`。只有当前传输在内存中保留临时文字，任务结束即释放。可见的[连续对话页](../web/src/chat/Daily.tsx)按原会话和任务号单独查询，收到首字前每次间隔 200 毫秒，之后 100 毫秒。查询串行进行，切出或失权即撤下内容。无需反复读取完整历史来显示每一段。进度查询失败不沿用旧片段，也不影响后台继续接收。
+
+[进度交付](../internal/app/chat_progress.go)前再核对签收、原会话读写许可和策略修订。在途时另核暂存、取消与传输状态，只允许编码期间同一次回答继续追加。完整回答先于会话查询落盘时，可按同一任务核对已保存原文接替临时文字。复制、上文与用量仍以整轮读回为准。任务中断后不从临时文字恢复，不自动重连模型。
+
 #### 对话如何接手词典操作
 
-**两个页面共用业务操作。** 对话页、词表页经 `httpui` 调用与 Go 调用者相同的 `app` 操作。`chat` 只提供本机识别或用户核对后的操作类别、条件和修改值，不能访问词典、授予权限或发起下一步。`app` 按固定分支处理，不执行自由文本，不开放模型工具。
+**两个页面共用业务操作。** 对话页、词表页经 `httpui` 调用与 Go 调用者相同的 `app` 操作。`chat` 只提供本机识别或用户核对后的操作类别、条件和修改值，不能访问词典、授予权限或发起下一步。`app` 按固定分支处理，不执行自由文本，不开放模型工具。[连续对话管理词典方案](dictionary-chat-plan.md)单列拟议变化，以下仍为现行约定。
 
 | 交接点 | 由谁核实，保留什么 |
 |---|---|
@@ -174,6 +180,8 @@ D 和后续客户端沿用任务协议。任务意图、计划草稿与产物版
 
 ### 3.1 谁拥有哪份文件
 
+[开发试调](deepseek-windows.md#给开发-agent-配置一次测试服务)在独立 Windows 数据根使用同一套配置文件和凭据保护。设置仍从配对工作台录入。[命令入口](../cmd/zhinian/service_probe.go)不接收密钥、任意问题或自选路径。`check` 只在本机查配置和任务状态，列出接收方与将发送的两条消息。`send` 经用户单次授权后由 [app](../internal/app/service_probe.go) 建立空白普通会话、重核接收方及两条消息，沿用问答签收、`model.Call` 和用量核对，只执行本次任务。自动测试不继承该目录。
+
 程序目录可替换。首次使用选择本地可写数据根，默认建议放在当前用户的应用数据区，配置允许重定位两个库。两库、私有区和备份目的地不得互相嵌套或经别名重合。表中为相对数据根的建议路径，均不在代码树中。结构化记录带格式版本 `schema`、记录 ID、修订号和时间，时间用于展示，身份与并发判断不靠时钟。
 
 下表列出各功能交付时需要保存的事实。首个真实使用者出现时才创建相应文件。A-01 只在内存预检，A-02 只持久化合成任务。各所有者共用 `local` 的受限读写和替换原语，自行判定业务有效性及恢复条件。沿用具体记录和回执，暂不建通用仓储或跨文件事务框架。
@@ -200,7 +208,7 @@ D 和后续客户端沿用任务协议。任务意图、计划草稿与产物版
 | `private/results/K.json` | `distill` | 每步校验后的结果、仅归档判定、摘要、证据、策略版本和请求引用。重新生成可能需要再次调用模型，不能作缓存清理 |
 | `private/review/P.json`、`private/library/N.json` | `library` | 候选快照、差异、决定、目标身份、最后助手版本及持续保护标志。不能由现有正文猜回 |
 | `private/chat/` | `chat` | 按签收号保存[获准的本轮输入和回答](../internal/chat/turn.go)及选中上文的引用。意图理解单独成轮，不能用作问答上文。不复制词表、查询结果、用量或凭据 |
-| `private/chat-jobs/` | `app` | [问答和意图任务](../internal/app/chat_jobs.go)记录会话、轮次、许可、进度和恢复依据。会话是否可见由 `policy` 的本机决定核实。没有签收的输入不派发 |
+| `private/chat-jobs/` | `app` | [问答和意图任务](../internal/app/chat_jobs.go)记录会话、轮次、许可、返回方式、进度和恢复依据。旧任务无 `stream` 标记，按原非流式报文重建。任务不存临时文字。会话是否可见由 `policy` 的本机决定核实。没有签收的输入不派发 |
 | `private/attempts/R.json` 及关联响应 | `model` | 每次尝试的发送意图、送达状态、Token 用量和恢复依据。仅暂存校验所需的响应字段，合格结果落稳后移除多余正文，保留回执和指纹 |
 | `private/writes/O/`、`private/replacements/O/`、`private/history/O/` | `local` 按 `archive` 或 `library` 请求写入 | 逐文件提交意图、实际前后版本、恢复回执和旧字节。业务归属仍由相应库维护，授权决定在上层 |
 | `private/sourceattempts/O/` | `local` | 资料库新建在尝试发布前保存的暂存记录摘要。用于发现整份写入记录丢失，不含正文，不代表成功 |
@@ -320,7 +328,8 @@ HTTP 路径统一以 `/api` 开头，下表省略此前缀和会话认证信息�
 | `GET /permissions` | 设置与归档共用当前策略身份、修订和仍可撤销的接收、保存、阅读、导出许可、本机模拟批准、单次离线派发、正式外发 `outbound` 和独立的 `model-response` 暂存许可。模拟记录只给编号、动作、来源、集合、项数、决定时间和截止秒。单次备份在原任务核对。可选的 `previews` 只列可查回的导出编号，最多两份。作决定须明确提交 `requestKey, expectedIdentity, expectedRevision`，首次修订为 0 |
 | `GET /chat/sessions`、`POST /chat/new`、`/chat/read`、`/chat/turns` | [对话接口](../internal/httpui/chat.go)按模式和许可列会话。新建交 `mode`（正式 `live`、仅预览 `local`、隔离 `isolated`、旧演示省略）。默认仅授予保存。正式首问可加 `open: true`，只对刚创建的会话另授读权。重交、撤权或部分完成不能补授。通用列表不读取首问 |
 | `GET /chat/history` | 仅连续对话单独查询。可读的正式会话可附 `title`，取首个普通问题合并空白后的前 32 字，单条消息失联时省略。交付前再核清单与读权 |
-| `POST /chat/input`、`/chat/preview`、`/chat/send` | 临时接收后，以单值头 `X-Zhinian-Chat` 和 `X-Zhinian-Upload` 核对会话、接收号，再读请求体。批准本轮时另核 `X-Zhinian-Preview`。预览返回 `template` 和按角色还原的消息，按原清单与会话修订签收。发送交 `dispatch: true`。本机 HTTPS 和正式模式还须 `stage: true`，正式模式再交 `charge: true`。仅预览模式禁发 |
+| `POST /chat/progress` | 仅当 `/chat/turns` 的在途轮次带 `streaming: true` 时查询，提交 `session`、`job`。返回相同编号、`active` 和累积 `text`。结束后 `active` 为假且 `text` 为空，已核实完成时可附正式 `answer`。页面立即重查原会话。无权或读取失败时不交付正文 |
+| `POST /chat/input`、`/chat/preview`、`/chat/send` | 临时接收后，以单值头 `X-Zhinian-Chat` 和 `X-Zhinian-Upload` 核对会话、接收号，再读请求体。批准本轮时另核 `X-Zhinian-Preview`。预览返回 `template` 和按角色还原的消息。仅正式 DeepSeek 连续问答在预览请求、预览结果与提交中带 `stream: true`，按原清单与会话修订签收。发送交 `dispatch: true`。本机 HTTPS 和正式模式还须 `stage: true`，正式模式再交 `charge: true`。仅预览模式禁发 |
 | `GET /chat/jobs`、`POST /chat/cancel` | 按用途列任务、可核对的尝试与用量。正式模式返回 `live: true, simulation: false`。本机暂存清理或发布状态仍待核实时另报 `cleanupPending: true`，不含文件或任务标识，不影响可信用量。停止只针对指定任务和修订。没有正文读权时不能从进度读取问答 |
 | `POST /chat/local`、`/chat/dictionary`、`/chat/recheck`、`/chat/review` | 先申请本机接收，再核对本句。追问引用绑定会话和对象，交付前按权复查。审核原建议沿用词表的决定和修订，不能替代保存 |
 | `POST /chat/edit-input`、`/chat/change`、`/chat/edits`、`/chat/edit`、`/chat/prepare` | 单独核对修改输入，按命令键和预期修订签收、更正或取消。任一页可列出和打开同一待办。准备保存时重读整表，沿用词表预览和提交规则 |
@@ -511,7 +520,7 @@ P1-01 至 P1-03 在 Windows 本地 NTFS 上用只共享读取的文件句柄和�
 **当前契约。** 浏览器使用 `/api/` 前缀和 `X-Zhinian-Request: 1`。启动窗口显示 8 位短码，两分钟内可尝试五次。`POST /api/pair` 以 `code` 交换 30 分钟会话，后续使用 `X-Zhinian-Session`，刷新后可用 `POST /api/ticket` 让窗口重显新码，五秒内仅一次。显示结束后才生效，显示中或冷却期返回 `429 slow_down`，显示失败返回 `503 display_failed` 且不发行短码。`POST /api/demo` 在内存核对合成数组，最多 1 MiB、1000 条，不接收导出格式。
 
 - 仅监听 `127.0.0.1` 的动态端口，精确核对 Host。启动器提供短时一次性本机登录凭据，首选本机窗口显示配对码，限次且过期作废。同源页面交换为仅保存在页面内存的短会话，所有私有 API 要求专用认证头。刷新失去会话可从已有实例重新配对并查询任务。更改状态要求精确同源 Origin、专用请求头与正确内容类型，拒绝跨域和未认证读取。禁止远程脚本、嵌框和跨源资源，私有响应禁缓存。参照 [OWASP 跨站请求防护](https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html)。
-- A 按文本展示原文和差异，不执行 HTML，不自动加载远程图片或打开链接。上传只检查支持的条目，限制文件数、解压后实际字节、嵌套深度和处理时间。拒绝绝对路径、路径穿越、设备名、数据流、重解析点和大小写冲突，禁止把压缩包批量解到库。普通路径优先用 [Go 受限根目录 API](https://go.dev/blog/osroot)，原生替换另校验目录和文件身份。参照 [OWASP 文件上传防护](https://cheatsheetseries.owasp.org/cheatsheets/File_Upload_Cheat_Sheet.html)。
+- 导入原文、发送预览和差异按文本展示。完整的[问答回复](chat-design.md#阅读和复制回答)按 Markdown 排版。两者均不执行 HTML、不加载远程图片或打开链接。上传只检查支持的条目，限制文件数、解压后实际字节、嵌套深度和处理时间。拒绝绝对路径、路径穿越、设备名、数据流、重解析点和大小写冲突，禁止把压缩包批量解到库。普通路径优先用 [Go 受限根目录 API](https://go.dev/blog/osroot)，原生替换另校验目录和文件身份。参照 [OWASP 文件上传防护](https://cheatsheetseries.owasp.org/cheatsheets/File_Upload_Cheat_Sheet.html)。
 - 外部模型只连用户明确核对的 HTTPS 服务身份，禁自动重定向、隐式代理和未声明的转发。切换地址、账号或提供商须重验。密钥录入后不回显，配置只存引用。Windows 用当前用户范围的 [DPAPI](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata) 和私有目录访问控制。正式凭据保护不可用即暂停。
 - [诊断日志](https://cheatsheetseries.owasp.org/cheatsheets/Logging_Cheat_Sheet.html)仅保留本地随机 ID、步骤、计数、耗时与脱敏错误码。排除密钥、授权头、提示词、正文、完整路径、服务商原始错误及可识别标题。用量和审阅依据写专属私有记录。普通 Markdown、私有业务文件及本地备份默认可读，依赖账户隔离和用户选择的磁盘保护。无法防御同账户恶意程序或用户主动共享文件。
 
@@ -525,7 +534,7 @@ P1-01 至 P1-03 在 Windows 本地 NTFS 上用只共享读取的文件句柄和�
 
 **正式传输与本机验证。** [`model.Official`](../internal/model/official.go) 只在 Windows 普通程序使用系统信任根，按提交锁内复核的 URL 核实主机和端口。每次新建一条 HTTP/1 连接，禁代理、跳转、重放和复用。测试程序只能连接指定的 IPv4 回环地址。除[隔离试用](../internal/model/trial.go)外，可用[本机 TLS 替身](../internal/model/official_trial.go)验证正式模式，仅替换拨号目标和信任根，保留原请求地址与主机名校验。设置不能指定测试接收端。
 
-建连和 TLS 握手各限 5 秒，总等待上限 12 分钟。响应含排队空行最多 512 KiB，单个回答最多 64 KiB。正式回执仅提供可核实的 `requestDigest`、`responseDigest` 摘要。隔离接收端约定的数字请求号可按原尝试查回。
+建连和 TLS 握手各限 5 秒，总等待上限 12 分钟。非流式响应含排队空行最多 512 KiB。流式响应重复携带元数据，每个事件限 512 KiB，整条流含心跳限 16 MiB。两种方式单个回答都限 64 KiB。正式回执仅提供可核实的 `requestDigest`、`responseDigest` 摘要。隔离接收端约定的数字请求号可按原尝试查回。
 
 **旧版离线示例。** 1B 支持单个全局默认和一组完整的词典专用设置，只接受非流式 `chat-completions` 选项和不含认证信息、查询或片段的 HTTPS 端点。`local` 为本次接收方生成临时合成凭据，Windows 使用当前用户保护，失败即暂停。Linux 开发时仅留内存。两端都不接收真实凭据、不建立模型连接。预览和演示批准不登记尝试。
 
@@ -579,9 +588,10 @@ DeepSeek 预设适配[官方 Chat Completions 接口](https://api-docs.deepseek.
 |---|---|
 | 选择接收方 | DeepSeek 预设只允许 `POST https://api.deepseek.com/chat/completions`。自定义只向保存的完整 HTTPS 地址 POST，不改写路径。按[模型设置](ai-agent-design.md#首次配置-deepseek)选择一组完整配置，核对 HTTPS 服务身份。设置中的自填别名、演示地址或兼容协议名不能证明接收方。禁止隐式代理、重定向、自动重放和备用切换 |
 | 批准与接管 | 正式模式由 `policy` 在外发、计费和暂存均获确认后签收，外发与暂存可单独撤销。批准固定模式、用途、证据、模板与请求格式版本、设置修订、凭据引用和版本、模型及选项。`model` 复核最终请求字节与批准清单。只向核准的接收方附加本次认证头。认证信息不进正文、审批、请求摘要或任务。重启后无权凭旧批准启动新传输 |
-| 请求正文 | 固定 `model`、有序 `messages`、`max_tokens` 和 `stream: false`。仅 DeepSeek 预设增加 `thinking: {"type":"disabled"}`。问答收纯文本。意图理解与笔记建议指定 `response_format: {"type":"json_object"}`，各自模板含 JSON 指令和独立的合成示例。示例纳入预览和模板版本。拒绝额外字段、工具和未获准的上文。按本机字节限制与模型容量预检，超限请用户缩减 |
+| 请求正文 | 固定 `model`、有序 `messages`、`max_tokens` 和 `stream`。仅正式 DeepSeek 预设的连续普通问答用 `stream: true`。逐条预览、词典用途、自定义服务、隔离模式和固定试调保持 `false`。仅 DeepSeek 预设增加 `thinking: {"type":"disabled"}`。问答接收文本，Markdown 仅在本机阅读时解析。意图理解与笔记建议指定 `response_format: {"type":"json_object"}`，各自模板含 JSON 指令和独立的合成示例。示例纳入预览和模板版本。拒绝额外字段、工具和未获准的上文。按本机字节限制与模型容量预检，超限请用户缩减 |
 | 接收与等待 | 单独限制建连时间、请求总时长和响应字节数。按平台排队行为验证等待期限，不沿用[离线问答](../internal/app/chat_worker.go)的 30 秒作为服务上限。空行计入读取上限，不能结束请求或延长总期限。工作台可请求停止并查原任务。接管后断连、超时、响应未读完或服务异常，不能确定送达时按 `unknown` 处理 |
-| 完整回答 | 核对响应类型、服务、获准模型、`chat.completion` 和唯一的 `assistant` 回答。识别 `system_fingerprint`、可空的 `logprobs` 等已知元数据。自定义响应还允许 `service_tier` 字符串或空值、空的 `tool_calls` 和 `annotations` 以及 `function_call: null`。实质性工具内容仍拒绝。只取 `content`，不保留、显示或回传 `reasoning_content`。不向业务透传未知字段。出现工具、拒答、多个答案、非文本、空白或截断时不交付，只有 `finish_reason=stop` 的完整非空文本可续验 |
+| 流式问答 | HTTP 200 只收 UTF-8 `text/event-stream`。[读取器](../internal/model/stream.go)按空行分隔事件，忽略心跳注释。逐段核对同一响应标识、模型、`chat.completion.chunk` 和唯一的 0 号候选。只把 `delta.content` 作为临时文字，不交付思考或工具内容。只有 `finish_reason=stop`、`[DONE]` 和正常读完的非空文本才能进入正式保存。结束分片的 `usage` 按一次尝试核算，缺项按未知。缺少结束标记或断连不能视为完成 |
+| 非流式回答 | 核对响应类型、服务、获准模型、`chat.completion` 和唯一的 `assistant` 回答。识别 `system_fingerprint`、可空的 `logprobs` 等已知元数据。自定义响应还允许 `service_tier` 字符串或空值、空的 `tool_calls` 和 `annotations` 以及 `function_call: null`。实质性工具内容仍拒绝。只取 `content`，不保留、显示或回传 `reasoning_content`。不向业务透传未知字段。出现工具、拒答、多个答案、非文本、空白或截断时不交付，只有 `finish_reason=stop` 的完整非空文本可续验 |
 | 明确失败 | 服务明确拒绝时，401 提示核对密钥，402 提示到平台处理余额，429 暂停并保留进度。`length`、`content_filter`、`insufficient_system_resource`、`aborted` 均不能当成成功。界面仅用本机原因和下一步。确认送达后如需再发须另批 |
 | 尝试与用量 | 分开核实响应 `id` 和平台提供的请求标识，限长并校验格式，只关联原尝试。取 `usage` 中的 `prompt_tokens`、`completion_tokens` 和 `total_tokens` 作为输入、输出和总数。缓存、推理和安全审核明细不再相加。业务校验失败仍保留可信读数，不为补齐用量重发。任务和尝试按签收时的 `custom` 标记核实来源。同一模型标识合并统计，含自定义服务时分组也带标记。每次的接收方仍按原回执和任务单独核对 |
 
@@ -776,7 +786,7 @@ A-17 恢复须匹配同一操作和决定。已签回执只返回当时的基线
 | 按业务写具体函数，延后通用编排、插件与自主计划 | 调用关系可读，少量流程重复可接受。新增流程或调整固定步骤顺序需重新构建 | 先用具体操作满足实际调用，两种来源或任务反复出现相同步骤时提取公共函数，频繁变序再开放受限配置。未来 Agent 只提议已注册操作，逐步执行仍走同一授权和确认 |
 | 双库 Markdown + 分项 JSON + 扫描，暂缓 SQLite 与向量数据库 | 可用通用编辑器维护、复制和恢复，付出索引重建、小文件与部分提交核对成本 | 在目标机用小批、预计常用规模及其数倍测冷启动、增量导入、列表首屏 P95、重建时间与峰值内存。先分页、分目录、增量扫描。若多轮仍超过实测约定的交互预算且剖析定位为文件枚举、随机查询或尝试记录扫描，先试可重建的嵌入式索引。只有事务需求持续超出文件协议才另评估状态迁移，保留两库可读性和回退路径 |
 | 整文件持续保护、局部字节修改，暂缓自动合并与整篇重排 | 降低误改用户内容的风险，代价是标签变化也增加待审量 | 若审阅负担可量化且往返测试能证明可靠区分人工区块，再评估更细粒度。人工内容仍需具体差异确认 |
-| 单一非流式协议配合按尝试登记，暂缓多家 SDK、自适应选型 | 可用同一模拟端验证超时、Token 用量和备用行为，少维护一套流式半包恢复。初期覆盖的服务与反馈速度有限 | 实际服务不兼容、长响应频繁丢失或本地模型落地时增加传输适配，保留步骤结果和用量口径 |
+| 单一协议按尝试登记，暂缓多家 SDK、自适应选型 | 连续问答能提前阅读。流式与非流式共用完整回答的保存、用量和恢复规则。须分别验证两种回执，未完成的片段不能续接 | 实际服务不兼容、长响应频繁丢失或本地模型落地时增加传输适配，保留步骤结果和用量口径 |
 
 ### 9.3 A 的依赖预算
 
@@ -785,14 +795,16 @@ A-17 恢复须匹配同一操作和决定。已签回执只返回当时的基线
 | Go 标准库为主 | HTTP、ZIP、JSON、摘要、文件和嵌入资源。避免 Web 框架、ORM、任务引擎、模型 SDK 和运行时容器 | 编进同一程序，使用系统浏览器 |
 | 一个直接 Go 扩展 `golang.org/x/sys` | [Windows 系统调用封装](https://pkg.go.dev/golang.org/x/sys/windows)用于实例句柄、DPAPI 和文件操作。[unix 包](https://pkg.go.dev/golang.org/x/sys/unix)用于 Linux 回归的文件身份与排他新建。缺少直接绑定时仅在 `local` 通过系统 DLL 窄封装。比手写全部调用少维护平台细节 | [锁定](../go.mod) v0.51.0，BSD-3-Clause，无传递模块或额外运行库。升级复查权限、句柄和 NTFS 竞争，发布带许可 |
 | `react`、`react-dom` 与 TypeScript | 技术栈已定。原生控件与本地状态覆盖 A，暂不增加组件库、路由和全局状态依赖 | 只发布编译后的脚本和样式，不从 CDN 拉取 |
+| `marked` 18.4.5 | [回答阅读](../web/src/chat/AnswerMarkdown.ts)复用开源词法分析，处理 GFM 表格和嵌套语法。只用固定的 React 元素展示，不接收生成的 HTML。升级时复测语法、原文复制和资源隔离 | MIT，无运行时传递依赖，随脚本[内嵌许可](../web/build.mjs)，终端无需安装 |
+| `lowlight` 3.3.0 和 `highlight.js` 11.11.2 | [代码高亮](../web/src/chat/codeBlock.ts)使用 37 种常用语法和 PowerShell，仅接受文本与着色节点。增加内嵌脚本大小，升级时复核语法、长代码和资源隔离 | 分别为 MIT 和 BSD-3-Clause，随包嵌入许可，无需下载语言文件 |
 | 构建机使用 `typescript`、相应 React 类型声明和 `esbuild` | 类型检查、打包 TSX 和静态资源。相对完整开发服务器工具链，配置少，代价是自行提供简短构建命令和开发刷新方式 | Node 与打包器只在开发构建时需要，锁定依赖并查发布清单。单文件实测不合格时可用解压即用目录 |
-| 首个预设采用 [DeepSeek Chat Completions](#deepseek-请求与回执)，可自定义同协议服务 | Go 标准库处理单次非流式 HTTPS 请求。先用隔离接收端，禁工具，不推定有幂等或请求查询接口。代价是自行维护协议映射与异常样本。其他服务的别名、扩展回执或不同认证协议可能不兼容，接入前须独立核对 | 平台变更时复核[公开约定](engineering/references.md#deepseek-开放平台)及回执。归档、本机查改、浏览和备份都可离线 |
+| 首个预设采用 [DeepSeek Chat Completions](#deepseek-请求与回执)，可自定义同协议服务 | Go 标准库处理单次 HTTPS 请求和受限的 SSE 事件格式。先用隔离接收端，禁工具，不推定有幂等或请求查询接口。代价是自行维护协议映射与异常样本。其他服务的别名、扩展回执或不同认证协议可能不兼容，接入前须独立核对 | 平台变更时复核[公开约定](engineering/references.md#deepseek-开放平台)及回执。归档、本机查改、浏览和备份都可离线 |
 
-**构建与检查。** A-01 按[检查指南](engineering/checks.md#代码出现后如何接入)接入两端检查。锁定工具链和依赖，先校验类型、打包 Web，再构建嵌入资源的 Go 程序。开发与 CI 使用同一检查入口，工具不随发布包交付。
+**构建与检查。** A-01 按[检查指南](engineering/checks.md#代码出现后如何接入)接入两端检查。锁定工具链和依赖，先校验类型、打包 Web，再构建嵌入资源的 Go 程序。开发按[改动范围](engineering/checks.md#统一检查入口)定向验证。获准的本地全量检查与 CI 共用入口，工具不随发布包交付。
 
-**开发依赖。** [前端清单](../web/package.json)与[锁文件](../web/package-lock.json)固定版本。运行脚本只包含 React、React DOM 及传递的 scheduler（MIT），构建时内嵌许可。构建用 esbuild、React 类型（MIT）与 TypeScript（Apache-2.0）。类型脚本与 ESLint 插件的兼容范围共同限制升级，升级时一并验证。Prettier、ESLint、typescript-eslint 和 React Hooks 插件（MIT）复用格式、Promise 与 Hook 规则，替代手写规则。Node 自带测试运行器，Playwright（Apache-2.0）单独驱动浏览器，代价是开发机另备配套浏览器，免去手动重复配对和查网络。开发工具的传递包只在构建机安装，升级须审计锁文件、许可和漏洞。
+**开发依赖。** [前端清单](../web/package.json)与[锁文件](../web/package-lock.json)固定版本。运行依赖包括 React、React DOM、传递的 scheduler、marked 和 lowlight（MIT），以及 highlight.js（BSD-3-Clause），构建时内嵌许可。构建用 esbuild、React 类型（MIT）与 TypeScript（Apache-2.0）。类型脚本与 ESLint 插件的兼容范围共同限制升级，升级时一并验证。Prettier、ESLint、typescript-eslint 和 React Hooks 插件（MIT）复用格式、Promise 与 Hook 规则，替代手写规则。Node 自带测试运行器，Playwright（Apache-2.0）单独驱动浏览器，代价是开发机另备配套浏览器，免去手动重复配对和查网络。开发工具的传递包只在构建机安装，升级须审计锁文件、许可和漏洞。
 
-A 不为 Markdown 渲染引入编辑器内核。先支持简单元数据、链接和文本差异，复杂语法保留原字节并提示。B 再通过原型选组件与编辑器。直接依赖评审见 [GO-05](engineering/standards.md#go-05)。影响运行和打包的变化在发布前记录干净 Windows 实测结果。
+通用能力优先复用可靠的成熟开源实现，知年负责自身的权限、业务和呈现规则。对话排版不引入编辑器内核。笔记先支持简单元数据、链接和文本差异，复杂语法保留原字节并提示。B 再通过原型选组件与编辑器。直接依赖评审见 [GO-05](engineering/standards.md#go-05)。影响运行和打包的变化在发布前记录干净 Windows 实测结果。
 
 ## 10 未验证假设与验证时机
 

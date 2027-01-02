@@ -476,7 +476,21 @@ test("连续发送必须逐字核对同一全局设置、有效凭据和当条�
     messages,
     recipient: target,
   };
-  const ready = verifyPreview(raw, head, "追问", selected, "chat.ask", "live");
+  const stream = (value) =>
+    verifyPreview(value, head, "追问", selected, "chat.ask", "live", true);
+  const ready = stream({ ...raw, stream: true });
+  assert.throws(() => stream(raw));
+  assert.throws(() =>
+    verifyPreview(
+      { ...raw, stream: true },
+      head,
+      "追问",
+      selected,
+      "chat.ask",
+      "live",
+    ),
+  );
+  assert.throws(() => stream({ ...raw, stream: false }));
   const check = (changes = {}, destination = {}) =>
     directDispatch(
       {
@@ -490,6 +504,7 @@ test("连续发送必须逐字核对同一全局设置、有效凭据和当条�
     );
   assert.deepEqual(check(), { dispatch: true, charge: true, stage: true });
   for (const change of [
+    { stream: false },
     { pending: true },
     { retry: id },
     { template: "intent-v2" },
@@ -507,4 +522,34 @@ test("连续发送必须逐字核对同一全局设置、有效凭据和当条�
   ])
     assert.throws(() => check({}, destination));
   assert.throws(() => directDispatch(ready, p, 2, ""));
+});
+
+test("临时正文只能交给当前任务，结束、换会话或夹带未知字段时不可沿用", async () => {
+  const { chatProgress } = await import("../src/chat/records.ts");
+  const v = {
+    session: id,
+    job: head.identity,
+    text: "**正在回答**🌱",
+    active: true,
+  };
+  const read = (change) => chatProgress({ ...v, ...change }, id, head.identity);
+  assert.equal(read({}).text, v.text);
+  assert.equal(read({ active: false, text: "" }).active, false);
+  assert.equal(
+    read({ active: false, text: "", answer: "已确认" }).text,
+    "已确认",
+  );
+  for (const bad of [
+    { active: false },
+    { active: 1 },
+    { session: head.identity },
+    { job: id },
+    { answer: "错误" },
+    { active: false, text: "", answer: " " },
+    { active: false, text: "", answer: "已确认", extra: true },
+    { text: "中".repeat(22000) },
+    { text: "\u0000" },
+    { text: [] },
+  ])
+    assert.throws(() => read(bad));
 });

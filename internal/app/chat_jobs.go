@@ -25,12 +25,16 @@ type ChatQuery struct {
 	Revision uint64 `json:"revision"`
 	// Step 默认普通问答。只有用户显式选择理解本句时才使用词典设置。
 	Step string `json:"step,omitzero"`
+	// Stream 仅由连续对话为正式 DeepSeek 普通问答选择。
+	Stream bool `json:"stream,omitzero"`
 	// Input 只允许引用同一会话中已成功的轮次。
 	chat.Input
 }
 
 // ChatPreview 在交付时复核，不能单独用于派发。
 type ChatPreview struct {
+	// Stream 与实际批准的接收方式一致，不能在派发时切换。
+	Stream bool `json:"stream,omitzero"`
 	// Step 是核准的用途，不得替换。
 	Step string `json:"step"`
 	// Template 是批准清单内的固定指令版本，与账号设置修订分别核对。
@@ -86,6 +90,8 @@ type chatRecord struct {
 	Seq uint64 `json:"seq"`
 	// Step 标识此次用途，不能更换。
 	Step string `json:"step"`
+	// Stream 随签收冻结。缺省对应原有整条响应，旧任务按原报文重建。
+	Stream bool `json:"stream,omitzero"`
 	// IntentTemplate 只记录协议意图的签收版本。旧记录缺省表示 v2，原字节仍须能逐字核对。
 	IntentTemplate string `json:"intentTemplate,omitzero"`
 	// Read 是签收时的会话读取许可。
@@ -111,6 +117,9 @@ type chatRecord struct {
 func (r chatRecord) valid() bool {
 	j := r.Job
 	if !r.Recipient.Valid() || r.Recipient.Mode == "local" {
+		return false
+	}
+	if r.Stream && (r.Step != policy.Ask || r.Recipient.Mode != "live" || !r.Recipient.Profile.DeepSeek()) {
 		return false
 	}
 	if r.IntentTemplate != "" && (r.Step != policy.Understand || !r.Recipient.Stages() || r.IntentTemplate != policy.IntentV3) {
@@ -227,7 +236,9 @@ func (a *App) chatRequest(ctx context.Context, q ChatQuery, s ChatSession, prior
 			complete = append(complete, prev.Job.ID)
 		}
 	}
-	// 普通问答沿用首版会话输入摘要，保留旧签收的恢复能力。
+	// 输入摘要不随返回方式改变。派发清单另外绑定流式选项，不能用换协议绕开未决尝试。
+	stream := q.Stream
+	q.Stream = false
 	if q.Step == policy.Ask {
 		q.Step = ""
 	}
@@ -248,7 +259,7 @@ func (a *App) chatRequest(ctx context.Context, q ChatQuery, s ChatSession, prior
 	if err != nil {
 		return model.Request{}, chatError(err)
 	}
-	return model.Request{Recipient: r, Dialogue: &x, Available: a.responseAvailable}, nil
+	return model.Request{Recipient: r, Dialogue: &x, Stream: stream, Available: a.responseAvailable}, nil
 }
 
 // PreviewChat 只在本机核对问题与可用的完整问答，未提交内容不进入历史。
@@ -363,7 +374,7 @@ func (a *App) previewChat(ctx context.Context, q ChatQuery, ticket *policy.Previ
 			return
 		}
 	}
-	v = ChatPreview{Step: plan.Step(), Template: req.Dialogue.Template, Head: s.Head, Scope: plan.Digest(), Ticket: seal, Recipient: r, Messages: slices.Clone(req.Dialogue.Messages), Pending: prev.Pending, Retry: prev.Retry, query: q}
+	v = ChatPreview{Step: plan.Step(), Stream: req.Stream, Template: req.Dialogue.Template, Head: s.Head, Scope: plan.Digest(), Ticket: seal, Recipient: r, Messages: slices.Clone(req.Dialogue.Messages), Pending: prev.Pending, Retry: prev.Retry, query: q}
 	return
 }
 
@@ -430,7 +441,7 @@ func (a *App) SubmitChat(ctx context.Context, c ChatSubmission) (ModelJob, error
 	}
 	rec := chatRecord{
 		Job:     ModelJob{ID: id, Approval: grant.ID, Model: v.Recipient.Profile.Name, Custom: v.Recipient.Profile.Custom, Created: time.Now().UTC()},
-		Session: c.Session, Read: req.Dialogue.Read, Store: req.Dialogue.Store, Recipient: v.Recipient, Step: plan.Step(), Seq: c.Revision + 1,
+		Session: c.Session, Read: req.Dialogue.Read, Store: req.Dialogue.Store, Recipient: v.Recipient, Step: plan.Step(), Stream: req.Stream, Seq: c.Revision + 1,
 		Schema: 1, Intake: c.Intake, Evidence: plan.Evidence()[0], Command: cmd, Input: c.Input.Digest(), Scope: v.Scope, Result: result}
 	if rec.Step == policy.Understand && rec.Recipient.Stages() {
 		rec.IntentTemplate = v.Template

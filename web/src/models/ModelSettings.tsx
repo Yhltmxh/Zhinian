@@ -63,6 +63,9 @@ interface FieldsProps {
 
 function Fields({ title, value, change, mode, other }: FieldsProps) {
   const fixed = !value.custom && value.provider === "DeepSeek";
+  const preset = mode === "live" && fixed;
+  const capacity = fixed ? 1000000 : 2 ** 24;
+  const outputLimit = fixed ? 384000 : capacity - 1;
   // 在同一编辑页来回查看两种配置时，保留各自的草稿，不把一个平台的字段拼到另一个平台上。
   function select(next: boolean) {
     if (!!value.custom === next) return;
@@ -101,22 +104,29 @@ function Fields({ title, value, change, mode, other }: FieldsProps) {
       )}
       {value.custom && (
         <p>
-          选择支持 Bearer 认证的非流式 Chat Completions
-          接口。请核对域名、服务条款、数据用途和费用。这里只保存设置，不会自动连接。
+          使用支持 Bearer 认证的非流式 Chat Completions
+          接口。请核对域名、数据用途和费用。
         </p>
       )}
-      {/* 超限时按整段输入报错，避免粘贴被截断后保存成另一接收方。 */}
-      <div>
-        <label>
-          服务商
-          <input
-            required
-            readOnly={fixed}
-            placeholder={value.custom ? "填写服务商名称" : ""}
-            value={value.provider}
-            onChange={(e) => change({ ...value, provider: e.target.value })}
-          />
-        </label>
+      {preset && (
+        <p className="model-address">
+          <bdi>{value.endpoint}</bdi>
+        </p>
+      )}
+      {/* 预设的固定地址直接展示。自定义选项保留完整输入，超限不裁剪。 */}
+      <div className="model-inputs">
+        {!preset && (
+          <label>
+            服务商
+            <input
+              required
+              readOnly={fixed}
+              placeholder={value.custom ? "填写服务商名称" : ""}
+              value={value.provider}
+              onChange={(e) => change({ ...value, provider: e.target.value })}
+            />
+          </label>
+        )}
         <label>
           账号标识
           <input
@@ -126,36 +136,31 @@ function Fields({ title, value, change, mode, other }: FieldsProps) {
             onChange={(e) => change({ ...value, account: e.target.value })}
           />
         </label>
-        <label className="model-endpoint">
-          HTTPS 端点
-          <textarea
-            readOnly={!value.custom}
-            required
-            autoCapitalize="none"
-            onChange={(e) => change({ ...value, endpoint: e.target.value })}
-            rows={3}
-            spellCheck={false}
-            placeholder={
-              value.custom
-                ? "https://api.example.com/v1/chat/completions"
-                : "完整地址，不带密钥和查询参数"
-            }
-            value={value.endpoint}
-          />
-        </label>
+        {!preset && (
+          <label className="model-endpoint">
+            HTTPS 端点
+            <textarea
+              readOnly={!value.custom}
+              required
+              autoCapitalize="none"
+              onChange={(e) => change({ ...value, endpoint: e.target.value })}
+              rows={2}
+              spellCheck={false}
+              placeholder={
+                value.custom
+                  ? "https://api.example.com/v1/chat/completions"
+                  : "完整地址，不带密钥和查询参数"
+              }
+              value={value.endpoint}
+            />
+          </label>
+        )}
         {value.custom && (
           <small className="model-endpoint">
-            填写完整接口路径，知年不会自动追加
-            /v1/chat/completions。请勿填写密钥、查询参数或片段。
+            填完整接口地址，不自动补路径。请勿包含密钥、查询参数或片段。
           </small>
         )}
-        <label>
-          协议
-          <select value={value.protocol} disabled>
-            <option>chat-completions</option>
-          </select>
-        </label>
-        <label>
+        <label className={value.custom ? "model-endpoint" : undefined}>
           模型标识
           {fixed ? (
             <select
@@ -175,33 +180,49 @@ function Fields({ title, value, change, mode, other }: FieldsProps) {
             />
           )}
         </label>
-        <label>
-          上下文容量（Token）
-          <input
-            type="number"
-            min={2}
-            max={fixed ? 1000000 : 2 ** 24}
-            required
-            value={value.contextTokens || ""}
-            onChange={(e) =>
-              change({ ...value, contextTokens: Number(e.target.value) })
-            }
-          />
-        </label>
-        <label>
-          单次输出上限（Token）
-          <input
-            type="number"
-            min={1}
-            max={fixed ? 384000 : undefined}
-            required
-            value={value.outputTokens || ""}
-            onChange={(e) =>
-              change({ ...value, outputTokens: Number(e.target.value) })
-            }
-          />
-        </label>
       </div>
+      <details
+        className="model-limits"
+        open={mode !== "live"}
+        onInvalid={(e) => {
+          e.currentTarget.open = true;
+        }}
+      >
+        <summary>高级参数</summary>
+        <small>协议 · {value.protocol}</small>
+        <div className="model-inputs">
+          <label>
+            上下文容量（Token）
+            <input
+              type="number"
+              min={2}
+              max={capacity}
+              required
+              value={value.contextTokens || ""}
+              onChange={(e) =>
+                change({ ...value, contextTokens: Number(e.target.value) })
+              }
+            />
+          </label>
+          <label>
+            单次输出上限（Token）
+            <input
+              type="number"
+              min={1}
+              max={
+                mode === "live"
+                  ? Math.min(outputLimit, Math.max(1, value.contextTokens - 1))
+                  : outputLimit
+              }
+              required
+              value={value.outputTokens || ""}
+              onChange={(e) =>
+                change({ ...value, outputTokens: Number(e.target.value) })
+              }
+            />
+          </label>
+        </div>
+      </details>
     </fieldset>
   );
 }
@@ -275,9 +296,8 @@ function Editor({
         <legend>编辑模型设置</legend>
         <p>
           {mode === "live"
-            ? "账号只填便于识别的别名，切勿填写密钥。"
-            : "请只填合成示例，不要粘贴密钥。"}
-          保存后须重新核对请求。更换服务商、端点或账号别名后，须为该接收方重新录入凭据。
+            ? "账号只填别名。更换服务商、端点或别名后，需重新录入 Key。"
+            : "请只填合成示例，不要粘贴密钥。更换接收方后需重新录入凭据。"}
         </p>
         {mode && !service && (
           <button
@@ -337,7 +357,11 @@ function Editor({
             change={setSpecial}
           />
         ) : (
-          <p>保存后，词典沿用全局默认，已有专用设置将被移除。</p>
+          <p>
+            {initial.profiles?.dictionary
+              ? "保存后将移除词典专用设置，词典改用全局默认。"
+              : "默认与普通对话共用模型和凭据。"}
+          </p>
         )}
         {error && <p role="alert">{error}</p>}
       </fieldset>
@@ -459,9 +483,7 @@ export function ModelSettings({
                   : "仅本机模拟"}
         </span>
       </div>
-      {!valid || initial ? null : valid.mode ? (
-        <PlatformNotice live={valid.mode === "live"} profiles={saved ?? null} />
-      ) : (
+      {valid && !initial && !valid.mode && (
         <p>
           可在「词表」用选中的标题和标签预览请求。不会探测端点或调用模型。隔离试用只统计模拟
           Token 用量。
@@ -495,28 +517,26 @@ export function ModelSettings({
         <p role="status">正在核对模型设置…</p>
       ) : (
         <>
-          <p>
-            {active ? (
-              <>
-                <strong>
-                  {saved?.dictionary ? "词典专用" : "词典沿用全局默认"}
-                </strong>{" "}
-                · {active.provider} / {active.name} · 修订 {view.data.revision}
-              </>
-            ) : view.data.revision ? (
-              "已有旧版离线设置。请编辑并重新选择本轮支持的配置。"
-            ) : valid.mode === "live" ? (
-              "首次保存 API Key 时一并保存下方的全局默认配置。也可选择自定义服务商，或先编辑模型与账号。"
-            ) : valid.mode ? (
-              "尚未设置。选择服务商并填写账号别名，保存后可录入合成凭据。"
-            ) : (
-              "尚未设置。编辑时可填入离线示例。"
-            )}
-          </p>
+          {active && valid.mode !== "live" ? (
+            <p>
+              <strong>
+                {saved?.dictionary ? "词典专用" : "词典沿用全局默认"}
+              </strong>{" "}
+              · {active.provider} / {active.name} · 修订 {view.data.revision}
+            </p>
+          ) : !active && view.data.revision ? (
+            <p>已有旧版离线设置。请编辑并重新选择本轮支持的配置。</p>
+          ) : !active && valid.mode !== "live" ? (
+            <p>
+              {valid.mode
+                ? "尚未设置。保存设置后可录入合成凭据。"
+                : "尚未设置。编辑时可填入离线示例。"}
+            </p>
+          ) : null}
           {saved && !compatible(valid.mode, saved) && (
             <p>此配置不适用于当前模式。请编辑并重新选择设置。</p>
           )}
-          <div className="row">
+          <div className="row model-actions">
             <button
               disabled={action.pending}
               onClick={() => {
@@ -543,8 +563,10 @@ export function ModelSettings({
                   自定义服务商
                 </button>
               )}
-            {active && <a href="#ime">到词表选材</a>}
-            {valid.mode && <a href="#chat">打开对话</a>}
+            {active && valid.mode !== "live" && <a href="#ime">到词表选材</a>}
+            {valid.mode && (valid.mode !== "live" || active) && (
+              <a href="#chat">打开对话</a>
+            )}
           </div>
           <Credentials
             token={token}
@@ -555,6 +577,12 @@ export function ModelSettings({
             action={action}
             finish={finish}
           />
+          {valid.mode && (
+            <PlatformNotice
+              live={valid.mode === "live"}
+              profiles={saved ?? null}
+            />
+          )}
         </>
       )}
     </section>

@@ -91,6 +91,8 @@ func (a *App) ConfirmDelivery(ctx context.Context, result any) error {
 			return ErrConflict
 		}
 		before = v.Head
+	case ChatProgress:
+		return a.confirmChatProgress(ctx, v)
 	case ChatView:
 		current, err := a.chatTurns(ctx, v.Session.ID)
 		if err != nil {
